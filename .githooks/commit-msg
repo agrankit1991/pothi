@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Holds commit subjects to the Conventional Commits form the project uses
+# (CLAUDE.md, Workflow): `type(scope): summary`, at most 72 characters.
+set -eu
+subject=$(grep -v '^#' "$1" | sed -n '/./{p;q;}')
+case "$subject" in
+    "Merge "* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+types='feat|fix|perf|refactor|test|docs|style|build|ci|chore|revert'
+if ! printf '%s\n' "$subject" | grep -Eq "^($types)\([a-z0-9-]+\)!?: [a-z0-9].*[^.]$"; then
+    cat >&2 <<MSG
+commit-msg: the subject must read "type(scope): summary", for example
+    feat(editor): hide wikilink brackets away from the caret
+types: $types; scope: lowercase, such as app, editor, vault, xtask
+The summary starts in lowercase and ends without a period.
+Got: $subject
+MSG
+    exit 1
+fi
+if [ "${#subject}" -gt 72 ]; then
+    echo "commit-msg: the subject has ${#subject} characters; the limit is 72." >&2
+    exit 1
+fi

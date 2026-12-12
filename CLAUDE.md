@@ -67,7 +67,12 @@ Models (no UI types) sit under widgets, which sit under the app; dependencies po
 - **Decisions:** read `docs/decisions.md` before changing direction. Settled decisions are not reopened silently. New ones get the next D-number, with rejected alternatives and reasons, in the same commit. Open questions belong to the user.
 - **When unsure, verify or ask.** Check what can be checked (source, docs, a test run). Ask the user what only they can answer: one question at a time, recommended option first, real trade-offs for each.
 - **DRY vs KISS conflicts** go to the user with the concrete trade-off; they are never settled silently.
-- **Commits:** commit and push to `main` as work goes (D8). Small, logical commits; imperative subject of at most 72 characters; a body that explains why. No `Co-Authored-By` trailer.
+- **Commits:** commit and push to `main` as work goes (D8), in small, logical commits. No `Co-Authored-By` trailer. Messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (user, 2026-12-13), checked by `.githooks/commit-msg`:
+  - Subject: `type(scope): summary`, at most 72 characters, imperative, starting in lowercase, no closing period. Example: `feat(editor): hide wikilink brackets away from the caret`.
+  - Types: `feat` (user-visible capability), `fix` (bug), `perf`, `refactor` (no behaviour change), `test`, `docs`, `style` (formatting only), `build` (manifests, dependencies, justfile), `ci`, `chore` (repo upkeep), `revert`.
+  - Scope (required): the area touched, by its noun: `app`, `editor`, `vault`, `xtask`, `coverage`, `deps`, `rules`, `i18n`, `resources`, `ci`, `repo`. Pick the one that best names the change; a change that spans many areas is usually several commits.
+  - Breaking change: `!` after the scope, plus a `BREAKING CHANGE:` footer saying what breaks.
+  - Body: why the change exists and what it affects, wrapped at 72 columns.
 
 ## Definition of done
 
