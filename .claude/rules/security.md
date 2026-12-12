@@ -27,6 +27,7 @@ paths:
 
 - **Notes are untrusted.** Markdown may come from shared vaults or downloads. Parsing and rendering never panic, never hang, and never recurse in proportion to input nesting without a bound.
 - **Paths stay inside the vault.** Every path that comes from note content (wikilinks, embeds, attachments) is resolved, canonicalised and checked to lie under the vault root; `..` and symlinks that lead outside are refused.
+- **Check at the moment of use, on every path.** Containment is checked each time a file is opened, the vault folder itself included, never from a path resolved earlier; only regular files are read or written, since a pipe or device can block or misbehave. (A top-level note once skipped the check; D20.)
 - **Links open only on a user's click,** and only for `http`, `https` and `mailto`. Local file targets are shown inside Pothi or revealed in the file manager, never executed.
 - **Plugin data is untrusted.** The host validates everything a plugin returns. Plugins run in the WebAssembly sandbox (D7) with explicit, least-privilege capability grants; a plugin reaches files or the network only through capabilities the user granted.
 

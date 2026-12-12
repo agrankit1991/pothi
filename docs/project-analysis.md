@@ -3,8 +3,8 @@
 > **Context**
 > - **What this is:** an assessment of Pothi as of 2026-12-13: what works, how sound the architecture is, what is missing compared with Obsidian, the main risks, and a proposed path forward. It is analysis and proposal; nothing here is decided until the user says so in `docs/decisions.md`.
 > - **Why it exists:** the user asked for project analysis during the overnight session of 2026-12-12 to 2026-12-13, to inform O3 (what comes after vault basics) and the other open questions.
-> - **Environment:** the numbers below come from this repository at commit `ae77bd2` on the main machine (Arch Linux, Rust 1.100.1, libcosmic `b713738b`), measured 2026-12-13.
-> - **How we got here:** written after the editor spike (D9), vault basics (D16, D18) and undo (D19) were built and pushed. The Obsidian comparison is from Claude's knowledge of Obsidian up to mid-2026 and was **not re-checked** against Obsidian's current release.
+> - **Environment:** the numbers below come from this repository at the commit that added D20 on the main machine (Arch Linux, Rust 1.100.1, libcosmic `b713738b`), measured 2026-12-13.
+> - **How we got here:** written after the editor spike (D9), vault basics (D16, D18) and undo (D19) were built and pushed. An independent review of the vault and session the same night found eleven issues; the data-loss and security ones are fixed and the rest are recorded as known limits (D20). The Obsidian comparison is from Claude's knowledge of Obsidian up to mid-2026 and was **not re-checked** against Obsidian's current release.
 > - **Status:** proposal. Recommendations are marked as such; the open questions they touch (O1 to O5, O8 to O10) still belong to the user.
 > - **Last updated:** 2026-12-13.
 
@@ -24,14 +24,14 @@
 | `src/` (the app) | 1,709 | Session (functional core), libcosmic shell, i18n |
 | `xtask` | 1,394 | The coverage gate |
 
-- 147 tests; line coverage 93.6% overall and 99.5% in core code; zero lint warnings at the pedantic bar; no known vulnerable or disallowed-license dependency among 673 locked packages.
+- 162 tests; line coverage 94.1% overall and 99.6% in core code; zero lint warnings at the pedantic bar; no known vulnerable or disallowed-license dependency among 673 locked packages.
 - Every gate runs before each push and on GitHub (D15).
 
 ## Architecture assessment
 
 **Strengths:**
 - **Clear layering.** Models (`Document`, `Vault`, `Session`) have no UI types; the shell only wires. That is why UI behaviour such as the unsaved-changes guard is tested without a window.
-- **Data safety is designed in, not bolted on.** One crate writes notes; writes are atomic and conflict-checked; paths are confined by type (`VaultPath`); every race found while building the session has a test.
+- **Data safety is designed in, not bolted on.** One crate writes notes; writes are atomic and conflict-checked; paths are confined by type (`VaultPath`); every race found while building the session, or by the independent review (D20), has a test.
 - **Quality ratchets.** Coverage floors only rise, the lint bar only rises, and supply-chain checks run daily, so quality can't quietly slip.
 
 **Weaknesses, in order of how soon they bite:**
@@ -65,7 +65,8 @@ Grouped by what each feature depends on. "Index" means the note index from weakn
 | The editor's hardest parts (input methods, the real clipboard, right-to-left text) are verified headless only | Medium | High for Hindi typing | **Proposed:** a short manual checklist run in a real window after each editor change (`docs/editor-spike.md` lists what the simulator can't reach) |
 | Typing lag on long notes (weakness 1) | Medium | Medium | Incremental restyling before notes get long |
 | Notes edited by two programs at once (sync tools) | Medium | High if it went wrong | Saves refuse to overwrite outside changes (D18). **Proposed:** a file watcher that reloads clean notes and flags dirty ones |
-| The markdown parser meets hostile input (deep nesting, huge lines) | Low | Medium (a hang or crash) | `security.md` forbids unbounded recursion. **Proposed:** a fuzz or property test over `markdown` and `display`, which today have example tests only |
+| The markdown parser meets hostile input (deep nesting, huge lines) | Low | Medium (a hang or crash) | `security.md` forbids unbounded recursion; `markdown` and `display` are tested on pathological notes and 300 seeded random ones. **Proposed:** a coverage-guided fuzzer later (`cargo-fuzz` needs a nightly toolchain; not checked on this machine) |
+| A crash mid-save leaves a hidden `.pothi-tmp` file in the vault (D20 known limit) | Low | Low (the note itself is intact; the leftover may hold newer text) | **Proposed:** on opening a vault, list leftovers so the user can recover or delete them |
 | Icons blank outside COSMIC (O10) | Certain on Hyprland | Low (tooltips still work) | O10 |
 | Plugin API locks in early mistakes | Medium | High once others write plugins | Build first-party features on the same extension points first (D7) and version the WIT world |
 
