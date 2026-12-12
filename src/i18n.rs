@@ -1,51 +1,62 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Provides localization support for this crate.
+//! Pothi's user-facing text, in the user's language where a translation
+//! exists. Translations are Fluent files under `i18n/<language>/pothi.ftl`,
+//! built into the binary; English is the fallback for any missing message.
 
-use i18n_embed::{
-    DefaultLocalizer, LanguageLoader, Localizer,
-    fluent::{FluentLanguageLoader, fluent_language_loader},
-    unic_langid::LanguageIdentifier,
-};
+use i18n_embed::LanguageLoader;
+use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
+use i18n_embed::unic_langid::LanguageIdentifier;
 use rust_embed::RustEmbed;
 use std::sync::LazyLock;
 
-/// Applies the requested language(s) to requested translations from the `fl!()` macro.
-pub(crate) fn init(requested_languages: &[LanguageIdentifier]) {
-    if let Err(why) = localizer().select(requested_languages) {
-        eprintln!("error while loading fluent localizations: {why}");
-    }
-}
-
-/// The localizer that switches this crate's strings to the requested languages.
-#[must_use]
-pub(crate) fn localizer() -> Box<dyn Localizer> {
-    Box::from(DefaultLocalizer::new(&*LANGUAGE_LOADER, &Localizations))
-}
-
+/// The Fluent files, embedded at build time.
 #[derive(RustEmbed)]
 #[folder = "i18n/"]
-struct Localizations;
+struct Translations;
 
-/// Loads this crate's Fluent strings; the `fl!` macro reads from it.
-pub(crate) static LANGUAGE_LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
-    let loader: FluentLanguageLoader = fluent_language_loader!();
-
+/// The loader every [`fl!`](crate::fl) lookup goes through.
+pub(crate) static LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
+    let loader = fluent_language_loader!();
     loader
-        .load_fallback_language(&Localizations)
-        .expect("Error while loading fallback language");
-
+        .load_fallback_language(&Translations)
+        .expect("the embedded English Fluent file parses: `fl!` checks it at build time");
     loader
 });
 
-/// Request a localized string by ID from the i18n/ directory.
+/// Switches the text to the best match among the user's preferred languages.
+/// A failure leaves the English text in place and is reported on stderr.
+pub(crate) fn init(requested: &[LanguageIdentifier]) {
+    if let Err(error) = i18n_embed::select(&*LOADER, &Translations, requested) {
+        eprintln!("Pothi's translations failed to load: {error}");
+    }
+}
+
+/// Looks up a message by its Fluent ID, with optional `name = value`
+/// arguments. The ID and arguments are checked against the English file at
+/// build time.
 #[macro_export]
 macro_rules! fl {
-    ($message_id:literal) => {{
-        i18n_embed_fl::fl!($crate::i18n::LANGUAGE_LOADER, $message_id)
+    ($id:literal) => {{
+        i18n_embed_fl::fl!($crate::i18n::LOADER, $id)
     }};
+    ($id:literal, $($args:expr),*) => {{
+        i18n_embed_fl::fl!($crate::i18n::LOADER, $id, $($args), *)
+    }};
+}
 
-    ($message_id:literal, $($args:expr),*) => {{
-        i18n_embed_fl::fl!($crate::i18n::LANGUAGE_LOADER, $message_id, $($args), *)
-    }};
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_fill_in_their_arguments_in_any_requested_language() {
+        for language in ["en-US", "xx"] {
+            init(&[language.parse().expect("a valid language tag")]);
+            assert_eq!(
+                crate::fl!("window-title", note = "plan.md"),
+                "\u{2068}plan.md\u{2069} - Pothi"
+            );
+        }
+    }
 }

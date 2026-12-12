@@ -1,0 +1,19 @@
+# Welcome to Pothi
+
+Pothi keeps notes as plain **markdown** files. This note shows what the editor does.
+
+## Live preview
+
+Lines away from the caret show *rendered* text, with the markup hidden. The line with the caret shows its source, so **bold**, *italic*, ~~struck~~ and `inline code` stay easy to edit.
+
+## Links
+
+Web links look like [the Rust site](https://www.rust-lang.org), and links between notes look like [[Another note]].
+
+## Many scripts
+
+पोथी means a handwritten book. Hindi text such as **यह मेरा नोट है** shapes correctly, and the caret moves by whole characters.
+
+### Try it
+
+Click anywhere and type. Select with Shift and the arrow keys, or drag with the mouse.
