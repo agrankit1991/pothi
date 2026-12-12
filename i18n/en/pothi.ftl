@@ -1,0 +1,9 @@
+app-title = Pothi
+app-comment = Write and link markdown notes
+app-keywords =
+about = About
+repository = Repository
+view = View
+welcome = Welcome to COSMIC! ✨
+page-id = Page { $num }
+git-description = Git commit {$hash} on {$date}
