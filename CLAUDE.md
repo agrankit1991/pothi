@@ -4,7 +4,7 @@
 > - **What this is:** the standing instructions for every Claude Code session on Pothi, a pure-Rust markdown notes app in the spirit of Obsidian, built on libcosmic for the COSMIC desktop.
 > - **Why it exists:** so each session, on any machine, works to the same enterprise-grade bar and knows the project's shape without re-deriving it.
 > - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `vault.md` (for `crates/pothi-vault/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
-> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are built (D16, D18): open a folder, a file tree in the navigation bar, open and switch notes, Ctrl+S, undo (D19), and an unsaved-changes guard, hardened after an independent review (D20). The real window is not yet checked by eye. Next: the user's pick in O3. All quality gates run through `just check`. Every file is Pothi's own work; nothing from the unlicensed COSMIC template remains (D12).
+> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are built (D16, D18): open a folder, a file tree in the navigation bar, open and switch notes, Ctrl+S, undo (D19), and an unsaved-changes guard, hardened after an independent review (D20); the editor (D21) and the quality gates (D22) were reviewed too. The real window is not yet checked by eye. Next: the user's pick in O3. All quality gates run through `just check`. Every file is Pothi's own work; nothing from the unlicensed COSMIC template remains (D12).
 > - **Last updated:** 2026-12-13.
 
 ## Project map
@@ -21,7 +21,7 @@
 | `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon and the welcome note; Fluent translations |
 | `xtask/` | Project automation in Rust (the `cargo xtask` pattern): the coverage gate |
 | `justfile` | Every quality gate (`just check`), plus run and install recipes |
-| `.githooks/pre-push`, `.github/workflows/check.yml` | Where the gates run (D15): before each push, and on GitHub for every push plus a daily advisory scan |
+| `.githooks/pre-push`, `.github/workflows/check.yml` | Where the gates run (D15): before each push (from a clean tree, D22), and on GitHub for every push to any branch plus a daily advisory scan |
 | `deny.toml` | Supply-chain policy: advisories, allowed licenses, banned crates, allowed sources (D12, D13) |
 
 New crates go under `crates/`, one responsibility each, named by the noun they own.
@@ -48,7 +48,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 - **Core floor:** core code (everything outside `shell-paths`) is held near 98%.
 - **New code:** the coverable lines a change adds must be at least 80% covered; changes adding under 20 such lines are exempt.
 
-The two floors are ratchets: the gate raises them as coverage improves, and a raised floor is committed with the change that raised it. Shell files (UI and I/O glue) hold no logic of their own: logic in one moves to a core module, where it is tested.
+Coverage counts code, not tests: each file's `#[cfg(test)] mod tests` is left out (D22). The two floors are ratchets: the gate raises them as coverage improves, and a raised floor is committed with the change that raised it. Loosening the policy (a lower floor or target, a new shell or untested path) fails unless the same change records why in `docs/decisions.md`. Shell files (UI and I/O glue) hold no logic of their own: logic in one moves to a core module, where it is tested.
 
 ## Non-negotiables
 

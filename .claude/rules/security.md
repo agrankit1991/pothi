@@ -16,7 +16,9 @@ paths:
 
 ## Dependencies
 
-- `cargo deny check` passes: no RustSec advisory (vulnerable, unsound, unmaintained or yanked crate), only licenses allowed by D12, only crates.io and the reviewed git repositories in `deny.toml`.
+- `cargo deny check` passes: no RustSec advisory (vulnerable, unsound, unmaintained or yanked crate) anywhere in the tree, only licenses allowed by D12, only crates.io and the reviewed git repositories in `deny.toml`.
+- **An advisory is ignored only when no compatible update fixes it** and the crate arrives through a dependency Pothi can't change. The ignore in `deny.toml` names the advisory ID and the reason, and goes in the decision log (D22). Whenever libcosmic moves in `Cargo.lock`, re-run `cargo deny check advisories` with the ignores removed and drop every one that no longer applies.
+- **A license clarification names the exact version checked** (`crate@version`), so a new version fails until its license is checked again.
 - **Licenses (D12):** permissive licenses and MPL-2.0 are allowed. GPL, LGPL and AGPL are not: Rust links statically, so they would put every distributed build under their terms. Code with no license is not used at all. A new license goes into `deny.toml` only after checking it fits, with the reason in the commit.
 - **Before adding a crate:** check that std or an existing dependency doesn't already cover the need; check its license, maintenance (recent releases, more than one maintainer where possible), use of `unsafe`, build script, and how many crates it pulls in (`cargo tree -i <crate>`). Turn off default features that aren't needed. The commit message says why the crate is worth it.
 - `Cargo.lock` is committed. Dependency updates are their own commits, with the lock diff reviewed and `cargo deny check` run.
