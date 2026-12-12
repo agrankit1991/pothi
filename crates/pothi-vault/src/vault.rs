@@ -548,6 +548,23 @@ mod tests {
     }
 
     #[test]
+    fn a_note_in_a_folder_that_cannot_be_searched_reports_an_io_error() {
+        let (_folder, vault) = vault();
+        put(&vault, "locked/plan.md", "x");
+        let locked = vault.root().join("locked");
+        // Readable and writable but not searchable: the note's metadata
+        // can't be read, which must not pass for "deleted".
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        let result = vault.overwrite(&path("locked/plan.md"), "y");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        // Root searches any folder, so the write lands there.
+        match result {
+            Err(error) => assert!(matches!(error, VaultError::Io { .. }), "{error}"),
+            Ok(_) => assert_eq!(on_disk(&vault, "locked/plan.md"), "y"),
+        }
+    }
+
+    #[test]
     fn a_read_only_note_is_left_alone() {
         let (_folder, vault) = vault();
         put(&vault, "plan.md", "keep");
