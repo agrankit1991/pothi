@@ -21,3 +21,13 @@ unicode-segmentation = "1.14"
 [[bench]]
 name = "styling"
 harness = false
+
+[[bench]]
+name = "layout"
+harness = false
+
+[dev-dependencies]
+# Headless UI tests: drives the widget with simulated input and renders it to
+# an image without a window. It lives in libcosmic's iced fork, so it comes
+# from the same repository as libcosmic and shares its iced types.
+iced_test = { git = "https://github.com/pop-os/libcosmic.git" }
