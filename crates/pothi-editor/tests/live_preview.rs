@@ -123,6 +123,38 @@ impl Window {
         actions
     }
 
+    /// Where the caret is drawn, as the editor reports it to the input
+    /// method on a redraw.
+    fn caret(&mut self) -> cosmic::iced::Rectangle {
+        let events = [Event::Window(cosmic::iced::window::Event::RedrawRequested(
+            cosmic::iced::time::Instant::now(),
+        ))];
+        let element: Element<'_, Action> = live_preview(&self.document)
+            .on_action(|action| action)
+            .into();
+        let mut ui = UserInterface::build(
+            element,
+            SIZE,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let (state, _) = ui.update(
+            &events,
+            mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+        self.cache = ui.into_cache();
+        match state {
+            user_interface::State::Updated {
+                input_method: cosmic::iced::advanced::InputMethod::Enabled { cursor, .. },
+                ..
+            } => cursor,
+            _ => panic!("a focused editor asks for the input method"),
+        }
+    }
+
     /// Where a click at the top-left of the text lands: the first shown
     /// position.
     fn first_shown(&mut self) -> Position {
@@ -510,6 +542,26 @@ fn a_line_taller_than_the_view_keeps_the_caret_in_view_while_typing() {
     assert!(
         (1_500..=3_750).contains(&first.byte),
         "the view starts at {first:?}"
+    );
+}
+
+#[test]
+fn a_caret_at_a_soft_wrap_shows_at_the_start_of_the_next_row() {
+    let mut window = Window::new(Document::new(&"word ".repeat(40)));
+    window.events(Point::ORIGIN, []);
+    let clicked = window.events(Point::new(17.0, row(1)), simulator::click());
+    let Some(Action::MoveTo { position, .. }) = clicked.first() else {
+        panic!("a click moves the caret, got {clicked:?}");
+    };
+    assert!(position.byte > 0, "the line wraps: {position:?}");
+    window.document.perform(Action::MoveTo {
+        position: *position,
+        select: false,
+    });
+    let caret = window.caret();
+    assert!(
+        caret.y > row(0) && caret.x < 40.0,
+        "drawn at {caret:?} for {position:?}"
     );
 }
 
