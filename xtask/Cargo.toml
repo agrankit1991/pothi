@@ -14,3 +14,8 @@ workspace = true
 # comments and layout. Shared with libcosmic's tree, plus its writer half
 # (toml_writer, same project).
 toml_edit = "0.25"
+
+[dev-dependencies]
+# Throwaway git repositories for the tests of `change`. Already in the
+# build through pothi-vault and libcosmic.
+tempfile = "3.27"

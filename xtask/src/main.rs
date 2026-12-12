@@ -8,18 +8,18 @@
 //! imperative shell around the tested modules: it runs processes, reads and
 //! writes files, and prints.
 
+mod change;
 mod diff;
 mod gate;
 mod policy;
 mod report;
 
-use diff::AddedLines;
-use gate::Baseline;
+use change::Change;
 use policy::CoveragePolicy;
 use report::CoverageReport;
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::{env, fs};
 
 fn main() -> ExitCode {
@@ -52,9 +52,10 @@ fn coverage() -> Result<bool, Box<dyn Error>> {
     let root_text = root.to_str().ok_or("the workspace path is not UTF-8")?;
     let report = CoverageReport::from_lcov(&fs::read_to_string(&lcov_path)?, root_text)
         .without_test_modules(|path| fs::read_to_string(root.join(path)).ok());
-    let base = base(&root);
-    let added = added_lines(&root, &base)?;
-    let baseline = baseline(&root, &base);
+    let given = env::var("COVERAGE_BASE").ok();
+    let change = Change::find(&root, given.as_deref());
+    let added = change.added_lines()?;
+    let baseline = change.baseline();
 
     let outcome = gate::evaluate(&policy, &report, &added, baseline.as_ref());
     println!("{}", gate::summary(&outcome, &policy));
@@ -130,88 +131,6 @@ fn find_on_path(program: &str) -> Result<PathBuf, String> {
         .map(|directory| directory.join(program))
         .find(|candidate| candidate.is_file())
         .ok_or_else(|| format!("{program} not found: install LLVM, or rustup's llvm-tools-preview"))
-}
-
-/// The commit the change is measured from: `COVERAGE_BASE` when set (CI
-/// passes the commit before the push), else where the branch left its
-/// upstream, else `HEAD`. A base this clone doesn't have (the commit before
-/// a force-push) falls back to `HEAD^`, so the newest commit is still held
-/// to the new-code rule.
-fn base(root: &Path) -> String {
-    let git = |args: &[&str]| {
-        output(
-            Command::new("git")
-                .current_dir(root)
-                .args(args)
-                .stderr(Stdio::null()),
-        )
-    };
-    let given = env::var("COVERAGE_BASE").ok();
-    let base = diff::given_base(given.as_deref()).map_or_else(
-        || {
-            git(&["merge-base", "HEAD", "@{upstream}"])
-                .map_or_else(|_| "HEAD".to_owned(), |base| base.trim().to_owned())
-        },
-        str::to_owned,
-    );
-    if git(&["cat-file", "-e", &format!("{base}^{{commit}}")]).is_ok() {
-        return base;
-    }
-    let fallback = if git(&["rev-parse", "--verify", "--quiet", "HEAD^"]).is_ok() {
-        "HEAD^"
-    } else {
-        "HEAD"
-    };
-    eprintln!("note: the base {base} is not in this clone; measuring from {fallback} instead");
-    fallback.to_owned()
-}
-
-/// The lines this change adds: everything since `base`, including
-/// uncommitted and untracked work.
-fn added_lines(root: &Path, base: &str) -> Result<AddedLines, Box<dyn Error>> {
-    let git = |args: &[&str]| output(Command::new("git").current_dir(root).args(args));
-    let diff = git(&[
-        "diff",
-        "--unified=0",
-        "--no-color",
-        "--no-ext-diff",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        base,
-        "--",
-        "*.rs",
-    ])?;
-    let mut added = AddedLines::from_unified_diff(&diff);
-    for path in git(&["ls-files", "--others", "--exclude-standard", "--", "*.rs"])?.lines() {
-        let line_count = fs::read_to_string(root.join(path))?.lines().count();
-        added.add_new_file(path, u32::try_from(line_count)?);
-    }
-    Ok(added)
-}
-
-/// The policy at `base` and whether the change edits the decision log, or
-/// `None` when the base has no readable policy (a commit before the policy
-/// existed).
-fn baseline(root: &Path, base: &str) -> Option<Baseline> {
-    let manifest = output(
-        Command::new("git")
-            .current_dir(root)
-            .args(["show", &format!("{base}:Cargo.toml")])
-            .stderr(Stdio::null()),
-    )
-    .ok()?;
-    let policy = CoveragePolicy::from_manifest(&manifest).ok()?;
-    // `git diff --quiet` exits 1 when the file differs, uncommitted edits
-    // included.
-    let decisions_changed = !Command::new("git")
-        .current_dir(root)
-        .args(["diff", "--quiet", base, "--", "docs/decisions.md"])
-        .status()
-        .is_ok_and(|status| status.success());
-    Some(Baseline {
-        policy,
-        decisions_changed,
-    })
 }
 
 /// Runs a command with its output shown, failing unless it succeeds.

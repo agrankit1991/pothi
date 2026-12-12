@@ -22,9 +22,9 @@
 | `crates/pothi-editor` | 3,253 (plus 692 of widget tests) | Document model, undo history, markdown styling, display mapping, the widget |
 | `crates/pothi-vault` | 1,103 | Paths, tree, atomic and conflict-checked note storage |
 | `src/` (the app) | 2,041 | Session (functional core), libcosmic shell, i18n |
-| `xtask` | 1,642 | The coverage gate |
+| `xtask` | 1,890 | The coverage gate |
 
-- 182 tests. Line coverage of the code under test (unit-test modules left out, D22): 90.0% overall and 99.6% in core code. Zero lint warnings at the pedantic bar.
+- 190 tests. Line coverage of the code under test (unit-test modules left out, D22): 92.8% overall and 99.6% in core code. Zero lint warnings at the pedantic bar.
 - Among 673 locked packages: no disallowed license and no vulnerability advisory. Nine transitive advisories that no compatible update fixes (two unsound, seven unmaintained, all through libcosmic) are ignored with their reasons in `deny.toml` (D22).
 - Every gate runs before each push and on GitHub (D15).
 

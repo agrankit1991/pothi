@@ -56,7 +56,7 @@ unused_dependencies = "deny"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 90.0
+total-floor = 92.7
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
