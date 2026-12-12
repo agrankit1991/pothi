@@ -8,6 +8,7 @@
 //! rows, so line `n` of plain text spans y = 16 + 24n to 40 + 24n.
 
 use cosmic::Element;
+use cosmic::iced::advanced::InputMethod;
 use cosmic::iced::advanced::clipboard;
 use cosmic::iced::advanced::input_method;
 use cosmic::iced::advanced::renderer::Headless;
@@ -123,9 +124,9 @@ impl Window {
         actions
     }
 
-    /// Where the caret is drawn, as the editor reports it to the input
-    /// method on a redraw.
-    fn caret(&mut self) -> cosmic::iced::Rectangle {
+    /// What the editor asks of the input method on a redraw: where the
+    /// caret is drawn while focused, or nothing.
+    fn input_method(&mut self) -> InputMethod {
         let events = [Event::Window(cosmic::iced::window::Event::RedrawRequested(
             cosmic::iced::time::Instant::now(),
         ))];
@@ -147,11 +148,17 @@ impl Window {
         );
         self.cache = ui.into_cache();
         match state {
-            user_interface::State::Updated {
-                input_method: cosmic::iced::advanced::InputMethod::Enabled { cursor, .. },
-                ..
-            } => cursor,
-            _ => panic!("a focused editor asks for the input method"),
+            user_interface::State::Updated { input_method, .. } => input_method,
+            user_interface::State::Outdated => panic!("the editor redraws without a new layout"),
+        }
+    }
+
+    /// Where the caret is drawn, as the editor reports it to the input
+    /// method on a redraw.
+    fn caret(&mut self) -> cosmic::iced::Rectangle {
+        match self.input_method() {
+            InputMethod::Enabled { cursor, .. } => cursor,
+            InputMethod::Disabled => panic!("a focused editor asks for the input method"),
         }
     }
 
@@ -687,6 +694,194 @@ fn a_click_on_a_rendered_line_maps_back_to_the_source() {
             ui.into_messages().collect::<Vec<_>>(),
             [expected],
             "click at x = {x}"
+        );
+    }
+}
+
+/// Scrolls the editor in `window` by `lines` rows of the wheel (positive
+/// moves the text down, toward the top of the note).
+fn wheel(window: &mut Window, lines: f32) {
+    window.events(
+        Point::new(17.0, row(0)),
+        [Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: lines },
+        })],
+    );
+}
+
+#[test]
+fn up_and_down_move_between_the_rows_of_a_wrapped_line() {
+    let mut document = Document::new(&"word ".repeat(400));
+    let down = actions(&document, [press(Named::ArrowDown, Modifiers::empty())]);
+    let [
+        Action::MoveTo {
+            position: second_row,
+            select: false,
+        },
+    ] = down.as_slice()
+    else {
+        panic!("one MoveTo expected, got {down:?}");
+    };
+    assert_eq!(second_row.line, 0, "the move stays in the wrapped line");
+    assert!(
+        (50..400).contains(&second_row.byte),
+        "the second row starts after the first: {second_row:?}"
+    );
+
+    document.perform(down[0].clone());
+    assert_eq!(
+        actions(&document, [press(Named::ArrowUp, Modifiers::empty())]),
+        [moved_to(0, 0, false)]
+    );
+}
+
+#[test]
+fn a_caret_moved_below_the_view_scrolls_it_into_view() {
+    let mut window = Window::new(long_note());
+    window.events(Point::ORIGIN, []);
+    window.document.perform(Action::MoveTo {
+        position: Position::new(40, 0),
+        select: false,
+    });
+    let caret = window.caret();
+    assert!(
+        caret.y >= 0.0 && caret.y + caret.height <= SIZE.height,
+        "the caret is drawn inside the view: {caret:?}"
+    );
+    // Line 40 sits at the bottom: 23 and a bit rows of 24 px fit above it.
+    assert_eq!(window.first_shown().line, 17);
+}
+
+#[test]
+fn a_new_line_moves_the_caret_one_row_down() {
+    let mut window = Window::new(Document::new("first"));
+    window.events(Point::ORIGIN, []);
+    let before = window.caret();
+    window.document.perform(Action::Enter);
+    let after = window.caret();
+    assert!(
+        (after.y - before.y - 24.0).abs() < 0.5,
+        "{before:?} then {after:?}"
+    );
+}
+
+#[test]
+fn scrolling_stops_at_the_last_line_and_finds_the_top_again() {
+    let lines: Vec<String> = (0..1_000).map(|n| format!("line {n}")).collect();
+    let mut window = Window::new(Document::new(&lines.join("\n")));
+    wheel(&mut window, -400.0);
+    assert_eq!(window.first_shown(), Position::new(999, 0));
+    // Lines far from the view were dropped on the way; they lay out again.
+    wheel(&mut window, 400.0);
+    assert_eq!(window.first_shown(), Position::new(0, 0));
+}
+
+#[test]
+fn a_caret_scrolled_out_of_view_puts_the_input_method_at_the_top() {
+    let mut window = Window::new(long_note());
+    wheel(&mut window, -10.0);
+    let caret = window.caret();
+    assert_eq!((caret.x, caret.y), (16.0, 16.0), "{caret:?}");
+}
+
+#[test]
+fn an_unfocused_editor_turns_the_input_method_off() {
+    let mut window = Window::new(Document::new("hello"));
+    window.events(Point::ORIGIN, [press(Named::Escape, Modifiers::empty())]);
+    assert_eq!(window.input_method(), InputMethod::Disabled);
+}
+
+#[test]
+fn a_click_outside_the_editor_takes_its_focus_away() {
+    let document = Document::new("hello");
+    let mut ui = editor(&document);
+    ui.point_at(Point::new(SIZE.width + 50.0, SIZE.height + 50.0));
+    ui.simulate(simulator::click());
+    ui.typewrite("x");
+    assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn copying_a_selection_changes_nothing() {
+    let mut document = Document::new("some text");
+    document.perform(Action::SelectAll);
+    assert_eq!(
+        actions(&document, [press(letter("c"), Modifiers::CTRL)]),
+        []
+    );
+}
+
+#[test]
+fn padding_moves_the_text_and_its_click_targets() {
+    let document = Document::new("a\nb\nc");
+    let element: Element<'_, Action> = live_preview(&document)
+        .padding(40)
+        .on_action(|action| action)
+        .into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    // With 40 px of padding line 1 spans y = 64 to 88; with the default
+    // 16 px, y = 76 would be line 2.
+    ui.point_at(Point::new(41.0, 76.0));
+    ui.simulate(simulator::click());
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [moved_to(1, 0, false)]
+    );
+}
+
+#[test]
+fn headings_are_taller_by_level_down_to_body_text() {
+    let caret_below = |line: &str| {
+        let mut document = Document::new(&format!("{line}\nx"));
+        document.perform(Action::MoveTo {
+            position: Position::new(1, 0),
+            select: false,
+        });
+        let mut window = Window::new(document);
+        window.events(Point::ORIGIN, []);
+        window.caret().y
+    };
+    let below: Vec<f32> = ["# h", "## h", "### h", "#### h", "##### h", "h"]
+        .into_iter()
+        .map(caret_below)
+        .collect();
+    assert!(
+        below.windows(2).take(4).all(|pair| pair[0] > pair[1]),
+        "levels 1 to 5 shrink: {below:?}"
+    );
+    assert_eq!(below[4], below[5], "level 5 is body sized: {below:?}");
+}
+
+#[test]
+fn links_and_strikethrough_draw_their_lines() {
+    for (marked, plain, name) in [
+        (
+            "[gone](https://example.com) x\nnext",
+            "gone x\nnext",
+            "link",
+        ),
+        ("~~gone~~ x\nnext", "gone x\nnext", "strikethrough"),
+    ] {
+        let mut marked = Document::new(marked);
+        marked.perform(Action::MoveTo {
+            position: Position::new(1, 0),
+            select: false,
+        });
+        let mut plain = Document::new(plain);
+        plain.perform(Action::MoveTo {
+            position: Position::new(1, 0),
+            select: false,
+        });
+        let plain_image = render(&plain, &format!("{name}-plain"));
+        let element: Element<'_, Action> = live_preview(&marked).into();
+        let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(&plain_image)
+            .expect("the snapshot is compared");
+        assert!(
+            !matches,
+            "{name}: the marked text looks different from plain text"
         );
     }
 }
