@@ -3,9 +3,9 @@
 > **Context**
 > - **What this is:** an assessment of Pothi as of 2026-12-13: what works, how sound the architecture is, what is missing compared with Obsidian, the main risks, and a proposed path forward. It is analysis and proposal; nothing here is decided until the user says so in `docs/decisions.md`.
 > - **Why it exists:** the user asked for project analysis during the overnight session of 2026-12-12 to 2026-12-13, to inform O3 (what comes after vault basics) and the other open questions.
-> - **Environment:** the numbers below come from this repository at the commit that added D20 on the main machine (Arch Linux, Rust 1.100.1, libcosmic `b713738b`), measured 2026-12-13.
-> - **How we got here:** written after the editor spike (D9), vault basics (D16, D18) and undo (D19) were built and pushed. An independent review of the vault and session the same night found eleven issues; the data-loss and security ones are fixed and the rest are recorded as known limits (D20). A second review, of the editor, found nine more, all fixed (D21). The Obsidian comparison is from Claude's knowledge of Obsidian up to mid-2026 and was **not re-checked** against Obsidian's current release.
-> - **Status:** proposal. Recommendations are marked as such; the open questions they touch (O1 to O5, O8 to O10) still belong to the user.
+> - **Environment:** the numbers below come from this repository at the commit that added D22 on the main machine (Arch Linux, Rust 1.100.1, libcosmic `b713738b`), measured 2026-12-13.
+> - **How we got here:** written after the editor spike (D9), vault basics (D16, D18) and undo (D19) were built and pushed. An independent review of the vault and session the same night found eleven issues; the data-loss and security ones are fixed and the rest are recorded as known limits (D20). A second review, of the editor, found nine more, all fixed (D21). A third, of the quality gates, found ten ways a change could pass a gate it should fail; all are fixed, and the corrected coverage measure lowered the reported figures (D22). The Obsidian comparison is from Claude's knowledge of Obsidian up to mid-2026 and was **not re-checked** against Obsidian's current release.
+> - **Status:** proposal. Recommendations are marked as such; the open questions they touch (O1 to O5, O8 to O11) still belong to the user.
 > - **Last updated:** 2026-12-13.
 
 ## Where Pothi stands
@@ -19,12 +19,13 @@
 
 | Part | Lines of Rust | Holds |
 |---|---|---|
-| `crates/pothi-editor` | 2,679 (plus 471 of widget tests) | Document model, undo history, markdown styling, display mapping, the widget |
-| `crates/pothi-vault` | 962 | Paths, tree, atomic and conflict-checked note storage |
-| `src/` (the app) | 1,709 | Session (functional core), libcosmic shell, i18n |
-| `xtask` | 1,394 | The coverage gate |
+| `crates/pothi-editor` | 3,253 (plus 692 of widget tests) | Document model, undo history, markdown styling, display mapping, the widget |
+| `crates/pothi-vault` | 1,103 | Paths, tree, atomic and conflict-checked note storage |
+| `src/` (the app) | 2,041 | Session (functional core), libcosmic shell, i18n |
+| `xtask` | 1,642 | The coverage gate |
 
-- 162 tests; line coverage 94.1% overall and 99.6% in core code; zero lint warnings at the pedantic bar; no known vulnerable or disallowed-license dependency among 673 locked packages.
+- 182 tests. Line coverage of the code under test (unit-test modules left out, D22): 90.0% overall and 99.6% in core code. Zero lint warnings at the pedantic bar.
+- Among 673 locked packages: no disallowed license and no vulnerability advisory. Nine transitive advisories that no compatible update fixes (two unsound, seven unmaintained, all through libcosmic) are ignored with their reasons in `deny.toml` (D22).
 - Every gate runs before each push and on GitHub (D15).
 
 ## Architecture assessment
@@ -96,6 +97,7 @@ These are recommendations only; each question stays open until the user answers 
 | O8: autosave | Autosave after a short pause (about 1 s), keeping the conflict check | Obsidian users expect it, and the conflict check already protects outside edits |
 | O9: reopen the last vault | Yes | One small config file, and starting on the welcome note every time is friction |
 | O10: icons outside COSMIC | Install `cosmic-icon-theme` now | No code, the right icons for the COSMIC move, and a fallback can come later if Pothi is ever packaged for other desktops |
+| O11: unused-dependency check | Install `cargo-machete` and add it to `just check` and CI | Cargo's lint misses the two crates built on libcosmic, which hold most dependencies; a false positive costs one ignore line, while an unused crate is attack surface |
 
 ## Working notes
 
