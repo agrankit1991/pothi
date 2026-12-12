@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Runs every quality gate before a push (D15). It checks the working tree, so
+# uncommitted changes take part. Turn it on once per clone with
+# `just install-hooks`. `git push --no-verify` skips it; CI still runs the
+# same gates.
+set -eu
+before=$(git hash-object Cargo.toml)
+just check
+if [ "$(git hash-object Cargo.toml)" != "$before" ]; then
+    echo "pre-push: the coverage gate raised its floors in Cargo.toml. Commit Cargo.toml, then push again." >&2
+    exit 1
+fi

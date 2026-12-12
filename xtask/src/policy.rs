@@ -26,6 +26,10 @@ pub(crate) struct CoveragePolicy {
     /// rather than by unit tests. A path ending in `/` covers a directory.
     /// Every other file is core.
     pub(crate) shell_paths: Vec<String>,
+    /// Code that tests cannot reach yet, so the new-code rule skips it; the
+    /// workspace floor still holds it. Each entry is recorded, with the
+    /// reason, in `docs/decisions.md`. Paths match as in `shell_paths`.
+    pub(crate) untested_paths: Vec<String>,
 }
 
 impl CoveragePolicy {
@@ -50,19 +54,32 @@ impl CoveragePolicy {
             new_code_floor: number(table, "new-code-floor")?,
             new_code_exempt_below: count(table, "new-code-exempt-below-lines")?,
             shell_paths: strings(table, "shell-paths")?,
+            untested_paths: strings(table, "untested-paths")?,
         })
     }
 
     /// Whether the repository-relative `path` belongs to the imperative shell.
     pub(crate) fn is_shell(&self, path: &str) -> bool {
-        self.shell_paths.iter().any(|shell| {
-            if shell.ends_with('/') {
-                path.starts_with(shell.as_str())
-            } else {
-                path == shell
-            }
-        })
+        matches_any(&self.shell_paths, path)
     }
+
+    /// Whether the repository-relative `path` is code that tests cannot
+    /// reach yet.
+    pub(crate) fn is_untested(&self, path: &str) -> bool {
+        matches_any(&self.untested_paths, path)
+    }
+}
+
+/// Whether `path` matches a pattern: a pattern ending in `/` covers a
+/// directory, any other names one file.
+fn matches_any(patterns: &[String], path: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        if pattern.ends_with('/') {
+            path.starts_with(pattern.as_str())
+        } else {
+            path == pattern
+        }
+    })
 }
 
 /// Rewrites the two ratchet floors in the root manifest's text, keeping its
@@ -206,6 +223,7 @@ core-target = 98.0
 new-code-floor = 80.0
 new-code-exempt-below-lines = 20
 shell-paths = ["src/", "crates/x/src/widget.rs"]
+untested-paths = ["tools/main.rs"]
 "#;
 
     fn policy() -> CoveragePolicy {
@@ -223,6 +241,7 @@ shell-paths = ["src/", "crates/x/src/widget.rs"]
                 new_code_floor: 80.0,
                 new_code_exempt_below: 20,
                 shell_paths: vec!["src/".into(), "crates/x/src/widget.rs".into()],
+                untested_paths: vec!["tools/main.rs".into()],
             }
         );
     }
@@ -234,6 +253,13 @@ shell-paths = ["src/", "crates/x/src/widget.rs"]
         assert!(policy.is_shell("crates/x/src/widget.rs"));
         assert!(!policy.is_shell("crates/x/src/widget.rs.bak"));
         assert!(!policy.is_shell("crates/x/src/document.rs"));
+    }
+
+    #[test]
+    fn untested_paths_match_like_shell_paths() {
+        let policy = policy();
+        assert!(policy.is_untested("tools/main.rs"));
+        assert!(!policy.is_untested("src/main.rs"));
     }
 
     #[test]

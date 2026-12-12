@@ -7,7 +7,7 @@ paths:
 
 > **Context**
 > - **What this is:** how Pothi's Rust code is written, documented, named and tested. Loads when a `.rs` file is read or edited.
-> - **Origin:** the doc-comment, inline-comment and naming rules are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10). When either copy changes, update the other. The "why, not what" and "only what it is" doc rules came from the user on 2026-12-12.
+> - **Origin:** the doc-comment, inline-comment and naming rules are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10). When either copy changes, update the other. The "lead with why" and "only what it is now" doc rules came from the user on 2026-12-12 and joined the global agreement on 2026-12-13.
 > - **Last updated:** 2026-12-13.
 
 ## Doc comments (rustdoc, Rust's Javadoc)

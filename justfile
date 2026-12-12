@@ -54,6 +54,10 @@ test:
 coverage:
     cargo run --package xtask --locked --quiet -- coverage
 
+# Turns on the pre-push hook that runs `just check` (D15), once per clone.
+install-hooks:
+    git config core.hooksPath .githooks
+
 # Runs Pothi; arguments go to the app, e.g. `just run notes/today.md`.
 run *args:
     cargo run --locked -- {{ args }}

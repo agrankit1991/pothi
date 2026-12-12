@@ -128,18 +128,25 @@ fn find_on_path(program: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{program} not found: install LLVM, or rustup's llvm-tools-preview"))
 }
 
-/// The lines this change adds: everything not yet on the upstream branch,
-/// including uncommitted and untracked work. Without an upstream, only
-/// uncommitted work counts.
+/// The lines this change adds: everything since the base commit, including
+/// uncommitted and untracked work. The base is `COVERAGE_BASE` when set (CI
+/// passes the commit before the push), else where the branch left its
+/// upstream, else `HEAD`.
 fn added_lines(root: &Path) -> Result<AddedLines, Box<dyn Error>> {
     let git = |args: &[&str]| output(Command::new("git").current_dir(root).args(args));
-    let base = output(
-        Command::new("git")
-            .current_dir(root)
-            .args(["merge-base", "HEAD", "@{upstream}"])
-            .stderr(Stdio::null()),
-    )
-    .map_or_else(|_| "HEAD".to_owned(), |base| base.trim().to_owned());
+    let given = env::var("COVERAGE_BASE").ok();
+    let base = diff::given_base(given.as_deref()).map_or_else(
+        || {
+            output(
+                Command::new("git")
+                    .current_dir(root)
+                    .args(["merge-base", "HEAD", "@{upstream}"])
+                    .stderr(Stdio::null()),
+            )
+            .map_or_else(|_| "HEAD".to_owned(), |base| base.trim().to_owned())
+        },
+        str::to_owned,
+    );
     let diff = git(&[
         "diff",
         "--unified=0",

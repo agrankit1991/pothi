@@ -95,7 +95,7 @@ pub(crate) fn evaluate(
 ) -> Outcome {
     let total = report.tally(|_| true);
     let core = report.tally(|path| !policy.is_shell(path));
-    let new_code = report.tally_added(added);
+    let new_code = report.tally_added(added, |path| !policy.is_untested(path));
 
     let mut failures = Vec::new();
     if let Some(measured) = total.percent()
@@ -206,6 +206,7 @@ mod tests {
             new_code_floor: 80.0,
             new_code_exempt_below: 3,
             shell_paths: vec!["src/".into()],
+            untested_paths: vec!["src/main.rs".into()],
         }
     }
 
@@ -310,6 +311,17 @@ mod tests {
 
         let covered = evaluate(&policy(0.0, 0.0), &report(), &added("core.rs", 5));
         assert_eq!(covered.failures, [], "80% meets the 80% floor");
+    }
+
+    #[test]
+    fn new_code_in_untested_paths_is_skipped() {
+        let report = CoverageReport::from_lcov(
+            "SF:/r/src/main.rs\nDA:1,0\nDA:2,0\nDA:3,0\nDA:4,0\nend_of_record\n",
+            "/r",
+        );
+        let outcome = evaluate(&policy(0.0, 0.0), &report, &added("src/main.rs", 4));
+        assert_eq!(outcome.failures, []);
+        assert_eq!(outcome.new_code, Tally::default());
     }
 
     #[test]

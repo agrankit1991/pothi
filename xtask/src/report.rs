@@ -86,9 +86,9 @@ impl CoverageReport {
 
     /// Tallies the added lines that hold executable code; added blank lines,
     /// comments and declarations carry no coverage and are not counted.
-    pub(crate) fn tally_added(&self, added: &AddedLines) -> Tally {
+    pub(crate) fn tally_added(&self, added: &AddedLines, include: impl Fn(&str) -> bool) -> Tally {
         let mut tally = Tally::default();
-        for (path, numbers) in added.files() {
+        for (path, numbers) in added.files().filter(|(path, _)| include(path)) {
             let Some(lines) = self.files.get(path) else {
                 continue;
             };
@@ -269,11 +269,15 @@ end_of_record
         added.add_new_file("src/core.rs", 4);
         added.add_new_file("docs/notes.rs", 2);
         assert_eq!(
-            report().tally_added(&added),
+            report().tally_added(&added, |_| true),
             Tally {
                 covered: 2,
                 coverable: 3
             }
+        );
+        assert_eq!(
+            report().tally_added(&added, |path| path != "src/core.rs"),
+            Tally::default()
         );
     }
 

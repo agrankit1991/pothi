@@ -19,6 +19,7 @@
 | `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon; Fluent translations |
 | `xtask/` | Project automation in Rust (the `cargo xtask` pattern): the coverage gate |
 | `justfile` | Every quality gate (`just check`), plus run and install recipes |
+| `.githooks/pre-push`, `.github/workflows/check.yml` | Where the gates run (D15): before each push, and on GitHub for every push plus a daily advisory scan |
 | `deny.toml` | Supply-chain policy: advisories, allowed licenses, banned crates, allowed sources (D12, D13) |
 
 New crates go under `crates/`, one responsibility each, named by the noun they own.
@@ -34,6 +35,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 | Supply chain | `just deny` (vulnerabilities, licenses, bans, sources) |
 | Tests | `just test`; with the coverage gate: `just coverage` |
 | Run | `just run`, `just run path/to/note.md` |
+| Turn on the pre-push hook (once per clone) | `just install-hooks` |
 | Timing probes | `cargo bench -p pothi-editor` (prints timings, asserts nothing) |
 
 `just` alone lists every recipe. Raw cargo commands always take `--workspace`, so libcosmic compiles once with one feature set. The main machine has no rustup (Arch's `rust` package), so `rust-toolchain.toml` would be ignored there, and `just coverage` points cargo-llvm-cov at the system LLVM, whose version matches rustc's.

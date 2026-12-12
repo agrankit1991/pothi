@@ -66,9 +66,30 @@ fn added_range(hunk: &str) -> Option<Range<u32>> {
     Some(start..start.checked_add(count)?)
 }
 
+/// The commit a change is measured from, when one is given from outside: CI
+/// passes the commit before the push. `None` means the caller falls back to
+/// the branch's upstream.
+///
+/// An empty value and Git's all-zero id, which a branch's first push reports,
+/// give `None`.
+pub(crate) fn given_base(value: Option<&str>) -> Option<&str> {
+    value.filter(|base| base.chars().any(|c| c != '0'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_given_base_counts_unless_it_is_empty_or_all_zero() {
+        assert_eq!(given_base(Some("3d3c42e")), Some("3d3c42e"));
+        assert_eq!(given_base(Some("")), None);
+        assert_eq!(
+            given_base(Some("0000000000000000000000000000000000000000")),
+            None
+        );
+        assert_eq!(given_base(None), None);
+    }
 
     fn lines(added: &AddedLines, path: &str) -> Vec<u32> {
         added

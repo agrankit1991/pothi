@@ -43,8 +43,11 @@ allow_attributes_without_reason = "warn"
 # - shell-paths is the imperative shell: UI and I/O glue that running the
 #   program exercises. Everything else is core. A path joins the shell only if
 #   the file holds no logic of its own.
+# - untested-paths is code that tests cannot reach yet: the new-code rule
+#   skips it, and the workspace floor still holds it. Every entry is recorded
+#   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 58.1
+total-floor = 58.7
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
@@ -52,6 +55,10 @@ new-code-exempt-below-lines = 20
 shell-paths = [
     "src/",
     "crates/pothi-editor/src/widget.rs",
+    "xtask/src/main.rs",
+]
+untested-paths = [
+    # Runs `cargo llvm-cov` itself, so a test of it would recurse.
     "xtask/src/main.rs",
 ]
 
