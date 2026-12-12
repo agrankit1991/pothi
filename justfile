@@ -1,84 +1,102 @@
-mod cargo 'cargo.just'
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Pothi's task runner: one command for every quality gate (`just check`), plus
+# running and installing. `just` alone lists the recipes.
 
-# Name of the application's binary.
 name := 'pothi'
-# The unique ID of the application.
 appid := 'io.github.agrankit1991.Pothi'
-# Path to root file system, which defaults to `/`.
+
+# Install locations: `rootdir` stages a package build, `prefix` is the usual
+# FHS prefix.
 rootdir := ''
-# The prefix for the `/usr` directory.
 prefix := '/usr'
-# The location of the cargo target directory.
-cargo-target-dir := env('CARGO_TARGET_DIR', 'target')
-
-# Application's appstream metadata
-appdata := appid + '.metainfo.xml'
-# Application's desktop entry
-desktop := appid + '.desktop'
-# Application's icon.
-icon-svg := appid + '.svg'
-
-# Install destinations
+target-dir := env('CARGO_TARGET_DIR', 'target')
 base-dir := absolute_path(clean(rootdir / prefix))
-appdata-dst := base-dir / 'share' / 'appdata' / appdata
 bin-dst := base-dir / 'bin' / name
-desktop-dst := base-dir / 'share' / 'applications' / desktop
-icons-dst := base-dir / 'share' / 'icons' / 'hicolor'
-icon-svg-dst := icons-dst / 'scalable' / 'apps'
+desktop-dst := base-dir / 'share' / 'applications' / (appid + '.desktop')
+metainfo-dst := base-dir / 'share' / 'metainfo' / (appid + '.metainfo.xml')
+icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / (appid + '.svg')
 
-# Default recipe which runs `just build-release`
-default: build-release
+# Lists the recipes.
+default:
+    @just --list
 
-# Runs `cargo clean`
-clean: cargo::clean
+# Runs every quality gate, fastest first. A change is done when this passes.
+check: fmt-check lint doc deny coverage
 
-# `cargo clean` and removes vendored dependencies
-clean-dist: cargo::clean-dist
+# Formats all code in place.
+fmt:
+    cargo fmt --all
 
-# Compiles with debug profile
-build-debug *args: (cargo::build-debug args)
+# Fails when any file is not rustfmt-formatted.
+fmt-check:
+    cargo fmt --all -- --check
 
-# Compiles with release profile
-build-release *args: (cargo::build-release args)
+# Static analysis at the workspace lint bar (D11), warnings as errors.
+lint:
+    cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Compiles release profile with vendored dependencies
-build-vendored *args: cargo::vendor-extract (cargo::build-vendored args)
+# Builds the API docs with warnings as errors, so broken doc links fail.
+doc:
+    RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked
 
-# Run the application for testing purposes
-run *args: (cargo::run args)
+# Supply-chain policy (deny.toml, D12): advisories, licenses, bans, sources.
+deny:
+    cargo deny check
 
-# Runs a clippy check
-check *args: (cargo::check args)
+# Runs the tests.
+test:
+    cargo test --workspace --locked
 
-# Runs tests
-test *args: (cargo::test args)
+# The floor lives in Cargo.toml's [workspace.metadata.coverage]. When coverage
+# improves, the floor is raised to match; commit the raised floor with the change.
+#
+# Runs the tests with coverage and holds the line-coverage floor (a ratchet).
+coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Arch's rust package ships no llvm-tools; its rustc uses the system LLVM.
+    if [[ -z "${LLVM_COV:-}" ]] && ! compgen -G "$(rustc --print sysroot)/lib/rustlib/*/bin/llvm-cov" >/dev/null; then
+        export LLVM_COV="$(command -v llvm-cov)" LLVM_PROFDATA="$(command -v llvm-profdata)"
+    fi
+    config=$(cargo metadata --format-version 1 --no-deps --locked | jq -c '.metadata.coverage')
+    floor=$(jq -r '."min-line-percent"' <<<"$config")
+    ignore=$(jq -r '."ignore-filename-regex" // ""' <<<"$config")
+    filter=()
+    if [[ -n "$ignore" ]]; then filter=(--ignore-filename-regex "$ignore"); fi
+    cargo llvm-cov --workspace --locked "${filter[@]}" --summary-only
+    measured=$(cargo llvm-cov report --workspace "${filter[@]}" --json --summary-only | jq '.data[0].totals.lines.percent * 100 | floor / 100')
+    if awk -v m="$measured" -v f="$floor" 'BEGIN { exit !(m + 0.0001 < f) }'; then
+        echo "error: line coverage ${measured}% is below the floor of ${floor}%. Add tests; lowering the floor needs a decision-log entry." >&2
+        exit 1
+    fi
+    raised=$(awk -v m="$measured" 'BEGIN { printf "%.1f", int(m * 10) / 10 }')
+    if awk -v r="$raised" -v f="$floor" 'BEGIN { exit !(r > f) }'; then
+        sed -i "s/^min-line-percent = .*/min-line-percent = ${raised}/" Cargo.toml
+        echo "Coverage floor raised from ${floor}% to ${raised}%: commit Cargo.toml with this change."
+    else
+        echo "Line coverage ${measured}% holds the floor of ${floor}%."
+    fi
 
-# Runs a clippy check with JSON message format
-check-json: (check '--message-format=json')
+# Runs Pothi; arguments go to the app, e.g. `just run notes/today.md`.
+run *args:
+    cargo run --locked -- {{ args }}
 
-# Installs files
+# Builds an optimised binary for installing.
+build-release:
+    cargo build --release --locked
+
+# Installs the release build and its desktop files under rootdir/prefix.
 install:
-    install -Dm0755 {{ cargo-target-dir / 'release' / name }} {{bin-dst}}
-    install -Dm0644 {{ 'target' / 'xdgen' / 'app.desktop' }} {{desktop-dst}}
-    install -Dm0644 {{ 'target' / 'xdgen' / 'app.metainfo.xml' }} {{appdata-dst}}
-    install -Dm0644 {{ 'resources' / 'icons' / 'hicolor' / 'scalable' / 'apps' / 'icon.svg' }} {{icon-svg-dst}}
+    install -Dm0755 {{ target-dir / 'release' / name }} {{ bin-dst }}
+    install -Dm0644 resources/app.desktop {{ desktop-dst }}
+    install -Dm0644 resources/app.metainfo.xml {{ metainfo-dst }}
+    install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg {{ icon-dst }}
 
-# Uninstalls installed files
+# Removes what `install` put in place.
 uninstall:
-    rm {{bin-dst}} {{desktop-dst}} {{icon-svg-dst}}
+    rm -f {{ bin-dst }} {{ desktop-dst }} {{ metainfo-dst }} {{ icon-dst }}
 
-# Vendor dependencies locally
-vendor: cargo::vendor
-
-# Extracts vendored dependencies
-vendor-extract: cargo::vendor-extract
-
-# Bump cargo version, create git commit, and create tag
-tag version:
-    find -type f -name Cargo.toml -exec sed -i '0,/^version/s/^version.*/version = "{{version}}"/' '{}' \; -exec git add '{}' \;
-    cargo check
+# Removes build artifacts.
+clean:
     cargo clean
-    git add Cargo.lock
-    git commit -m 'release: {{version}}'
-    git commit --amend
-    git tag -a {{version}} -m ''

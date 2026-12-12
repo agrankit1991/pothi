@@ -5,6 +5,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Write and link markdown notes"
 repository = "https://github.com/agrankit1991/pothi"
+# Private code: never uploaded to crates.io by accident.
+publish = false
 
 [workspace]
 members = ["crates/*"]
@@ -32,6 +34,12 @@ unimplemented = "warn"
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 
+# The test-coverage floor that `just coverage` holds: line coverage may not
+# fall below it, and the recipe raises it whenever coverage improves. Lowering
+# it, or widening the files it ignores, needs a decision-log entry.
+[workspace.metadata.coverage]
+min-line-percent = 39.9
+
 [lints]
 workspace = true
 
@@ -46,8 +54,6 @@ open = "5.3.2"
 rust-embed = "8.8.0"
 tokio = { version = "1.48.0", features = ["full"] }
 
-[build-dependencies]
-xdgen = "0.1"
 
 [dependencies.libcosmic]
 workspace = true

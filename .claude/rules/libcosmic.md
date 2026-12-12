@@ -9,12 +9,14 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-12.
+> - **Last updated:** 2026-12-13.
 
 ## Dependency
 
 - libcosmic is a git dependency (not on crates.io), declared once in `[workspace.dependencies]`. Its `iced/` is the fork `pop-os/iced`, so crates built for upstream iced generally do not fit its types.
 - Build with `--workspace` so libcosmic compiles once with one feature set; `-p <crate>` alone resolves different features and recompiles it.
+- **Licenses (D12):** libcosmic, `cosmic-config`, `cosmic-config-derive` and `cosmic-theme` are MPL-2.0 (the repo's LICENSE) but declare no license field, so `deny.toml` clarifies them. Never enable libcosmic's `desktop` feature: it pulls in `cosmic-settings-config` from `pop-os/cosmic-settings-daemon`, which is GPL-3.0 (`deny.toml` bans it). Re-check both facts after bumping libcosmic.
+- The COSMIC app template (`pop-os/cosmic-app-template`) has no license, so code is never copied from it.
 
 ## Paths that differ from upstream habits
 

@@ -3,9 +3,9 @@
 > **Context**
 > - **What this is:** the standing instructions for every Claude Code session on Pothi, a pure-Rust markdown notes app in the spirit of Obsidian, built on libcosmic for the COSMIC desktop.
 > - **Why it exists:** so each session, on any machine, works to the same enterprise-grade bar and knows the project's shape without re-deriving it.
-> - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `editor.md` (for `crates/pothi-editor/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
-> - **Status:** the live-preview editor spike is in progress (`docs/editor-spike.md`); the quality gates are being set up.
-> - **Last updated:** 2026-12-12.
+> - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
+> - **Status:** the live-preview editor spike is in progress (`docs/editor-spike.md`). All quality gates run through `just check`. Code copied from the COSMIC app template (which has no license) is still being replaced (D12).
+> - **Last updated:** 2026-12-13.
 
 ## Project map
 
@@ -17,6 +17,8 @@
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |
 | `.claude/rules/` | Path-scoped standards (see Context above) |
 | `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon; Fluent translations |
+| `justfile` | Every quality gate (`just check`), plus run and install recipes |
+| `deny.toml` | Supply-chain policy: advisories, allowed licenses, banned crates, allowed sources (D12, D13) |
 
 New crates go under `crates/`, one responsibility each, named by the noun they own.
 
@@ -24,14 +26,18 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 
 | Purpose | Command |
 |---|---|
-| Build / run | `cargo build`, `cargo run`, `cargo run -- path/to/note.md` |
-| Test | `cargo test --workspace` |
-| Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Format | `cargo fmt --all` (check only: `cargo fmt --all -- --check`) |
-| Docs | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (broken doc links fail) |
+| **Every gate** (the definition of done) | `just check` = `fmt-check`, `lint`, `doc`, `deny`, `coverage` |
+| Format | `just fmt` (check only: `just fmt-check`) |
+| Static analysis | `just lint` (clippy at the D11 bar, warnings as errors) |
+| API docs | `just doc` (rustdoc, warnings as errors, so broken doc links fail) |
+| Supply chain | `just deny` (vulnerabilities, licenses, bans, sources) |
+| Tests | `just test`; with the coverage ratchet: `just coverage` |
+| Run | `just run`, `just run path/to/note.md` |
 | Timing probes | `cargo test --workspace --release -- --ignored --nocapture` |
 
-Always pass `--workspace`: libcosmic then compiles once with one feature set. There is no rustup on the main machine (Arch's `rust` package), so `rust-toolchain.toml` would be ignored there.
+`just` alone lists every recipe. Raw cargo commands always take `--workspace`, so libcosmic compiles once with one feature set. The main machine has no rustup (Arch's `rust` package), so `rust-toolchain.toml` would be ignored there, and `just coverage` points cargo-llvm-cov at the system LLVM, whose version matches rustc's.
+
+**Coverage ratchet:** `just coverage` fails when line coverage drops below `min-line-percent` in `Cargo.toml`, and raises that floor when coverage improves. A raised floor is committed with the change that raised it.
 
 ## Non-negotiables
 
@@ -40,7 +46,9 @@ Always pass `--workspace`: libcosmic then compiles once with one feature set. Th
 3. **Tests come with every logic change**; a bug fix starts with a failing test.
 4. **Notes are sacred.** No code path may lose or corrupt a user's note. Until a vault store with atomic writes exists, nothing writes notes at all.
 5. **Plain hyphens only** (`-`), never em or en dashes, anywhere: code, comments, docs, commit messages, UI text.
-6. **SPDX header** `// SPDX-License-Identifier: MIT OR Apache-2.0` on every source file. New dependencies must be compatible with MIT OR Apache-2.0, preferably from crates.io, and each one needs a reason.
+6. **SPDX header** `// SPDX-License-Identifier: MIT OR Apache-2.0` on every source file.
+7. **No known vulnerabilities and no license Pothi can't ship under** (D12). `just deny` passes. Allowed: permissive licenses and MPL-2.0. Never GPL, LGPL, AGPL, or code without a license. Every new dependency is reviewed and justified (`.claude/rules/security.md`).
+8. **Notes and plugins are untrusted input.** Paths stay inside the vault, links open only on a click and only for web and mail, and nothing reaches the network without a user action (`.claude/rules/security.md`).
 
 ## Architecture in one breath
 
@@ -57,10 +65,8 @@ Models (no UI types) sit under widgets, which sit under the app; dependencies po
 
 A change is done when all of these hold, and not before:
 
-- [ ] `cargo fmt --all -- --check` passes
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
-- [ ] `cargo test --workspace` passes, with new tests for new logic
-- [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` passes
+- [ ] `just check` passes: format, lint, docs, supply chain, and tests with coverage at or above its floor
+- [ ] New logic has tests; a raised coverage floor is committed
 - [ ] Public items carry rustdoc comments per the rules; comments touched by the change still describe the code as it now is
 - [ ] Docs, decisions and rules affected by the change are updated in the same commit
 - [ ] Anything not verified (for example, behaviour that needs a window) is reported as unverified
@@ -76,6 +82,8 @@ The rules get better every time something goes wrong or something gets decided. 
 | A toolkit or library fact cost time | `.claude/rules/libcosmic.md` (or a new rule file for that library) |
 | An invariant of one crate becomes clear | That crate's rule file, scoped by `paths:` |
 | A product or architecture choice is made | `docs/decisions.md` |
-| A quality measure improves | Raise its floor so it cannot slip back |
+| A quality measure improves | Raise its floor so it cannot slip back (coverage does this itself) |
+| A dependency, license or source is accepted or refused | `deny.toml`, with the reason in the commit; a policy change goes in `docs/decisions.md` |
+| A security weakness is found | Fix it, tell the user, and add the rule that would have prevented it to `.claude/rules/security.md` |
 
 Keep this file under 200 lines: move detail into `.claude/rules/` or `docs/`. Rules copied from the user's global working agreement say so in their Context block; when either copy changes, update the other. At the end of each milestone, prune rules that no longer apply and refresh the Last updated dates.

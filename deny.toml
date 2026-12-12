@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Pothi's supply-chain policy, checked by `cargo deny check`: which crates may
+# enter the build, under which licenses, from which sources, and with no known
+# vulnerabilities. Policy changes are recorded in docs/decisions.md.
+
+[graph]
+# Every platform's dependencies are checked, so a crate cannot slip in through
+# a target that is not built today.
+targets = []
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# RustSec advisories: vulnerable, unsound, unmaintained and yanked crates all
+# fail. An ignore needs an advisory ID, a reason and a decision-log entry.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licenses Pothi can ship under MIT OR Apache-2.0 without changing those terms
+# (D12): permissive licenses, plus MPL-2.0. MPL-2.0 is file-level copyleft:
+# MPL-covered files stay MPL and their source must be available to anyone who
+# receives a Pothi build; Pothi's own code is unaffected. GPL, LGPL and AGPL
+# are excluded: Rust links statically, so they would put every distributed
+# build under their terms. Add a license here only after checking it fits.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+exceptions = []
+
+# Crates that declare no license, clarified from their repository's LICENSE
+# file (checked 2026-12-12). Re-check when their revision in Cargo.lock moves.
+[[licenses.clarify]]
+crate = "cosmic-config"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-config-derive"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-theme"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "dnd"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "mime"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "iced_accessibility"
+expression = "MIT"
+license-files = []
+
+[licenses.private]
+ignore = false
+registries = []
+
+[bans]
+# GUI dependency trees carry many duplicate versions; they are reported, and
+# trimmed when an update allows.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+deny = [
+    { crate = "cosmic-settings-config", reason = "GPL-3.0 (its repo's license); arrives with libcosmic's `desktop` feature" },
+    { crate = "cosmic-launch", reason = "depends on the GPL-3.0 cosmic-settings-config; arrives with libcosmic's `desktop` feature" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Git sources come from libcosmic's dependency tree; each new one is reviewed
+# before it is added here.
+allow-git = [
+    "https://github.com/iced-rs/cryoglyph.git",
+    "https://github.com/jackpot51/rust-atomicwrites",
+    "https://github.com/pop-os/cosmic-protocols",
+    "https://github.com/pop-os/dbus-settings-bindings",
+    "https://github.com/pop-os/freedesktop-icons",
+    "https://github.com/pop-os/libcosmic.git",
+    "https://github.com/pop-os/smithay-clipboard",
+    "https://github.com/pop-os/softbuffer",
+    "https://github.com/pop-os/window_clipboard.git",
+    "https://github.com/pop-os/winit.git",
+    "https://github.com/wash2/accesskit",
+]

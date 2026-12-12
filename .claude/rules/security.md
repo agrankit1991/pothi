@@ -1,0 +1,43 @@
+---
+paths:
+  - "**/*.rs"
+  - "**/Cargo.toml"
+  - "Cargo.lock"
+  - "deny.toml"
+---
+
+# Security and licensing
+
+> **Context**
+> - **What this is:** the security and licensing rules for Pothi's code and dependencies. Loads when Rust code, a manifest, `Cargo.lock` or `deny.toml` is read or edited.
+> - **Why:** the user asked, on 2026-12-12, for no vulnerabilities and no licenses the project cannot legally ship under MIT OR Apache-2.0 (D12). Pothi opens notes that may come from anyone and will run third-party plugins, so notes and plugins are untrusted input.
+> - **Enforced by:** `cargo deny check` (advisories, licenses, bans, sources; policy in `deny.toml`), `unsafe_code = "forbid"` and the lint bar (D11). Both run in `just check`.
+> - **Last updated:** 2026-12-13.
+
+## Dependencies
+
+- `cargo deny check` passes: no RustSec advisory (vulnerable, unsound, unmaintained or yanked crate), only licenses allowed by D12, only crates.io and the reviewed git repositories in `deny.toml`.
+- **Licenses (D12):** permissive licenses and MPL-2.0 are allowed. GPL, LGPL and AGPL are not: Rust links statically, so they would put every distributed build under their terms. Code with no license is not used at all. A new license goes into `deny.toml` only after checking it fits, with the reason in the commit.
+- **Before adding a crate:** check that std or an existing dependency doesn't already cover the need; check its license, maintenance (recent releases, more than one maintainer where possible), use of `unsafe`, build script, and how many crates it pulls in (`cargo tree -i <crate>`). Turn off default features that aren't needed. The commit message says why the crate is worth it.
+- `Cargo.lock` is committed. Dependency updates are their own commits, with the lock diff reviewed and `cargo deny check` run.
+- An advisory is ignored only with a decision-log entry saying why it does not apply and when it is re-checked.
+- The advisory database changes daily, so `cargo deny check advisories` is re-run before each release even when no code changed.
+
+## Untrusted input
+
+- **Notes are untrusted.** Markdown may come from shared vaults or downloads. Parsing and rendering never panic, never hang, and never recurse in proportion to input nesting without a bound.
+- **Paths stay inside the vault.** Every path that comes from note content (wikilinks, embeds, attachments) is resolved, canonicalised and checked to lie under the vault root; `..` and symlinks that lead outside are refused.
+- **Links open only on a user's click,** and only for `http`, `https` and `mailto`. Local file targets are shown inside Pothi or revealed in the file manager, never executed.
+- **Plugin data is untrusted.** The host validates everything a plugin returns. Plugins run in the WebAssembly sandbox (D7) with explicit, least-privilege capability grants; a plugin reaches files or the network only through capabilities the user granted.
+
+## Privacy and data safety
+
+- No network access without an explicit user action, and no telemetry. Remote images in notes are not fetched by default, because fetching reveals what is being read.
+- Note contents never go into logs or error messages.
+- Note writes are atomic (write to a temporary file in the same directory, then rename) and never follow a symlink out of the vault.
+- No secrets in the repository. Personal and machine-specific files stay git-ignored (`CLAUDE.local.md`, `.claude/settings.local.json`).
+
+## Code
+
+- `unsafe_code = "forbid"` holds for every crate. Lifting it needs a decision-log entry naming the exact need.
+- Security-relevant findings (a vulnerable dependency, an unsafe pattern, a license problem) are reported to the user when found, in addition to being fixed.
