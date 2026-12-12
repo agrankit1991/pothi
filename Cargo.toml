@@ -16,6 +16,7 @@ members = ["crates/*", "xtask"]
 [workspace.dependencies]
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git" }
 pothi-editor = { path = "crates/pothi-editor" }
+pothi-vault = { path = "crates/pothi-vault" }
 
 # The quality bar, enforced by the compiler rather than by memory. Every crate
 # opts in with `[lints] workspace = true`. Loosen a lint only at the use site,
@@ -47,13 +48,15 @@ allow_attributes_without_reason = "warn"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 91.9
+total-floor = 92.9
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
 new-code-exempt-below-lines = 20
 shell-paths = [
-    "src/",
+    "src/app.rs",
+    "src/i18n.rs",
+    "src/main.rs",
     "crates/pothi-editor/src/widget.rs",
     "xtask/src/main.rs",
 ]
@@ -69,6 +72,7 @@ workspace = true
 
 [dependencies]
 pothi-editor = { workspace = true }
+pothi-vault = { workspace = true }
 i18n-embed = { version = "0.16", features = [
     "fluent-system",
     "desktop-requester",
@@ -79,6 +83,8 @@ rust-embed = "8.8.0"
 [dev-dependencies]
 # Headless UI tests; see crates/pothi-editor/Cargo.toml.
 iced_test = { git = "https://github.com/pop-os/libcosmic.git" }
+# Vaults in temporary folders, so tests never touch real notes.
+tempfile = "3.27"
 
 [dependencies.libcosmic]
 workspace = true

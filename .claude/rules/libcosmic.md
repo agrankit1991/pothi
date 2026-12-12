@@ -41,11 +41,20 @@ paths:
 - **The active theme is a crate-private global** (`cosmic::theme::active()`), set only by the app runtime. Headless code always sees the default dark theme and cannot switch it.
 - `cosmic::Core::default()` builds an app without a window, so `Application::init`, `update` and `view` are testable.
 - Integration tests get a scratch directory in `env!("CARGO_TARGET_TMPDIR")`.
+- **Tasks run in tests:** `runtime::task::into_stream(task)` drained with `futures::executor::block_on` yields `runtime::Action::Output(cosmic::Action::App(message))` for app messages and `runtime::Action::Exit` for an exit. `drive` in `src/app.rs`'s tests feeds them back through `update`, a small runtime.
+- The simulator's `find` and `click` take visible text (`ui.click("Save")`) or a `Point`.
 
 ## App
 
 - `multi-window` is a default feature, so `set_window_title(title, id)` takes the id, from `core.main_window_id()`.
 - `cosmic::widget::column()` takes its children as an argument; `cosmic::iced::widget::column![a, b]` is the easy form.
+- **Closing:** the header's close button calls `Application::on_app_exit`; returning a message handles it in `update`, returning `None` closes the main window. A compositor close (Alt+F4, Hyprland's killactive) closes at once unless `Settings::exit_on_close(false)`; then it arrives through `window::close_requests()`. That setting also stops the exit when the main window closes, so an app using it must end with `cosmic::iced::exit()` itself, or it lingers with no window.
+- `button::icon(handle)` returns an icon-button builder, not `Button`; helpers take `impl Into<Element>`. `on_press_maybe(Option<Message>)` disables a button with `None`. Tooltips: `widget::tooltip(content, label, tooltip::Position::Bottom)`.
+- Dialogs: `Application::dialog` returns `widget::dialog().title().body().primary_action().secondary_action().tertiary_action()`; `button::suggested`, `destructive`, `standard` and `text` make the actions.
+- Navigation bar: `nav_model()` returning `Some` shows it. `nav_bar::Model::insert()` chains `.text()`, `.icon(icon::from_name(..))`, `.indent(u16)`, `.data(T)` and `.activate()`; read back with `data::<T>(id)`, `iter()`, `active()`, `text(id)`, `indent(id)`.
+- Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.
+- Folder picker (the `xdg-portal` feature): `cosmic::dialog::file_chooser::open::Dialog::new().title(..).open_folder().await`, then `response.url().to_file_path()`.
+- Shortcuts: `keyboard::listen()` yields only key events no widget captured.
 - Fluent (`i18n-embed`) wraps each argument in Unicode isolation marks (U+2068 to U+2069), so a right-to-left value cannot reorder the surrounding text. Tests expect them.
 
 ## Widgets

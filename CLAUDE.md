@@ -4,14 +4,14 @@
 > - **What this is:** the standing instructions for every Claude Code session on Pothi, a pure-Rust markdown notes app in the spirit of Obsidian, built on libcosmic for the COSMIC desktop.
 > - **Why it exists:** so each session, on any machine, works to the same enterprise-grade bar and knows the project's shape without re-deriving it.
 > - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `vault.md` (for `crates/pothi-vault/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
-> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are next (D16). All quality gates run through `just check`. Every file is Pothi's own work; nothing from the unlicensed COSMIC template remains (D12).
+> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are built (D16, D18): open a folder, a file tree in the navigation bar, open and switch notes, Ctrl+S, and an unsaved-changes guard. The real window is not yet checked by eye. Next: the user's pick in O3. All quality gates run through `just check`. Every file is Pothi's own work; nothing from the unlicensed COSMIC template remains (D12).
 > - **Last updated:** 2026-12-13.
 
 ## Project map
 
 | Path | Holds |
 |---|---|
-| `src/` | The app: a libcosmic `Application` (window, header menu, About page) hosting the editor |
+| `src/` | The app. `session.rs` is its functional core (the open note, saving, the unsaved-changes guard, as effects); `app.rs` is the libcosmic shell (navigation bar tree, header buttons, dialogs, background note work) |
 | `crates/pothi-editor/` | The live-preview editor: `Document` model, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
 | `crates/pothi-vault/` | The vault: a folder of notes, listed as a `Tree`, read, and written atomically with conflict checks; paths confined by `VaultPath` |
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
@@ -35,7 +35,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 | API docs | `just doc` (rustdoc, warnings as errors, so broken doc links fail) |
 | Supply chain | `just deny` (vulnerabilities, licenses, bans, sources) |
 | Tests | `just test`; with the coverage gate: `just coverage` |
-| Run | `just run`, `just run path/to/note.md` |
+| Run | `just run`; `just run path/to/folder` opens it as the vault; `just run path/to/note.md` opens the note in its folder |
 | Turn on the pre-push hook (once per clone) | `just install-hooks` |
 | Timing probes | `cargo bench -p pothi-editor` (prints timings, asserts nothing) |
 | Render the editor to PNGs | `cargo run -p pothi-editor --example snapshots` (to `target/snapshots/`) |
@@ -54,7 +54,7 @@ The two floors are ratchets: the gate raises them as coverage improves, and a ra
 1. **Zero warnings.** The bar is `[workspace.lints]` in the root `Cargo.toml` (clippy pedantic, `missing_docs`, `unreachable_pub`, `unsafe_code = "forbid"`; D11). Fix code rather than silencing; a genuine exception is `#[expect(lint, reason = "...")]` at the narrowest scope.
 2. **Every public item has a rustdoc comment** that leads with why it exists and states its contract, describing only what it is now (`.claude/rules/rust-code.md`).
 3. **Tests come with every logic change**; a bug fix starts with a failing test.
-4. **Notes are sacred.** No code path may lose or corrupt a user's note. Until a vault store with atomic writes exists, nothing writes notes at all.
+4. **Notes are sacred.** No code path may lose or corrupt a user's note. Only `pothi-vault` writes notes: atomically, conflict-checked, never through a link (`.claude/rules/vault.md`). Tests use temporary folders, never real notes.
 5. **Plain hyphens only** (`-`), never em or en dashes, anywhere: code, comments, docs, commit messages, UI text.
 6. **SPDX header** `// SPDX-License-Identifier: MIT OR Apache-2.0` on every source file.
 7. **No known vulnerabilities and no license Pothi can't ship under** (D12). `just deny` passes. Allowed: permissive licenses and MPL-2.0. Never GPL, LGPL, AGPL, or code without a license. Every new dependency is reviewed and justified (`.claude/rules/security.md`).

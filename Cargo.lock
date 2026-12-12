@@ -3964,7 +3964,9 @@ dependencies = [
  "iced_test",
  "libcosmic",
  "pothi-editor",
+ "pothi-vault",
  "rust-embed",
+ "tempfile",
 ]
 
 [[package]]

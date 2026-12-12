@@ -36,10 +36,10 @@ paths:
 - Use a pattern when it isolates variation, inverts a dependency, or replaces a growing conditional. Name it in the doc comment so the intent is legible.
 - A pattern that adds indirection without removing a real problem makes code worse; a plain function or direct call is often the right answer.
 - **In use:**
-  - **Functional core, imperative shell:** logic lives in core modules that take values and return values, unit-tested to about 98% (D14). Shell files (UI widgets, the app, process and file I/O) only wire the outside world to the core and are listed in `shell-paths` in `Cargo.toml`. A decision inside a shell file is logic in the wrong place: move it into the core. Example: `xtask/src/main.rs` runs processes; `gate.rs` decides.
+  - **Functional core, imperative shell:** logic lives in core modules that take values and return values, unit-tested to about 98% (D14). Shell files (UI widgets, the app, process and file I/O) only wire the outside world to the core and are listed in `shell-paths` in `Cargo.toml`. A decision inside a shell file is logic in the wrong place: move it into the core. Examples: `xtask/src/main.rs` runs processes and `gate.rs` decides; `src/app.rs` carries out the `Effect`s that `src/session.rs` returns.
   - **Command:** `Action` values describe edits; the widget publishes them and `Document::perform` applies them. Input handling and editing stay separately testable, and the actions are the natural unit for undo.
   - **Unidirectional data flow** (iced's Elm architecture): the app owns state, views borrow it, widgets publish messages, `update` applies them. Widgets never mutate models directly.
 - **Planned, when the need arrives:**
   - **Adapter:** the WebAssembly host adapts plugins to Pothi's extension traits.
-  - **Repository:** vault storage behind a trait, so indexing and editing are testable without a disk.
+  - **Repository:** vault storage behind a trait, once a second implementation (an in-memory vault for indexing tests, say) needs it. Until then tests use real temporary folders (D18).
   - **Strategy / registry:** extension points that features and plugins register into.
