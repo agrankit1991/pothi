@@ -1,12 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# Holds commit subjects to the Conventional Commits form the project uses
-# (CLAUDE.md, Workflow): `type(scope): summary`, at most 72 characters.
+# Holds commit messages to the Conventional Commits form the project uses
+# (CLAUDE.md, Workflow): a one-line subject `type(scope): summary` of at most
+# 72 characters, then a blank line before any body. Git's own merge subjects
+# pass. CI runs this script over every pushed commit too.
 set -eu
-subject=$(grep -v '^#' "$1" | sed -n '/./{p;q;}')
+# The message as git will store it: comment lines dropped, carriage returns
+# and trailing whitespace trimmed, leading blank lines skipped.
+message=$(grep -v '^#' "$1" | sed -e 's/\r$//' -e 's/[[:space:]]*$//' | sed -n '/./,$p')
+subject=$(printf '%s\n' "$message" | sed -n '1p')
+second=$(printf '%s\n' "$message" | sed -n '2p')
 case "$subject" in
-    "Merge "* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+    "Merge branch '"* | "Merge branches '"* | "Merge remote-tracking branch '"* | "Merge tag '"* | "Merge pull request #"*) exit 0 ;;
+    "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
 esac
 types='feat|fix|perf|refactor|test|docs|style|build|ci|chore|revert'
 if ! printf '%s\n' "$subject" | grep -Eq "^($types)\([a-z0-9-]+\)!?: [a-z0-9].*[^.]$"; then
@@ -14,12 +21,17 @@ if ! printf '%s\n' "$subject" | grep -Eq "^($types)\([a-z0-9-]+\)!?: [a-z0-9].*[
 commit-msg: the subject must read "type(scope): summary", for example
     feat(editor): hide wikilink brackets away from the caret
 types: $types; scope: lowercase, such as app, editor, vault, xtask
-The summary starts in lowercase and ends without a period.
+The summary starts in lowercase and ends without a period. A revert reads
+"revert(scope): ..." rather than git's default 'Revert "..."'.
 Got: $subject
 MSG
     exit 1
 fi
 if [ "${#subject}" -gt 72 ]; then
     echo "commit-msg: the subject has ${#subject} characters; the limit is 72." >&2
+    exit 1
+fi
+if [ -n "$second" ]; then
+    echo "commit-msg: the subject is one line; leave a blank line before the body. Got a second line: $second" >&2
     exit 1
 fi

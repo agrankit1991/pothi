@@ -1,14 +1,30 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# Runs every quality gate before a push (D15). It checks the working tree, so
-# uncommitted changes take part. Turn it on once per clone with
-# `just install-hooks`. `git push --no-verify` skips it; CI still runs the
-# same gates.
+# Runs every quality gate before a push (D15). The gates check the working
+# tree, so it must hold exactly what is pushed: a clean tree, on the branch
+# being pushed. Turn the hook on once per clone with `just install-hooks`.
+# `git push --no-verify` skips it; CI still runs the same gates.
 set -eu
-before=$(git hash-object Cargo.toml)
+if [ -n "$(git status --porcelain)" ]; then
+    echo "pre-push: commit or stash these changes first, so the gates check what is pushed:" >&2
+    git status --short >&2
+    exit 1
+fi
+head=$(git rev-parse HEAD)
+# Each line names a ref being pushed: <local ref> <local sha> <remote ref> <remote sha>.
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+    case "$local_ref" in
+        refs/heads/*)
+            if [ "$local_sha" != "$head" ]; then
+                echo "pre-push: $local_ref is not checked out; check it out and push again, so the gates check it." >&2
+                exit 1
+            fi
+            ;;
+    esac
+done
 just check
-if [ "$(git hash-object Cargo.toml)" != "$before" ]; then
+if ! git diff --quiet HEAD -- Cargo.toml; then
     echo "pre-push: the coverage gate raised its floors in Cargo.toml. Commit Cargo.toml, then push again." >&2
     exit 1
 fi
