@@ -23,9 +23,12 @@ paths:
 
 - **One paragraph per source line.** The toolkit's hit-test omits the line number; one line per paragraph makes that harmless. Paragraph separators inside a line (`\r`, U+0085, U+2029 and the like) would split it, so `DisplayLine` shows them as stand-ins of the same UTF-8 length (`shown_as`).
 - **A line shows its source when the caret or the selection touches it**; every other line renders.
+- **Scrolling follows the caret's row**, not its line, so a line taller than the view keeps the caret in view.
+- **A new `Document` resets the widget.** Each has an id (`DocumentId`); when the widget is handed another, it drops scroll, click and input-method state.
 - **Lay out only what is in view.** Scrolling is anchored to a line (`ScrollTop`), so lines above the view are never measured. Laid-out lines far from the view are dropped.
 - **Layout-dependent motions** (up, down, page) are resolved in the widget against laid-out lines and sent as `Action::MoveTo`; text-only motions go to `Document` as `Action::Move`.
 - **Positions are byte offsets on character boundaries**; motions move by grapheme cluster (Unicode's Indic conjunct rule makes `स्ते` one cluster).
 - Any change to `Document`, `markdown` or `DisplayLine` comes with unit tests. Any change to the widget's input handling comes with a headless test in `tests/live_preview.rs`; only what the simulator cannot reach (a real clipboard, a real input method, the GPU renderer) is listed for manual checks in `docs/editor-spike.md`.
+- **Styling stays linear.** Inline styles (strong, emphasis, strikethrough, links) are recorded while parsing and applied in one sweep (`apply_spans`), never once per nesting level.
 - **Hostile notes.** `display.rs` tests hold styling and display to their contracts on pathological notes (deep nesting, 20,000-character markup runs) and on 300 seeded random notes built from markdown tokens. A new syntax feature adds its tokens to `TOKENS` in `random_notes_keep_every_display_invariant`; `cargo bench -p pothi-editor --bench styling` prints how long the hostile notes take.
 - Visual changes are reviewed with `cargo run -p pothi-editor --example snapshots`, which renders to `target/snapshots/`.
