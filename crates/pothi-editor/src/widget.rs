@@ -10,7 +10,7 @@
 //! at the first line in view.
 
 use crate::display::{DisplayLine, LineView};
-use crate::document::{Action, Document, Motion, Position};
+use crate::document::{Action, Document, DocumentId, Motion, Position};
 use crate::markdown::TextStyle;
 use cosmic::iced::advanced::Shell;
 use cosmic::iced::advanced::clipboard::{self, Clipboard};
@@ -163,32 +163,45 @@ impl<'a, Message> LivePreview<'a, Message> {
         index
     }
 
-    /// Scrolls so the caret's line is in view, moving as little as possible.
+    /// Scrolls so the caret's row is in view, moving as little as possible.
+    /// It works by row, not by line, so a line taller than the view keeps
+    /// the caret in view wherever it is in that line.
     fn bring_caret_into_view(&self, state: &mut State) {
-        let caret_line = self.document.head().line;
-        if caret_line < state.top.line || (caret_line == state.top.line && state.top.offset > 0.0) {
+        let Some(look) = state.look else { return };
+        let head = self.document.head();
+        self.lay_out(state, head.line);
+        let (row_top, row_bottom) =
+            state.lines[head.line]
+                .as_ref()
+                .map_or((0.0, look.row_height()), |laid| {
+                    let (corner, height) = caret_in_line(laid, head.byte, &look);
+                    (corner.y, (corner.y + height).min(laid.height))
+                });
+        if head.line < state.top.line || (head.line == state.top.line && row_top < state.top.offset)
+        {
             state.top = ScrollTop {
-                line: caret_line,
-                offset: 0.0,
+                line: head.line,
+                offset: row_top,
             };
             return;
         }
-        if caret_line - state.top.line <= MAX_WALK {
-            let mut bottom = -state.top.offset;
-            for index in state.top.line..=caret_line {
-                bottom += self.height(state, index);
+        if head.line - state.top.line <= MAX_WALK {
+            let mut above = -state.top.offset;
+            for index in state.top.line..head.line {
+                above += self.height(state, index);
             }
-            if bottom <= state.view_height {
+            if above + row_bottom <= state.view_height {
                 return;
             }
         }
-        self.align_bottom(state, caret_line);
+        self.align_bottom(state, head.line, row_bottom);
     }
 
-    /// Scrolls so the bottom of line `index` sits at the bottom of the view.
-    fn align_bottom(&self, state: &mut State, index: usize) {
+    /// Scrolls so the point `bottom` pixels down line `index` sits at the
+    /// bottom of the view.
+    fn align_bottom(&self, state: &mut State, index: usize, bottom: f32) {
         let mut top_line = index;
-        let mut total = self.height(state, index);
+        let mut total = bottom;
         while total < state.view_height && top_line > 0 {
             top_line -= 1;
             total += self.height(state, top_line);
@@ -236,7 +249,11 @@ impl<'a, Message> LivePreview<'a, Message> {
         loop {
             let height = self.height(state, index);
             if point.y < top + height || index >= last {
-                let local = Point::new(point.x.max(0.0), (point.y - top).clamp(0.0, height - 1.0));
+                // A line under a pixel tall (a tiny text size) still clamps.
+                let local = Point::new(
+                    point.x.max(0.0),
+                    (point.y - top).clamp(0.0, (height - 1.0).max(0.0)),
+                );
                 return position_in_line(state, index, local);
             }
             top += height;
@@ -471,11 +488,24 @@ impl<'a, Message> LivePreview<'a, Message> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
+        let typed: Option<String> = press.text.as_deref().map(|text| {
+            text.chars()
+                .filter(|character| !character.is_control())
+                .collect()
+        });
         if let Some(action) = history_shortcut(&press) {
             self.publish(shell, action);
             shell.capture_event();
         } else if let Some(binding) = Binding::from_key_press(press) {
-            self.apply_binding(binding, state, clipboard, shell);
+            match (binding, typed) {
+                // The key map keeps only the first character, but one press
+                // can type several, as a dead key does before a letter it
+                // doesn't combine with.
+                (Binding::Insert(_), Some(text)) if text.chars().nth(1).is_some() => {
+                    self.publish(shell, Action::Insert(text));
+                }
+                (binding, _) => self.apply_binding(binding, state, clipboard, shell),
+            }
             shell.capture_event();
         }
     }
@@ -528,6 +558,16 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
     ) -> layout::Node {
         let size = limits.max();
         let state = tree.state.downcast_mut::<State>();
+        // Another document starts at its top, with nothing carried over from
+        // the last one but focus and the held modifier keys.
+        if state.document != Some(self.document.id()) {
+            *state = State {
+                is_focused: state.is_focused,
+                modifiers: state.modifiers,
+                document: Some(self.document.id()),
+                ..State::default()
+            };
+        }
 
         let text_width = (size.width - self.padding.x()).max(1.0);
         let look = Look::from_theme(&cosmic::theme::active(), self.text_size);
@@ -773,6 +813,8 @@ impl<'a, Message: 'a> From<LivePreview<'a, Message>> for cosmic::Element<'a, Mes
 /// The widget's persistent state between frames.
 #[derive(Default)]
 struct State {
+    /// The document this state belongs to.
+    document: Option<DocumentId>,
     is_focused: bool,
     /// Laid-out lines by line index; `None` marks a line outside the
     /// laid-out window.

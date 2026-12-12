@@ -5,6 +5,7 @@
 
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::markdown::{self, TextStyle};
+use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Addresses a spot in a [`Document`] in the units the text is stored in, so
@@ -100,6 +101,16 @@ pub enum Action {
     Redo,
 }
 
+/// Tells documents apart, so a view that is handed another document can
+/// start afresh rather than keep the last one's scroll position. Every
+/// [`Document::new`] gets an id no other document in this run has; a clone
+/// keeps its original's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DocumentId(u64);
+
+/// The last [`DocumentId`] given out.
+static LAST_DOCUMENT_ID: AtomicU64 = AtomicU64::new(0);
+
 /// Names one state of a [`Document`]'s text; see [`Document::text_id`].
 /// Ids compare meaningfully only within one document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,6 +126,7 @@ pub struct TextId(u64);
 /// the document the one source of truth for both text and style.
 #[derive(Debug, Clone)]
 pub struct Document {
+    id: DocumentId,
     lines: Vec<String>,
     anchor: Position,
     head: Position,
@@ -136,6 +148,7 @@ impl Document {
         let lines = lines_of_note(text);
         let styles = markdown::style_lines(&lines);
         Self {
+            id: DocumentId(LAST_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed) + 1),
             lines,
             anchor: Position::default(),
             head: Position::default(),
@@ -214,6 +227,11 @@ impl Document {
     pub fn selected_text(&self) -> Option<String> {
         let (start, end) = self.selection()?;
         Some(self.text_between(start, end))
+    }
+
+    /// Which document this is; see [`DocumentId`].
+    pub(crate) fn id(&self) -> DocumentId {
+        self.id
     }
 
     /// A cheap change marker for caches: it advances with every text change,

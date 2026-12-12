@@ -8,9 +8,13 @@
 //! rows, so line `n` of plain text spans y = 16 + 24n to 40 + 24n.
 
 use cosmic::Element;
+use cosmic::iced::advanced::clipboard;
 use cosmic::iced::advanced::input_method;
+use cosmic::iced::advanced::renderer::Headless;
 use cosmic::iced::keyboard::{self, Key, Modifiers, key::Named};
 use cosmic::iced::{Event, Point, Size, mouse};
+use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
 use pothi_editor::{Action, Document, Motion, Position, live_preview};
 
@@ -64,6 +68,71 @@ fn moved_to(line: usize, byte: usize, select: bool) -> Action {
     Action::MoveTo {
         position: Position::new(line, byte),
         select,
+    }
+}
+
+/// The editor as the app runs it: rebuilt over the current document for
+/// every round of events, with its state kept between rounds. The
+/// simulator starts from fresh state each time, so it can't show what
+/// carries over from one edit or one document to the next.
+struct Window {
+    document: Document,
+    cache: user_interface::Cache,
+    renderer: cosmic::Renderer,
+}
+
+impl Window {
+    fn new(document: Document) -> Self {
+        let settings = cosmic::iced::Settings::default();
+        let renderer = block_on(<cosmic::Renderer as Headless>::new(
+            cosmic::iced::Font::with_name("Fira Sans"),
+            settings.default_text_size,
+            None,
+        ))
+        .expect("a headless renderer");
+        Self {
+            document,
+            cache: user_interface::Cache::default(),
+            renderer,
+        }
+    }
+
+    /// Lays the editor out over the current document, delivers `events`
+    /// with the pointer at `point`, and returns the published actions
+    /// without applying them.
+    fn events(&mut self, point: Point, events: impl IntoIterator<Item = Event>) -> Vec<Action> {
+        let events: Vec<Event> = events.into_iter().collect();
+        let element: Element<'_, Action> = live_preview(&self.document)
+            .on_action(|action| action)
+            .into();
+        let mut ui = UserInterface::build(
+            element,
+            SIZE,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let mut actions = Vec::new();
+        ui.update(
+            &events,
+            mouse::Cursor::Available(point),
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        self.cache = ui.into_cache();
+        actions
+    }
+
+    /// Where a click at the top-left of the text lands: the first shown
+    /// position.
+    fn first_shown(&mut self) -> Position {
+        match self
+            .events(Point::new(17.0, row(0)), simulator::click())
+            .first()
+        {
+            Some(Action::MoveTo { position, .. }) => *position,
+            other => panic!("a click moves the caret, got {other:?}"),
+        }
     }
 }
 
@@ -398,6 +467,86 @@ fn the_wheel_scrolls_by_three_rows_per_step() {
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         [moved_to(6, 0, false)]
+    );
+}
+
+#[test]
+fn another_document_opens_at_its_top() {
+    let mut window = Window::new(long_note());
+    window.events(
+        Point::new(17.0, row(0)),
+        [Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -10.0 },
+        })],
+    );
+    assert_eq!(window.first_shown().line, 30);
+    // A note opened next starts at its top, not where the last one was.
+    window.document = long_note();
+    assert_eq!(window.first_shown(), Position::new(0, 0));
+}
+
+#[test]
+fn a_line_taller_than_the_view_keeps_the_caret_in_view_while_typing() {
+    let mut window = Window::new(Document::new(&"word ".repeat(1_500)));
+    window.events(Point::ORIGIN, []);
+    window.document.perform(Action::Move {
+        motion: Motion::DocumentEnd,
+        select: false,
+    });
+    for letter in ["x", "y", "z", "w"] {
+        window.document.perform(Action::Insert(letter.into()));
+        let first = window.first_shown();
+        assert!(
+            first.byte > 5_000,
+            "after {letter}: the view starts at {first:?}"
+        );
+    }
+    // A caret in the middle of the line is shown too, not just its ends.
+    window.document.perform(Action::MoveTo {
+        position: Position::new(0, 3_750),
+        select: false,
+    });
+    let first = window.first_shown();
+    assert!(
+        (1_500..=3_750).contains(&first.byte),
+        "the view starts at {first:?}"
+    );
+}
+
+#[test]
+fn a_key_press_that_types_several_characters_inserts_them_all() {
+    let key = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: letter("b"),
+        modified_key: letter("b"),
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+        repeat: false,
+        text: Some("\u{b4}b".into()),
+    });
+    let document = Document::new("");
+    assert_eq!(
+        actions(&document, [key]),
+        [Action::Insert("\u{b4}b".into())]
+    );
+}
+
+#[test]
+fn a_tiny_text_size_still_takes_clicks() {
+    let document = Document::new("hello");
+    let element: Element<'_, Action> = live_preview(&document)
+        .text_size(0.5)
+        .on_action(|action| action)
+        .into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    ui.point_at(Point::new(17.0, row(0)));
+    ui.simulate(simulator::click());
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Action::MoveTo { .. }]),
+        "{messages:?}"
     );
 }
 

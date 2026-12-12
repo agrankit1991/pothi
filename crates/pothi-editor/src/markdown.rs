@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(at(18), TextStyle::default());
 
         let deep = "**a ".repeat(300) + &" a**".repeat(300);
-        let styles = &style_lines(&[deep.clone()])[0];
+        let styles = &style_lines(std::slice::from_ref(&deep))[0];
         for (byte, character) in deep.char_indices() {
             if character == 'a' {
                 assert!(styles[byte].strong && !styles[byte].markup, "byte {byte}");
