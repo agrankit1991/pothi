@@ -1,0 +1,102 @@
+# Pothi project analysis
+
+> **Context**
+> - **What this is:** an assessment of Pothi as of 2026-12-13: what works, how sound the architecture is, what is missing compared with Obsidian, the main risks, and a proposed path forward. It is analysis and proposal; nothing here is decided until the user says so in `docs/decisions.md`.
+> - **Why it exists:** the user asked for project analysis during the overnight session of 2026-12-12 to 2026-12-13, to inform O3 (what comes after vault basics) and the other open questions.
+> - **Environment:** the numbers below come from this repository at commit `ae77bd2` on the main machine (Arch Linux, Rust 1.100.1, libcosmic `b713738b`), measured 2026-12-13.
+> - **How we got here:** written after the editor spike (D9), vault basics (D16, D18) and undo (D19) were built and pushed. The Obsidian comparison is from Claude's knowledge of Obsidian up to mid-2026 and was **not re-checked** against Obsidian's current release.
+> - **Status:** proposal. Recommendations are marked as such; the open questions they touch (O1 to O5, O8 to O10) still belong to the user.
+> - **Last updated:** 2026-12-13.
+
+## Where Pothi stands
+
+**Works today** (tested headless; the real window has run but has not been looked at since vault basics):
+- Live-preview markdown editing: headings, bold, italic, strikethrough, code, links, wikilinks; markup hidden away from the caret; Hindi and other complex scripts shape and move by grapheme cluster; input methods; mouse selection; clipboard.
+- A vault: open a folder (button or command line), a file tree in the navigation bar, open and switch notes, save with Ctrl+S, an unsaved-changes guard on every way out, conflict prompts when a note changed or vanished on disk.
+- Undo and redo, grouped by word and by deletion run.
+
+**Size and checks:**
+
+| Part | Lines of Rust | Holds |
+|---|---|---|
+| `crates/pothi-editor` | 2,679 (plus 471 of widget tests) | Document model, undo history, markdown styling, display mapping, the widget |
+| `crates/pothi-vault` | 962 | Paths, tree, atomic and conflict-checked note storage |
+| `src/` (the app) | 1,709 | Session (functional core), libcosmic shell, i18n |
+| `xtask` | 1,394 | The coverage gate |
+
+- 147 tests; line coverage 93.6% overall and 99.5% in core code; zero lint warnings at the pedantic bar; no known vulnerable or disallowed-license dependency among 673 locked packages.
+- Every gate runs before each push and on GitHub (D15).
+
+## Architecture assessment
+
+**Strengths:**
+- **Clear layering.** Models (`Document`, `Vault`, `Session`) have no UI types; the shell only wires. That is why UI behaviour such as the unsaved-changes guard is tested without a window.
+- **Data safety is designed in, not bolted on.** One crate writes notes; writes are atomic and conflict-checked; paths are confined by type (`VaultPath`); every race found while building the session has a test.
+- **Quality ratchets.** Coverage floors only rise, the lint bar only rises, and supply-chain checks run daily, so quality can't quietly slip.
+
+**Weaknesses, in order of how soon they bite:**
+1. **The whole note is restyled on every keystroke.** 8 ms for a 5,000-line note in a release build (`docs/editor-spike.md`, C7), against a 16.7 ms frame. Debug builds and longer notes will stutter. The fix is restyling only the changed block (markdown blocks are separated by blank lines, so a change rarely affects more than its block).
+2. **The vault has no index.** Every feature that makes Obsidian useful (links, backlinks, search, the quick switcher, renaming with link updates, tags, the graph) needs a map of notes to their titles, links and tags, kept current. Today there is only the file tree, scanned once.
+3. **No file watching.** Edits made outside Pothi (a sync tool, another editor, `git pull`) show up only when a note is reopened; the tree never refreshes. Saving still refuses to overwrite such changes (D18), so this is stale display, not lost text.
+4. **One document at a time.** `Session` holds one open note. Tabs or split panes would need several sessions and a way to route saves and prompts to the right one. That is cheaper to design now than to retrofit.
+5. **Scanning blocks the window** (D18 known limit). Harmless for normal vaults, but opening the home folder by mistake freezes Pothi while it walks every directory.
+
+## Gaps compared with Obsidian
+
+Grouped by what each feature depends on. "Index" means the note index from weakness 2.
+
+| Area | Obsidian has | Pothi | Depends on |
+|---|---|---|---|
+| Notes | Create, rename, move, delete (to trash) | Open and save only | Vault operations |
+| Links | Follow `[[wikilinks]]`, autocomplete, rename updates links, unresolved links | Styled only, not followable | Index |
+| Discovery | Quick switcher, full-text search, backlinks and outgoing links panes, tags pane | None | Index |
+| Editing | Tables, task checkboxes, callouts, embeds (`![[...]]`), images, code highlighting, math, footnotes | Inline styles, headings, code spans | Editor and markdown work |
+| Layout | Tabs, splits, pinned panes, outline pane | One editor | Several sessions |
+| Workflow | Command palette, daily notes, templates, hotkey settings | Ctrl+S and editor keys | Commands registry |
+| Look | Themes, CSS snippets, reading view | Follows COSMIC's theme | COSMIC theming |
+| Extending | Community plugins (JavaScript, full access) | Planned: WebAssembly, sandboxed (D7) | Commands registry, index, O1, O2 |
+| Sync and mobile | Obsidian Sync, mobile apps | None; any file sync works on the folder | Out of scope so far |
+
+## Risks
+
+| Risk | Likelihood | Impact | Mitigation in place or proposed |
+|---|---|---|---|
+| libcosmic is a git dependency without releases; a bump can break APIs or pull in a GPL crate | High over months | Medium | The revision is pinned in `Cargo.lock`; `deny.toml` bans the known GPL crates; `libcosmic.md` lists facts to re-check after a bump. **Proposed:** bump on purpose, in its own commit, with `just check` and a look at the real window |
+| The editor's hardest parts (input methods, the real clipboard, right-to-left text) are verified headless only | Medium | High for Hindi typing | **Proposed:** a short manual checklist run in a real window after each editor change (`docs/editor-spike.md` lists what the simulator can't reach) |
+| Typing lag on long notes (weakness 1) | Medium | Medium | Incremental restyling before notes get long |
+| Notes edited by two programs at once (sync tools) | Medium | High if it went wrong | Saves refuse to overwrite outside changes (D18). **Proposed:** a file watcher that reloads clean notes and flags dirty ones |
+| The markdown parser meets hostile input (deep nesting, huge lines) | Low | Medium (a hang or crash) | `security.md` forbids unbounded recursion. **Proposed:** a fuzz or property test over `markdown` and `display`, which today have example tests only |
+| Icons blank outside COSMIC (O10) | Certain on Hyprland | Low (tooltips still work) | O10 |
+| Plugin API locks in early mistakes | Medium | High once others write plugins | Build first-party features on the same extension points first (D7) and version the WIT world |
+
+## Proposed roadmap (for O3)
+
+A proposal ordered so each step builds the foundation the next needs. The user decides.
+
+1. **Notes as files, properly.** Create, rename, delete (to the system trash) and move notes from the tree; a file watcher that refreshes the tree and reloads clean notes; non-blocking scanning. *Why first:* daily use needs it, and the watcher's events are the input the index needs.
+2. **The index and links.** A `pothi-index` crate: titles, headings, wikilinks and tags per note, updated incrementally from saves and watcher events. Then follow a wikilink on click, a quick switcher (Ctrl+O), a backlinks panel, and rename that updates links. *Why next:* this is what makes it a knowledge base rather than an editor.
+3. **A command registry.** Every action (save, new note, switch, follow link) registered as a named command with a default key, and a command palette over them. *Why here:* it is the first real extension point, so plugins later register into the same place (D7, open/closed).
+4. **The plugin host** (after O1 and O2). Its first capabilities are reading notes through the index and registering commands, both already used by Pothi's own features by then.
+5. **Search, tabs and splits, settings, then the richer editing features** (tables, tasks, embeds, code highlighting) in whatever order the user's own note-taking needs.
+
+Alongside every step: incremental restyling before notes get long, and a fuzz test for the markdown parser.
+
+## Recommendations on the open questions
+
+These are recommendations only; each question stays open until the user answers it.
+
+| Question | Recommendation | Why |
+|---|---|---|
+| O1: wasmtime with WIT, or extism | wasmtime with the component model and WIT | Typed, versioned interfaces suit "Pothi's features use the same extension points" (D7); extism's untyped byte calls push validation into every plugin call |
+| O2: "plugin" or "extension" | "plugin" | It is what Obsidian users already say, and Pothi is in Obsidian's spirit |
+| O3: what next | The roadmap above, starting with notes as files | Each step lays the foundation the next needs |
+| O4: editor approach | Settled in practice by the spike (a custom widget on cosmic-text); worth closing formally | The spike passed C1 to C7 (`docs/editor-spike.md`) |
+| O5: other platforms | Linux only until the core features exist | libcosmic support elsewhere is unverified, and every platform multiplies manual checks |
+| O8: autosave | Autosave after a short pause (about 1 s), keeping the conflict check | Obsidian users expect it, and the conflict check already protects outside edits |
+| O9: reopen the last vault | Yes | One small config file, and starting on the welcome note every time is friction |
+| O10: icons outside COSMIC | Install `cosmic-icon-theme` now | No code, the right icons for the COSMIC move, and a fallback can come later if Pothi is ever packaged for other desktops |
+
+## Working notes
+
+- Refresh the numbers in "Where Pothi stands" with `just check` (coverage), `grep -rh '#\[test\]' src crates xtask | wc -l` (tests) and `cat <dir>/*.rs | wc -l` (lines).
+- When a recommendation here is accepted, record it as a decision in `docs/decisions.md` and mark it here as decided, or delete this document once the roadmap lives there.

@@ -15,6 +15,7 @@
 | `crates/pothi-editor/` | The live-preview editor: `Document` model with its undo `History`, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
 | `crates/pothi-vault/` | The vault: a folder of notes, listed as a `Tree`, read, and written atomically with conflict checks; paths confined by `VaultPath` |
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
+| `docs/project-analysis.md` | Assessment, gaps against Obsidian, risks, a proposed roadmap and recommendations on the open questions (proposal only, 2026-12-13) |
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |
 | `.claude/rules/` | Path-scoped standards (see Context above) |
 | `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon and the welcome note; Fluent translations |
