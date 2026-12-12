@@ -35,7 +35,7 @@
 - **Quality ratchets.** Coverage floors only rise, the lint bar only rises, and supply-chain checks run daily, so quality can't quietly slip.
 
 **Weaknesses, in order of how soon they bite:**
-1. **The whole note is restyled on every keystroke.** 8 ms for a 5,000-line note in a release build (`docs/editor-spike.md`, C7), against a 16.7 ms frame. Debug builds and longer notes will stutter. The fix is restyling only the changed block (markdown blocks are separated by blank lines, so a change rarely affects more than its block).
+1. **The whole note is restyled on every keystroke.** About 5 ms for a 5,000-line (312 KB) note in a release build, against a 16.7 ms frame; about 3.5 ms of that is pulldown-cmark's parse of the whole note (measured 2026-12-13 after D21), so trimming Pothi's own work cannot fix it and only re-parsing less can. Debug builds and longer notes will stutter. The fix is restyling only the changed block (markdown blocks are separated by blank lines, so a change rarely affects more than its block).
 2. **The vault has no index.** Every feature that makes Obsidian useful (links, backlinks, search, the quick switcher, renaming with link updates, tags, the graph) needs a map of notes to their titles, links and tags, kept current. Today there is only the file tree, scanned once.
 3. **No file watching.** Edits made outside Pothi (a sync tool, another editor, `git pull`) show up only when a note is reopened; the tree never refreshes. Saving still refuses to overwrite such changes (D18), so this is stale display, not lost text.
 4. **One document at a time.** `Session` holds one open note. Tabs or split panes would need several sessions and a way to route saves and prompts to the right one. That is cheaper to design now than to retrofit.
