@@ -17,6 +17,7 @@
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |
 | `.claude/rules/` | Path-scoped standards (see Context above) |
 | `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon; Fluent translations |
+| `xtask/` | Project automation in Rust (the `cargo xtask` pattern): the coverage gate |
 | `justfile` | Every quality gate (`just check`), plus run and install recipes |
 | `deny.toml` | Supply-chain policy: advisories, allowed licenses, banned crates, allowed sources (D12, D13) |
 
@@ -31,13 +32,18 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 | Static analysis | `just lint` (clippy at the D11 bar, warnings as errors) |
 | API docs | `just doc` (rustdoc, warnings as errors, so broken doc links fail) |
 | Supply chain | `just deny` (vulnerabilities, licenses, bans, sources) |
-| Tests | `just test`; with the coverage ratchet: `just coverage` |
+| Tests | `just test`; with the coverage gate: `just coverage` |
 | Run | `just run`, `just run path/to/note.md` |
-| Timing probes | `cargo test --workspace --release -- --ignored --nocapture` |
+| Timing probes | `cargo bench -p pothi-editor` (prints timings, asserts nothing) |
 
 `just` alone lists every recipe. Raw cargo commands always take `--workspace`, so libcosmic compiles once with one feature set. The main machine has no rustup (Arch's `rust` package), so `rust-toolchain.toml` would be ignored there, and `just coverage` points cargo-llvm-cov at the system LLVM, whose version matches rustc's.
 
-**Coverage ratchet:** `just coverage` fails when line coverage drops below `min-line-percent` in `Cargo.toml`, and raises that floor when coverage improves. A raised floor is committed with the change that raised it.
+**Coverage gate (D14):** `just coverage` holds three rules from `[workspace.metadata.coverage]` in `Cargo.toml`:
+- **Workspace floor:** total line coverage may not drop.
+- **Core floor:** core code (everything outside `shell-paths`) is held near 98%.
+- **New code:** the coverable lines a change adds must be at least 80% covered; changes adding under 20 such lines are exempt.
+
+The two floors are ratchets: the gate raises them as coverage improves, and a raised floor is committed with the change that raised it. Shell files (UI and I/O glue) hold no logic of their own: logic in one moves to a core module, where it is tested.
 
 ## Non-negotiables
 
@@ -66,7 +72,7 @@ Models (no UI types) sit under widgets, which sit under the app; dependencies po
 A change is done when all of these hold, and not before:
 
 - [ ] `just check` passes: format, lint, docs, supply chain, and tests with coverage at or above its floor
-- [ ] New logic has tests; a raised coverage floor is committed
+- [ ] New logic has tests (core stays near 98%, new lines at least 80% covered); a raised coverage floor is committed
 - [ ] Public items carry rustdoc comments per the rules; comments touched by the change still describe the code as it now is
 - [ ] Docs, decisions and rules affected by the change are updated in the same commit
 - [ ] Anything not verified (for example, behaviour that needs a window) is reported as unverified

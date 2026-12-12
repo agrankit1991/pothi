@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** how Pothi's Rust code is written, documented, named and tested. Loads when a `.rs` file is read or edited.
 > - **Origin:** the doc-comment, inline-comment and naming rules are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10). When either copy changes, update the other. The "why, not what" and "only what it is" doc rules came from the user on 2026-12-12.
-> - **Last updated:** 2026-12-12.
+> - **Last updated:** 2026-12-13.
 
 ## Doc comments (rustdoc, Rust's Javadoc)
 
@@ -60,8 +60,9 @@ pub fn line(&self, index: usize) -> &str
 
 - Unit tests sit next to the code (`#[cfg(test)] mod tests`). Test names read as sentences about behaviour: `enter_splits_and_backspace_joins`.
 - Every logic change comes with tests; every bug fix starts with a failing test that reproduces it.
-- Models are tested without UI. Widget behaviour that needs a window is listed for manual checks in the relevant `docs/` file.
-- Timing measurements are `#[ignore = "timing measurement..."]` tests that print results; they never assert on time.
+- Models are tested without UI. Widget behaviour that needs a window is listed for manual checks in the relevant `docs/` file until headless UI tests (`iced_test`) cover it.
+- Coverage (D14): core code stays near 98% line coverage; a change's new lines reach at least 80%. `just coverage` enforces both and names the uncovered core lines.
+- Timing probes are bench targets (`benches/*.rs`, `harness = false`) that print results and never assert on time; `cargo bench -p <crate>` runs them optimised.
 
 ## Files
 

@@ -9,7 +9,7 @@ repository = "https://github.com/agrankit1991/pothi"
 publish = false
 
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "xtask"]
 
 # One authoritative place for shared dependencies, so the app and its crates
 # can never resolve libcosmic to different revisions.
@@ -34,11 +34,26 @@ unimplemented = "warn"
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 
-# The test-coverage floor that `just coverage` holds: line coverage may not
-# fall below it, and the recipe raises it whenever coverage improves. Lowering
-# it, or widening the files it ignores, needs a decision-log entry.
+# The coverage policy (D14), applied by `just coverage`:
+# - total-floor and core-floor are ratchets: line coverage may not fall below
+#   them, and the gate raises them as coverage improves (core up to
+#   core-target). Lowering a floor needs a decision-log entry.
+# - The coverable lines a change adds must reach new-code-floor, unless there
+#   are fewer than new-code-exempt-below-lines of them.
+# - shell-paths is the imperative shell: UI and I/O glue that running the
+#   program exercises. Everything else is core. A path joins the shell only if
+#   the file holds no logic of its own.
 [workspace.metadata.coverage]
-min-line-percent = 39.9
+total-floor = 58.1
+core-floor = 98.0
+core-target = 98.0
+new-code-floor = 80.0
+new-code-exempt-below-lines = 20
+shell-paths = [
+    "src/",
+    "crates/pothi-editor/src/widget.rs",
+    "xtask/src/main.rs",
+]
 
 [lints]
 workspace = true

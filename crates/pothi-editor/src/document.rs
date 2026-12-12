@@ -574,8 +574,17 @@ mod tests {
             position: Position::new(0, 3),
             select: true,
         });
+        assert_eq!(document.anchor(), Position::new(0, 1));
         move_by(&mut document, Motion::Left);
         assert_eq!(at(&document), (0, 1));
+        assert_eq!(document.selection(), None);
+
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 3),
+            select: true,
+        });
+        move_by(&mut document, Motion::Right);
+        assert_eq!(at(&document), (0, 3));
         assert_eq!(document.selection(), None);
     }
 
@@ -616,6 +625,46 @@ mod tests {
         assert_eq!(at(&document), (0, 2));
         move_by(&mut document, Motion::DocumentEnd);
         assert_eq!(at(&document), (1, 2));
+        move_by(&mut document, Motion::LineStart);
+        move_by(&mut document, Motion::Right);
+        assert_eq!(at(&document), (1, 1));
+        move_by(&mut document, Motion::DocumentStart);
+        assert_eq!(at(&document), (0, 0));
+    }
+
+    #[test]
+    fn motions_stop_at_the_document_edges() {
+        let mut document = Document::new(
+            "ab
+cd",
+        );
+        move_by(&mut document, Motion::Left);
+        assert_eq!(at(&document), (0, 0));
+        move_by(&mut document, Motion::DocumentEnd);
+        move_by(&mut document, Motion::Right);
+        assert_eq!(at(&document), (1, 2));
+    }
+
+    #[test]
+    fn word_motions_fall_back_to_line_edges_then_cross_lines() {
+        let mut document = Document::new("  ab  \nnext");
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 1),
+            select: false,
+        });
+        move_by(&mut document, Motion::WordLeft);
+        assert_eq!(at(&document), (0, 0), "no word before: line start");
+
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 5),
+            select: false,
+        });
+        move_by(&mut document, Motion::WordRight);
+        assert_eq!(at(&document), (0, 6), "no word after: line end");
+        move_by(&mut document, Motion::WordRight);
+        assert_eq!(at(&document), (1, 0), "at the line end: next line");
+        move_by(&mut document, Motion::WordLeft);
+        assert_eq!(at(&document), (0, 6), "at the line start: previous line");
     }
 
     #[test]
@@ -647,34 +696,41 @@ mod tests {
     }
 
     #[test]
+    fn selecting_at_a_line_end_takes_the_last_word_and_the_last_line_ends_at_its_text() {
+        let mut document = Document::new("hello world\nnext");
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 11),
+            select: false,
+        });
+        document.perform(Action::SelectWord);
+        assert_eq!(document.selected_text().as_deref(), Some("world"));
+
+        document.perform(Action::MoveTo {
+            position: Position::new(1, 2),
+            select: false,
+        });
+        document.perform(Action::SelectLine);
+        assert_eq!(document.selected_text().as_deref(), Some("next"));
+        assert_eq!(at(&document), (1, 4));
+    }
+
+    #[test]
+    fn edits_with_nothing_to_change_leave_the_revision_alone() {
+        let mut document = Document::new("ab");
+        document.perform(Action::Backspace);
+        document.perform(Action::Insert(String::new()));
+        move_by(&mut document, Motion::DocumentEnd);
+        document.perform(Action::Delete);
+        assert_eq!(document.text(), "ab");
+        assert_eq!(document.revision(), 0);
+    }
+
+    #[test]
     fn editing_restyles_the_text() {
         let mut document = Document::new("bold");
         assert!(!document.line_styles(0)[0].strong);
         document.perform(Action::SelectAll);
         document.perform(Action::Insert("**bold**".into()));
         assert!(document.line_styles(0)[2].strong);
-    }
-
-    /// Times styling a large note. Run with
-    /// `cargo test -p pothi-editor --release -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "timing measurement, not a correctness check"]
-    fn time_styling_a_5000_line_note() {
-        let paragraph = "Some **bold** and *italic* text with a [[Wiki link]] and `code`.";
-        let text: Vec<String> = (0..5000)
-            .map(|i| {
-                if i % 20 == 0 {
-                    format!("## Heading {i}")
-                } else {
-                    paragraph.to_owned()
-                }
-            })
-            .collect();
-        let started = std::time::Instant::now();
-        let mut document = Document::new(&text.join("\n"));
-        println!("open: {:?}", started.elapsed());
-        let started = std::time::Instant::now();
-        document.perform(Action::Insert("x".into()));
-        println!("one keystroke (full restyle): {:?}", started.elapsed());
     }
 }

@@ -48,35 +48,11 @@ deny:
 test:
     cargo test --workspace --locked
 
-# The floor lives in Cargo.toml's [workspace.metadata.coverage]. When coverage
-# improves, the floor is raised to match; commit the raised floor with the change.
-#
-# Runs the tests with coverage and holds the line-coverage floor (a ratchet).
+# Runs the tests with coverage and applies the coverage policy (D14): ratchet
+# floors for the workspace and the core, and a floor for new code. Raised
+# floors are written to Cargo.toml; commit them with the change.
 coverage:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Arch's rust package ships no llvm-tools; its rustc uses the system LLVM.
-    if [[ -z "${LLVM_COV:-}" ]] && ! compgen -G "$(rustc --print sysroot)/lib/rustlib/*/bin/llvm-cov" >/dev/null; then
-        export LLVM_COV="$(command -v llvm-cov)" LLVM_PROFDATA="$(command -v llvm-profdata)"
-    fi
-    config=$(cargo metadata --format-version 1 --no-deps --locked | jq -c '.metadata.coverage')
-    floor=$(jq -r '."min-line-percent"' <<<"$config")
-    ignore=$(jq -r '."ignore-filename-regex" // ""' <<<"$config")
-    filter=()
-    if [[ -n "$ignore" ]]; then filter=(--ignore-filename-regex "$ignore"); fi
-    cargo llvm-cov --workspace --locked "${filter[@]}" --summary-only
-    measured=$(cargo llvm-cov report --workspace "${filter[@]}" --json --summary-only | jq '.data[0].totals.lines.percent * 100 | floor / 100')
-    if awk -v m="$measured" -v f="$floor" 'BEGIN { exit !(m + 0.0001 < f) }'; then
-        echo "error: line coverage ${measured}% is below the floor of ${floor}%. Add tests; lowering the floor needs a decision-log entry." >&2
-        exit 1
-    fi
-    raised=$(awk -v m="$measured" 'BEGIN { printf "%.1f", int(m * 10) / 10 }')
-    if awk -v r="$raised" -v f="$floor" 'BEGIN { exit !(r > f) }'; then
-        sed -i "s/^min-line-percent = .*/min-line-percent = ${raised}/" Cargo.toml
-        echo "Coverage floor raised from ${floor}% to ${raised}%: commit Cargo.toml with this change."
-    else
-        echo "Line coverage ${measured}% holds the floor of ${floor}%."
-    fi
+    cargo run --package xtask --locked --quiet -- coverage
 
 # Runs Pothi; arguments go to the app, e.g. `just run notes/today.md`.
 run *args:

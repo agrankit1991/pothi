@@ -8,8 +8,8 @@
 >   - `Paragraph::with_spans` builds a `cosmic-text` buffer with per-span size, line height, font (weight and style) and colour. Underline, strikethrough and span backgrounds are **not** drawn by `fill_paragraph`; the `rich_text` widget draws them from `span_bounds`.
 >   - `hit_test` returns a byte index within a buffer line but not which line. `cursor_position(line, byte, affinity)` and `highlight(line, start, end)` exist in the fork (not upstream iced) and handle wrapping and BiDi.
 >   - The stock `text_editor` exposes `Binding::from_key_press`, the standard key map, and handles IME through `shell.request_input_method`; iced draws the preedit itself.
-> - **Status:** plan written; implementation not started. Findings section empty.
-> - **Last updated:** 2026-12-12.
+> - **Status:** the editor crate is written (model, markdown styling, widget) and its model is unit-tested to 100% line coverage. The widget has **not** been run in a window yet; the app does not use it yet. Findings are partial.
+> - **Last updated:** 2026-12-13.
 
 ## Question
 
@@ -43,4 +43,7 @@ The spike passes if C1-C7 hold, or fail only in ways with a clear fix. It fails 
 
 ## Findings
 
-Not run yet.
+Partial, as of 2026-12-13. Nothing below has been seen in a window yet.
+
+- **C7, styling cost** (release build, `cargo bench -p pothi-editor`, this machine): styling a 5,000-line note on open takes 8.7 ms, and the full restyle after one keystroke takes 7.7 ms, about half of a 60 Hz frame (16.7 ms). Layout and scrolling are not measured yet. If restyling grows too slow on larger notes, the fix is restyling only the changed region.
+- **C3, C4 (text motions) and C6 (grapheme clusters):** covered by the document model's unit tests. How they behave in the window is untested.

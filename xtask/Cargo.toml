@@ -1,0 +1,16 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's project automation: the coverage gate"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Format-preserving TOML, so raising a coverage floor keeps Cargo.toml's
+# comments and layout. Shared with libcosmic's tree, plus its writer half
+# (toml_writer, same project).
+toml_edit = "0.25"

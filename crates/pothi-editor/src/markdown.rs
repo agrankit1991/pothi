@@ -65,7 +65,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
     options.insert(Options::ENABLE_WIKILINKS);
 
     for (event, range) in Parser::new_ext(&text, options).into_offset_iter() {
-        match event {
+        let finished = match event {
             Event::Start(tag) => {
                 let hides_syntax = apply_tag(&tag, &mut styles[range.clone()]);
                 open.push(OpenElement {
@@ -73,15 +73,14 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
                     hides_syntax,
                     children: Vec::new(),
                 });
+                continue;
             }
             Event::End(_) => {
                 let Some(element) = open.pop() else { continue };
                 if element.hides_syntax {
                     mark_syntax(&mut styles, &element.range, &element.children);
                 }
-                if let Some(parent) = open.last_mut() {
-                    parent.children.push(element.range);
-                }
+                element.range
             }
             Event::Code(_) => {
                 for style in &mut styles[range.clone()] {
@@ -94,15 +93,14 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
                     .count();
                 let content = range.start + ticks..range.end.saturating_sub(ticks);
                 mark_syntax(&mut styles, &range, std::slice::from_ref(&content));
-                if let Some(parent) = open.last_mut() {
-                    parent.children.push(range);
-                }
+                range
             }
-            _ => {
-                if let Some(parent) = open.last_mut() {
-                    parent.children.push(range);
-                }
-            }
+            _ => range,
+        };
+        // A finished element or leaf is a child of the element still open
+        // around it; top-level blocks have none.
+        if let Some(parent) = open.last_mut() {
+            parent.children.push(finished);
         }
     }
 
