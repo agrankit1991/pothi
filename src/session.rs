@@ -11,12 +11,17 @@
 //! where [`NoteWork::run`] touches one.
 //!
 //! The guard's rules:
-//! - A request that would replace dirty text waits for the user's answer.
-//! - Only one save runs at a time; a save asked for meanwhile follows it.
+//! - A request that would replace unsaved text waits for the user's answer:
+//!   a note's unsaved changes, or text typed with no note open.
+//! - Every piece of note work carries a [`Ticket`] that is never reused, and
+//!   an outcome counts only when it answers the request still waiting for
+//!   it. A late result never lands on a note reopened since, or on a note of
+//!   another vault.
+//! - One write runs at a time, across notes and vaults, so two saves of one
+//!   file never race. A save asked for meanwhile follows it, and Pothi exits
+//!   only once it is done.
 //! - A waiting request goes ahead only once the text is saved or the user
-//!   chose to drop it.
-//! - Results for a note that is no longer open are ignored, and edits wait
-//!   while a note loads, so a slow disk can't mix up two notes.
+//!   chose to drop it. Edits wait while a note loads.
 
 use crate::fl;
 use pothi_editor::{Action, Document};
@@ -47,30 +52,44 @@ pub(crate) enum Effect {
     Exit,
 }
 
+/// Names one request for note work, so its outcome can be matched to it.
+/// Tickets are never reused within a run, not even after [`Session::reset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ticket(u64);
+
 /// Reading or writing one note: the work behind [`Effect::Note`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoteWork {
     /// Read the note.
-    Load(VaultPath),
+    Load {
+        /// The note to read.
+        path: VaultPath,
+        /// The request this answers.
+        ticket: Ticket,
+    },
     /// Write the note if it is still the `expected` version on disk.
     Save {
         /// The note to write.
         path: VaultPath,
-        /// Its new text.
+        /// Its new text, with the note's own line breaks.
         text: String,
         /// The version on disk when the note was read or last saved.
         expected: Version,
         /// The document revision the text was taken at.
         revision: u64,
+        /// The request this answers.
+        ticket: Ticket,
     },
     /// Write the note whatever is on disk.
     Overwrite {
         /// The note to write.
         path: VaultPath,
-        /// Its new text.
+        /// Its new text, with the note's own line breaks.
         text: String,
         /// The document revision the text was taken at.
         revision: u64,
+        /// The request this answers.
+        ticket: Ticket,
     },
 }
 
@@ -78,36 +97,34 @@ impl NoteWork {
     /// Does the work on `vault`. It blocks on the disk, so the app runs it
     /// off the UI thread.
     pub(crate) fn run(self, vault: &Vault) -> Outcome {
+        let failure = |error: VaultError| SaveFailure::from(&error);
         match self {
-            Self::Load(path) => {
-                let result = vault.read(&path).map_err(|error| error.to_string());
-                Outcome::Loaded { path, result }
-            }
+            Self::Load { path, ticket } => Outcome::Loaded {
+                result: vault.read(&path).map_err(|error| error.to_string()),
+                path,
+                ticket,
+            },
             Self::Save {
                 path,
                 text,
                 expected,
                 revision,
-            } => {
-                let result = vault.write(&path, &text, expected);
-                Outcome::Saved {
-                    result: result.map_err(|error| SaveFailure::from(&error)),
-                    path,
-                    revision,
-                }
-            }
+                ticket,
+            } => Outcome::Saved {
+                ticket,
+                revision,
+                result: vault.write(&path, &text, expected).map_err(failure),
+            },
             Self::Overwrite {
                 path,
                 text,
                 revision,
-            } => {
-                let result = vault.overwrite(&path, &text);
-                Outcome::Saved {
-                    result: result.map_err(|error| SaveFailure::from(&error)),
-                    path,
-                    revision,
-                }
-            }
+                ticket,
+            } => Outcome::Saved {
+                ticket,
+                revision,
+                result: vault.overwrite(&path, &text).map_err(failure),
+            },
         }
     }
 }
@@ -119,13 +136,15 @@ pub(crate) enum Outcome {
     Loaded {
         /// The note.
         path: VaultPath,
+        /// The request this answers.
+        ticket: Ticket,
         /// Its text and version, or the failure described for the user.
         result: Result<Note, String>,
     },
     /// A note was written, or why it could not be.
     Saved {
-        /// The note.
-        path: VaultPath,
+        /// The request this answers.
+        ticket: Ticket,
         /// The document revision the written text was taken at.
         revision: u64,
         /// The new version on disk, or the failure.
@@ -139,6 +158,9 @@ pub(crate) enum Prompt {
     /// The note has unsaved changes and the user asked for something that
     /// replaces it.
     UnsavedChanges,
+    /// Text was typed with no note open, so it can't be saved, and the user
+    /// asked for something that replaces it.
+    UnsavedScratch,
     /// Saving found that another program changed the note on disk.
     ChangedOnDisk,
     /// Saving found that the note was deleted or moved on disk.
@@ -151,10 +173,10 @@ pub(crate) enum Answer {
     /// Keep the user's text: save it, overwriting or recreating the note on
     /// disk when the prompt was about a conflict.
     Keep,
-    /// Let the user's changes go: discard them and go ahead with the request,
-    /// or reload the note when it changed on disk.
+    /// Let the user's changes go: go ahead with the waiting request, or
+    /// reload the note when it changed on disk and nothing waits.
     Discard,
-    /// Back to editing; the request is dropped.
+    /// Back to editing; the waiting request is dropped.
     Cancel,
 }
 
@@ -189,21 +211,34 @@ struct OpenNote {
     saved_revision: u64,
 }
 
+/// The write on its way to disk.
+#[derive(Debug, Clone, Copy)]
+struct Write {
+    ticket: Ticket,
+    /// Whether it writes the text the editor shows. It stops doing so when
+    /// the user lets that text go, and its outcome then changes nothing.
+    for_open_note: bool,
+}
+
 /// The editing session: one document, maybe backed by a note.
 #[derive(Debug)]
 pub(crate) struct Session {
     document: Document,
     note: Option<OpenNote>,
     prompt: Option<Prompt>,
-    /// What the user asked for while unsaved changes stand in the way.
+    /// What the user asked for while unsaved text or a question stands in
+    /// the way.
     pending: Option<Intent>,
     error: Option<String>,
-    /// The note being read to replace the document; edits wait meanwhile.
-    loading: Option<VaultPath>,
-    /// Whether a save of the open note is on its way to disk.
-    saving: bool,
-    /// Whether the user asked to save while a save was on its way.
+    /// The load whose note will replace the document; edits wait meanwhile.
+    loading: Option<Ticket>,
+    writing: Option<Write>,
+    /// Whether the user asked to save while a write was on its way.
     save_queued: bool,
+    /// Whether Pothi should exit once the running write is done.
+    exiting: bool,
+    /// The last ticket handed out.
+    last_ticket: u64,
 }
 
 impl Session {
@@ -216,8 +251,10 @@ impl Session {
             pending: None,
             error: None,
             loading: None,
-            saving: false,
+            writing: None,
             save_queued: false,
+            exiting: false,
+            last_ticket: 0,
         }
     }
 
@@ -238,9 +275,25 @@ impl Session {
             .is_some_and(|note| note.saved_revision != self.document.revision())
     }
 
+    /// Whether replacing the text would lose something the user typed: the
+    /// open note's unsaved changes, or text typed with no note open.
+    fn has_unsaved_text(&self) -> bool {
+        match &self.note {
+            Some(_) => self.is_dirty(),
+            None => self.document.revision() != 0,
+        }
+    }
+
     /// The question waiting for the user, if any.
     pub(crate) fn prompt(&self) -> Option<Prompt> {
         self.prompt
+    }
+
+    /// Whether a request waits on the current prompt, which changes what
+    /// letting the text go means: going ahead with it, rather than
+    /// reloading the note.
+    pub(crate) fn has_waiting_request(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Whether the current prompt offers [`Answer::Discard`]. A deleted note
@@ -249,7 +302,7 @@ impl Session {
     pub(crate) fn offers_discard(&self) -> bool {
         match self.prompt {
             Some(Prompt::DeletedOnDisk) => self.pending.is_some(),
-            Some(Prompt::UnsavedChanges | Prompt::ChangedOnDisk) => true,
+            Some(_) => true,
             None => false,
         }
     }
@@ -284,9 +337,11 @@ impl Session {
         }
     }
 
-    /// Asks for `intent`. It goes ahead unless unsaved changes are in the
-    /// way; then the user is asked first. Opening the note already open does
-    /// nothing.
+    /// Asks for `intent`. It goes ahead unless unsaved text is in the way,
+    /// in which case the user is asked first; while a question is already
+    /// showing, the request waits on that question's answer. Opening the
+    /// note already open does nothing, and while a note loads the text is
+    /// already being replaced, so nothing stands in the way.
     pub(crate) fn request(&mut self, intent: Intent) -> Option<Effect> {
         if let Intent::Open(path) = &intent
             && self.loading.is_none()
@@ -294,33 +349,41 @@ impl Session {
         {
             return None;
         }
-        if self.is_dirty() {
-            self.prompt = Some(Prompt::UnsavedChanges);
+        if self.prompt.is_some() {
             self.pending = Some(intent);
-            None
-        } else {
-            Some(self.carry_out(intent))
-        }
-    }
-
-    /// Saves the open note if it has unsaved changes. While a prompt waits
-    /// for an answer nothing is saved; while a save is on its way, this one
-    /// follows it.
-    pub(crate) fn save(&mut self) -> Option<Effect> {
-        if !self.is_dirty() || self.prompt.is_some() {
             return None;
         }
-        if self.saving {
+        if self.has_unsaved_text() && self.loading.is_none() {
+            self.prompt = Some(if self.note.is_some() {
+                Prompt::UnsavedChanges
+            } else {
+                Prompt::UnsavedScratch
+            });
+            self.pending = Some(intent);
+            return None;
+        }
+        self.carry_out(intent)
+    }
+
+    /// Saves the open note if it has unsaved changes. Nothing is saved while
+    /// a prompt waits for an answer or a note loads; while a write is on its
+    /// way, this save follows it.
+    pub(crate) fn save(&mut self) -> Option<Effect> {
+        if !self.is_dirty() || self.prompt.is_some() || self.loading.is_some() {
+            return None;
+        }
+        if self.writing.is_some() {
             self.save_queued = true;
             return None;
         }
+        let ticket = self.start_write();
         let note = self.note.as_ref()?;
-        self.saving = true;
         Some(Effect::Note(NoteWork::Save {
             path: note.path.clone(),
-            text: self.document.text(),
+            text: self.document.file_text(),
             expected: note.version,
             revision: self.document.revision(),
+            ticket,
         }))
     }
 
@@ -328,51 +391,67 @@ impl Session {
     pub(crate) fn answer(&mut self, answer: Answer) -> Option<Effect> {
         let prompt = self.prompt.take()?;
         match (prompt, answer) {
-            (_, Answer::Cancel) => {
+            (_, Answer::Cancel) | (Prompt::UnsavedScratch, Answer::Keep) => {
                 self.pending = None;
                 None
             }
             (Prompt::UnsavedChanges, Answer::Keep) => self.save_then_go_ahead(),
-            (Prompt::UnsavedChanges | Prompt::DeletedOnDisk, Answer::Discard) => {
-                self.pending.take().map(|intent| self.carry_out(intent))
-            }
+            (
+                Prompt::UnsavedChanges | Prompt::UnsavedScratch | Prompt::DeletedOnDisk,
+                Answer::Discard,
+            ) => self.go_ahead(),
             (Prompt::ChangedOnDisk | Prompt::DeletedOnDisk, Answer::Keep) => {
+                let ticket = self.start_write();
                 let note = self.note.as_ref()?;
-                self.saving = true;
                 Some(Effect::Note(NoteWork::Overwrite {
                     path: note.path.clone(),
-                    text: self.document.text(),
+                    text: self.document.file_text(),
                     revision: self.document.revision(),
+                    ticket,
                 }))
             }
+            (Prompt::ChangedOnDisk, Answer::Discard) if self.pending.is_some() => self.go_ahead(),
             (Prompt::ChangedOnDisk, Answer::Discard) => {
-                self.pending = None;
                 let path = self.note()?.clone();
-                Some(self.carry_out(Intent::Open(path)))
+                self.carry_out(Intent::Open(path))
             }
         }
     }
 
     /// Takes in how a piece of [`NoteWork`] turned out, and goes on with
-    /// whatever was waiting for it.
+    /// whatever was waiting for it. Outcomes of requests no longer waiting
+    /// change nothing.
     pub(crate) fn finish(&mut self, outcome: Outcome) -> Option<Effect> {
         match outcome {
-            Outcome::Loaded { path, result } => {
-                self.loaded(path, result);
+            Outcome::Loaded {
+                path,
+                ticket,
+                result,
+            } => {
+                self.loaded(path, ticket, result);
                 None
             }
             Outcome::Saved {
-                path,
+                ticket,
                 revision,
                 result,
-            } => self.saved(&path, revision, result),
+            } => self.saved(ticket, revision, result),
         }
     }
 
     /// Starts over with `text` and no note open, as when another vault was
-    /// opened.
+    /// opened. A write still on its way keeps later writes waiting, and
+    /// tickets stay unique.
     pub(crate) fn reset(&mut self, text: &str) {
-        *self = Self::new(text);
+        let writing = self.writing.map(|write| Write {
+            for_open_note: false,
+            ..write
+        });
+        *self = Self {
+            writing,
+            last_ticket: self.last_ticket,
+            ..Self::new(text)
+        };
     }
 
     /// Reports a failure the session did not cause, such as a vault that
@@ -381,15 +460,48 @@ impl Session {
         self.error = Some(error);
     }
 
-    fn carry_out(&mut self, intent: Intent) -> Effect {
+    fn next_ticket(&mut self) -> Ticket {
+        self.last_ticket += 1;
+        Ticket(self.last_ticket)
+    }
+
+    fn start_write(&mut self) -> Ticket {
+        let ticket = self.next_ticket();
+        self.writing = Some(Write {
+            ticket,
+            for_open_note: true,
+        });
+        ticket
+    }
+
+    /// Carries out a request the user is clear to make: the text in the
+    /// editor is saved, or the user let it go.
+    fn carry_out(&mut self, intent: Intent) -> Option<Effect> {
         match intent {
             Intent::Open(path) => {
-                self.loading = Some(path.clone());
-                Effect::Note(NoteWork::Load(path))
+                // The shown text is being replaced, so a write still on its
+                // way no longer speaks for it, and neither does a queued save.
+                if let Some(write) = &mut self.writing {
+                    write.for_open_note = false;
+                }
+                self.save_queued = false;
+                let ticket = self.next_ticket();
+                self.loading = Some(ticket);
+                Some(Effect::Note(NoteWork::Load { path, ticket }))
             }
-            Intent::OpenVault(folder) => Effect::OpenVault(folder),
-            Intent::Exit => Effect::Exit,
+            Intent::OpenVault(folder) => Some(Effect::OpenVault(folder)),
+            Intent::Exit if self.writing.is_some() => {
+                self.exiting = true;
+                None
+            }
+            Intent::Exit => Some(Effect::Exit),
         }
+    }
+
+    fn go_ahead(&mut self) -> Option<Effect> {
+        self.pending
+            .take()
+            .and_then(|intent| self.carry_out(intent))
     }
 
     /// Saves when changes remain, otherwise goes ahead with the waiting
@@ -398,12 +510,12 @@ impl Session {
         if self.is_dirty() {
             self.save()
         } else {
-            self.pending.take().map(|intent| self.carry_out(intent))
+            self.go_ahead()
         }
     }
 
-    fn loaded(&mut self, path: VaultPath, result: Result<Note, String>) {
-        if self.loading.as_ref() != Some(&path) {
+    fn loaded(&mut self, path: VaultPath, ticket: Ticket, result: Result<Note, String>) {
+        if self.loading != Some(ticket) {
             return;
         }
         self.loading = None;
@@ -416,9 +528,8 @@ impl Session {
                     saved_revision: self.document.revision(),
                 });
                 self.error = None;
+                self.prompt = None;
                 self.pending = None;
-                self.saving = false;
-                self.save_queued = false;
             }
             Err(error) => self.error = Some(error),
         }
@@ -426,39 +537,42 @@ impl Session {
 
     fn saved(
         &mut self,
-        path: &VaultPath,
+        ticket: Ticket,
         revision: u64,
         result: Result<Version, SaveFailure>,
     ) -> Option<Effect> {
-        if self.note() != Some(path) {
-            return None;
+        let write = self.writing.filter(|write| write.ticket == ticket)?;
+        self.writing = None;
+        if self.exiting {
+            return Some(Effect::Exit);
         }
-        self.saving = false;
         let queued = std::mem::take(&mut self.save_queued);
-        match result {
-            Ok(version) => {
-                let note = self.note.as_mut()?;
-                note.version = version;
-                note.saved_revision = revision;
-                if self.prompt.is_none() && (queued || self.pending.is_some()) {
-                    self.save_then_go_ahead()
-                } else {
-                    None
+        if write.for_open_note {
+            match result {
+                Ok(version) => {
+                    let note = self.note.as_mut()?;
+                    note.version = version;
+                    note.saved_revision = revision;
+                }
+                Err(SaveFailure::Changed) => {
+                    self.prompt = Some(Prompt::ChangedOnDisk);
+                    return None;
+                }
+                Err(SaveFailure::Deleted) => {
+                    self.prompt = Some(Prompt::DeletedOnDisk);
+                    return None;
+                }
+                Err(SaveFailure::Other(error)) => {
+                    self.error = Some(error);
+                    self.pending = None;
+                    return None;
                 }
             }
-            Err(SaveFailure::Changed) => {
-                self.prompt = Some(Prompt::ChangedOnDisk);
-                None
-            }
-            Err(SaveFailure::Deleted) => {
-                self.prompt = Some(Prompt::DeletedOnDisk);
-                None
-            }
-            Err(SaveFailure::Other(error)) => {
-                self.error = Some(error);
-                self.pending = None;
-                None
-            }
+        }
+        if self.prompt.is_none() && (queued || self.pending.is_some()) {
+            self.save_then_go_ahead()
+        } else {
+            None
         }
     }
 }
@@ -493,6 +607,14 @@ mod tests {
                 settle(session, vault, next)
             }
             other => other,
+        }
+    }
+
+    /// The note work an effect asks for; panics on any other effect.
+    fn work(effect: Option<Effect>) -> NoteWork {
+        match effect {
+            Some(Effect::Note(work)) => work,
+            other => panic!("expected note work, got {other:?}"),
         }
     }
 
@@ -531,10 +653,28 @@ mod tests {
         assert_eq!(session.note(), None);
         assert!(!session.is_dirty());
         assert_eq!(session.title(), "Welcome - Pothi");
-        // Without a note there is nothing to save, and edits never block.
-        session.edit(Action::Insert("x".into()));
         assert_eq!(session.save(), None);
         assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
+    }
+
+    #[test]
+    fn text_typed_with_no_note_open_is_not_dropped_unasked() {
+        let mut session = Session::new("welcome");
+        type_text(&mut session, " and my idea");
+        // There is nowhere to save it, so Save does nothing...
+        assert_eq!(session.save(), None);
+        // ...and replacing it asks first.
+        assert_eq!(session.request(Intent::Exit), None);
+        assert_eq!(session.prompt(), Some(Prompt::UnsavedScratch));
+        assert!(session.offers_discard());
+        // Keep can't save it; it goes back to editing, like Cancel.
+        assert_eq!(session.answer(Answer::Keep), None);
+        assert_eq!(session.document().text(), "welcome and my idea");
+        session.request(Intent::OpenVault("/notes".into()));
+        assert_eq!(
+            session.answer(Answer::Discard),
+            Some(Effect::OpenVault("/notes".into()))
+        );
     }
 
     #[test]
@@ -566,7 +706,9 @@ mod tests {
         );
         assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
         let open = session.request(Intent::Open(path("other.md")));
-        assert_eq!(open, Some(Effect::Note(NoteWork::Load(path("other.md")))));
+        assert!(
+            matches!(&open, Some(Effect::Note(NoteWork::Load { path: p, .. })) if *p == path("other.md"))
+        );
         assert_eq!(settle(&mut session, &vault, open), None);
         assert_eq!(session.document().text(), "other");
         assert_eq!(session.prompt(), None);
@@ -599,14 +741,22 @@ mod tests {
     }
 
     #[test]
+    fn a_note_with_windows_line_breaks_keeps_them() {
+        let (_folder, vault) = vault();
+        fs::write(vault.root().join("plan.md"), "plan\r\nmore").unwrap();
+        let mut session = edited(&vault);
+        let save = session.save();
+        settle(&mut session, &vault, save);
+        assert_eq!(on_disk(&vault, "plan.md"), "plan\r\nmore!");
+    }
+
+    #[test]
     fn typing_during_a_save_keeps_the_note_dirty() {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
-        let Some(Effect::Note(work)) = session.save() else {
-            panic!("a dirty note saves")
-        };
+        let save = work(session.save());
         type_text(&mut session, "more");
-        assert_eq!(session.finish(work.run(&vault)), None);
+        assert_eq!(session.finish(save.run(&vault)), None);
         assert!(session.is_dirty());
         assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     }
@@ -615,9 +765,7 @@ mod tests {
     fn a_save_asked_for_during_a_save_follows_it() {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
-        let Some(Effect::Note(first)) = session.save() else {
-            panic!("a dirty note saves")
-        };
+        let first = work(session.save());
         type_text(&mut session, "?");
         // A second save now would expect the old version and see a false
         // conflict, so it waits for the first.
@@ -641,12 +789,17 @@ mod tests {
             assert_eq!(session.request(intent.clone()), None);
             assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
             assert!(session.offers_discard());
+            assert!(session.has_waiting_request());
             // Saving waits for the answer.
             assert_eq!(session.save(), None);
 
             // Discarding goes ahead with what was asked.
-            let expected = Session::new("").carry_out(intent);
-            assert_eq!(session.answer(Answer::Discard), Some(expected));
+            let effect = session.answer(Answer::Discard);
+            match intent {
+                Intent::Open(_) => assert!(matches!(effect, Some(Effect::Note(_)))),
+                Intent::OpenVault(folder) => assert_eq!(effect, Some(Effect::OpenVault(folder))),
+                Intent::Exit => assert_eq!(effect, Some(Effect::Exit)),
+            }
             assert_eq!(session.prompt(), None);
             assert_eq!(on_disk(&vault, "plan.md"), "plan");
         }
@@ -670,9 +823,7 @@ mod tests {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
         session.request(Intent::Exit);
-        let Some(Effect::Note(save)) = session.answer(Answer::Keep) else {
-            panic!("keeping saves")
-        };
+        let save = work(session.answer(Answer::Keep));
         type_text(&mut session, "late");
         // The late edit is saved before Pothi exits.
         let next = session.finish(save.run(&vault));
@@ -685,14 +836,26 @@ mod tests {
     fn a_save_that_lands_while_the_user_decides_leaves_the_question_open() {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
-        let Some(Effect::Note(save)) = session.save() else {
-            panic!("a dirty note saves")
-        };
+        let save = work(session.save());
         session.request(Intent::Exit);
         assert_eq!(session.finish(save.run(&vault)), None);
         assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
         // Everything is saved now, so keeping goes straight ahead.
         assert_eq!(session.answer(Answer::Keep), Some(Effect::Exit));
+    }
+
+    #[test]
+    fn exiting_waits_for_a_write_on_its_way() {
+        let (_folder, vault) = vault();
+        let mut session = edited(&vault);
+        let save = work(session.save());
+        type_text(&mut session, "x");
+        session.request(Intent::Exit);
+        // "Don't save" lets the newest edit go, but the write already
+        // running finishes before Pothi exits, so no temporary file is left.
+        assert_eq!(session.answer(Answer::Discard), None);
+        assert_eq!(session.finish(save.run(&vault)), Some(Effect::Exit));
+        assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     }
 
     #[test]
@@ -744,15 +907,31 @@ mod tests {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
         fs::write(vault.root().join("plan.md"), "theirs").unwrap();
-        session.request(Intent::Exit);
-        let save = session.answer(Answer::Keep);
+        let save = session.save();
         settle(&mut session, &vault, save);
+        assert!(!session.has_waiting_request());
 
         let reload = session.answer(Answer::Discard);
-        assert_eq!(reload, Some(Effect::Note(NoteWork::Load(path("plan.md")))));
+        assert!(matches!(reload, Some(Effect::Note(NoteWork::Load { .. }))));
         assert_eq!(settle(&mut session, &vault, reload), None);
         assert_eq!(session.document().text(), "theirs");
         assert!(!session.is_dirty());
+    }
+
+    #[test]
+    fn a_request_made_during_a_conflict_waits_on_its_answer() {
+        let (_folder, vault) = vault();
+        let mut session = edited(&vault);
+        fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+        let save = session.save();
+        settle(&mut session, &vault, save);
+        // Closing while the conflict is shown keeps that question.
+        assert_eq!(session.request(Intent::Exit), None);
+        assert_eq!(session.prompt(), Some(Prompt::ChangedOnDisk));
+        assert!(session.has_waiting_request());
+        // "Don't save" now goes ahead with closing.
+        assert_eq!(session.answer(Answer::Discard), Some(Effect::Exit));
+        assert_eq!(on_disk(&vault, "plan.md"), "theirs");
     }
 
     #[test]
@@ -790,9 +969,11 @@ mod tests {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
         session.request(Intent::Exit);
-        session.answer(Answer::Keep);
+        let Some(Effect::Note(NoteWork::Save { ticket, .. })) = session.answer(Answer::Keep) else {
+            panic!("keeping saves")
+        };
         let failure = Outcome::Saved {
-            path: path("plan.md"),
+            ticket,
             revision: session.document().revision(),
             result: Err(SaveFailure::Other("disk full".into())),
         };
@@ -826,43 +1007,98 @@ mod tests {
     }
 
     #[test]
-    fn edits_wait_while_a_note_loads() {
+    fn edits_and_saves_wait_while_a_note_loads_and_requests_go_ahead() {
         let (_folder, vault) = vault();
-        let mut session = with_plan(&vault);
-        let Some(Effect::Note(load)) = session.request(Intent::Open(path("other.md"))) else {
-            panic!("a clean note opens another")
-        };
+        let mut session = edited(&vault);
+        session.request(Intent::Open(path("other.md")));
+        let load = work(session.answer(Answer::Discard));
         type_text(&mut session, "lost?");
-        assert_eq!(session.document().text(), "plan");
+        assert_eq!(session.document().text(), "plan!");
+        assert_eq!(session.save(), None);
+        // The text is being replaced, so closing needs no question.
+        assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
         session.finish(load.run(&vault));
         assert_eq!(session.document().text(), "other");
     }
 
+    /// The review case: a slow save of a note lands after the note was let
+    /// go and reopened. Its revision number matches the new edits by chance,
+    /// so matching on path and revision would mark them saved.
     #[test]
-    fn results_for_a_note_no_longer_open_are_ignored() {
+    fn a_late_save_never_marks_a_reopened_note_saved() {
         let (_folder, vault) = vault();
-        // A slow save of plan.md lands after other.md was opened.
         let mut session = edited(&vault);
-        let Some(Effect::Note(save)) = session.save() else {
-            panic!("a dirty note saves")
-        };
+        let slow = work(session.save());
+        session.request(Intent::Open(path("other.md")));
+        let open = session.answer(Answer::Discard);
+        settle(&mut session, &vault, open);
+        let reopen = session.request(Intent::Open(path("plan.md")));
+        settle(&mut session, &vault, reopen);
+        type_text(&mut session, "Y");
+
+        assert_eq!(session.finish(slow.run(&vault)), None);
+        assert!(session.is_dirty(), "the new edit is still unsaved");
+        assert_eq!(session.request(Intent::Exit), None);
+        assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+    }
+
+    #[test]
+    fn a_save_asked_for_while_a_let_go_write_runs_follows_it() {
+        let (_folder, vault) = vault();
+        let mut session = edited(&vault);
+        let slow = work(session.save());
         session.request(Intent::Open(path("other.md")));
         let open = session.answer(Answer::Discard);
         settle(&mut session, &vault, open);
         type_text(&mut session, "!");
-        assert_eq!(session.finish(save.run(&vault)), None);
-        assert!(session.is_dirty(), "other.md's edit is still unsaved");
-        // other.md saves normally; the stale save did not block it.
-        let save = session.save();
-        assert_eq!(settle(&mut session, &vault, save), None);
+        // One write at a time: other.md waits for plan.md's write.
+        assert_eq!(session.save(), None);
+        let next = session.finish(slow.run(&vault));
+        assert_eq!(settle(&mut session, &vault, next), None);
         assert_eq!(on_disk(&vault, "other.md"), "other!");
+        assert!(!session.is_dirty());
+    }
 
-        // A load that was overtaken by a later one is ignored too.
-        let first = session.request(Intent::Open(path("plan.md")));
-        let second = session.request(Intent::Open(path("other.md")));
+    /// The review case: results from the previous vault land after another
+    /// vault was opened; they must not touch the new vault's note.
+    #[test]
+    fn results_from_a_previous_vault_are_ignored() {
+        let (_other_folder, other_vault) = vault();
+        let (_folder, vault) = vault();
+        fs::write(other_vault.root().join("plan.md"), "B text").unwrap();
+
+        let mut session = edited(&vault);
+        let slow_save = work(session.save());
+        let slow_load = work(
+            session
+                .request(Intent::Open(path("other.md")))
+                .or_else(|| session.answer(Answer::Discard)),
+        );
+        session.reset("welcome");
+        let open = session.request(Intent::Open(path("plan.md")));
+        settle(&mut session, &other_vault, open);
+        type_text(&mut session, "!");
+
+        session.finish(slow_load.run(&vault));
+        session.finish(slow_save.run(&vault));
+        assert_eq!(session.document().text(), "B text!");
+        assert!(session.is_dirty());
+        let save = session.save();
+        assert_eq!(settle(&mut session, &other_vault, save), None);
+        assert_eq!(on_disk(&other_vault, "plan.md"), "B text!");
+        assert_eq!(session.prompt(), None, "no false conflict");
+    }
+
+    #[test]
+    fn a_load_overtaken_by_a_later_one_is_ignored() {
+        let (_folder, vault) = vault();
+        let mut session = with_plan(&vault);
+        let first = session.request(Intent::Open(path("other.md")));
+        let second = session.request(Intent::Open(path("plan.md")));
         settle(&mut session, &vault, second);
         settle(&mut session, &vault, first);
-        assert_eq!(session.note(), Some(&path("other.md")));
+        assert_eq!(session.note(), Some(&path("plan.md")));
+        assert_eq!(session.document().text(), "plan");
     }
 
     #[test]
@@ -888,8 +1124,8 @@ mod tests {
             SaveFailure::Deleted
         );
         assert_eq!(
-            SaveFailure::from(&VaultError::Symlink("a.md".into())),
-            SaveFailure::Other("a.md is a link; Pothi only writes regular files".into())
+            SaveFailure::from(&VaultError::ReadOnly("a.md".into())),
+            SaveFailure::Other("a.md is read-only".into())
         );
     }
 }

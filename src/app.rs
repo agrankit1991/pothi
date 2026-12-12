@@ -13,7 +13,7 @@ use cosmic::iced::{Subscription, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, button, icon, nav_bar, tooltip};
 use pothi_editor::{Action, live_preview};
-use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultPath};
+use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -141,8 +141,22 @@ impl cosmic::Application for Pothi {
             .session
             .note()
             .map_or_else(String::new, |path| path.stem().to_owned());
+        let answer = |answer| Message::Answer(answer);
+        let cancel = button::standard(fl!("cancel")).on_press(answer(Answer::Cancel));
+        // Text typed with no note open has nowhere to be saved: the only
+        // choices are to let it go or keep editing.
+        if prompt == Prompt::UnsavedScratch {
+            let dialog = widget::dialog()
+                .title(fl!("scratch-title"))
+                .body(fl!("scratch-body"))
+                .primary_action(
+                    button::destructive(fl!("discard")).on_press(answer(Answer::Discard)),
+                )
+                .secondary_action(cancel);
+            return Some(dialog.into());
+        }
         let (title, body, keep, discard) = match prompt {
-            Prompt::UnsavedChanges => (
+            Prompt::UnsavedChanges | Prompt::UnsavedScratch => (
                 fl!("unsaved-title", note = note),
                 fl!("unsaved-body"),
                 button::suggested(fl!("save")),
@@ -152,7 +166,11 @@ impl cosmic::Application for Pothi {
                 fl!("changed-title", note = note),
                 fl!("changed-body"),
                 button::destructive(fl!("overwrite")),
-                fl!("reload"),
+                if self.session.has_waiting_request() {
+                    fl!("dont-save")
+                } else {
+                    fl!("reload")
+                },
             ),
             Prompt::DeletedOnDisk => (
                 fl!("deleted-title", note = note),
@@ -164,13 +182,11 @@ impl cosmic::Application for Pothi {
         let mut dialog = widget::dialog()
             .title(title)
             .body(body)
-            .primary_action(keep.on_press(Message::Answer(Answer::Keep)))
-            .secondary_action(
-                button::standard(fl!("cancel")).on_press(Message::Answer(Answer::Cancel)),
-            );
+            .primary_action(keep.on_press(answer(Answer::Keep)))
+            .secondary_action(cancel);
         if self.session.offers_discard() {
-            dialog = dialog
-                .tertiary_action(button::text(discard).on_press(Message::Answer(Answer::Discard)));
+            dialog =
+                dialog.tertiary_action(button::text(discard).on_press(answer(Answer::Discard)));
         }
         Some(dialog.into())
     }
@@ -233,22 +249,31 @@ impl Pothi {
     /// Opens what the command line named: a folder as the vault, or a note
     /// with its folder as the vault.
     fn start_at(&mut self, path: &Path) -> Task<Message> {
-        if path.is_dir() {
-            self.open_vault(path);
-            return Task::none();
+        // A path that names nothing is reported rather than opening its
+        // parent: a typo such as `pothi ~/nwe.md` would otherwise scan the
+        // whole home folder as a vault.
+        match std::fs::metadata(path) {
+            Ok(found) if found.is_dir() => {
+                self.open_vault(path);
+                return Task::none();
+            }
+            Ok(found) if found.is_file() => {}
+            Ok(_) => {
+                let shown = path.display().to_string();
+                self.session.fail(VaultError::NotAFile(shown).to_string());
+                return Task::none();
+            }
+            Err(error) => {
+                self.session.fail(format!("{}: {error}", path.display()));
+                return Task::none();
+            }
         }
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let Some(folder) = path.parent() else {
             return Task::none();
         };
         self.open_vault(folder);
-        let note = self.vault.as_ref().and_then(|vault| {
-            vault.locate(&path).or_else(|| {
-                // A note that doesn't exist yet: its load reports why.
-                let name = path.file_name()?.to_str()?;
-                VaultPath::new(name).ok()
-            })
-        });
+        let note = self.vault.as_ref().and_then(|vault| vault.locate(&path));
         match note {
             Some(note) => {
                 let effect = self.session.request(Intent::Open(note));
@@ -514,6 +539,7 @@ mod tests {
                 .is_some_and(|error| error.contains("missing.md"))
         );
         assert_eq!(pothi.session.document().text(), WELCOME);
+        assert!(pothi.vault.is_none(), "the parent is not opened as a vault");
 
         let pothi = start(Some(folder.path().join("nowhere/missing.md")));
         assert!(pothi.vault.is_none());
@@ -522,6 +548,20 @@ mod tests {
         // A relative note name resolves against the working directory.
         let pothi = start(Some(PathBuf::from("no-such-note-here.md")));
         assert!(pothi.session.error().is_some());
+        assert!(pothi.vault.is_none());
+
+        // A pipe would block a load forever, so it is refused up front.
+        let pipe = folder.path().join("pipe.md");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        if made.is_ok_and(|status| status.success()) {
+            let pothi = start(Some(pipe));
+            assert!(
+                pothi
+                    .session
+                    .error()
+                    .is_some_and(|error| error.ends_with("is not a regular file"))
+            );
+        }
     }
 
     #[test]
@@ -630,12 +670,14 @@ mod tests {
     #[test]
     fn the_editor_and_a_failure_show_in_the_window() {
         let folder = notes();
-        let pothi = start(Some(folder.path().join("missing.md")));
+        let missing = folder.path().join("missing.md");
+        let pothi = start(Some(missing.clone()));
         let mut ui = simulator(pothi.view());
-        assert!(
-            ui.find("missing.md: No such file or directory (os error 2)")
-                .is_ok()
+        let shown = format!(
+            "{}: No such file or directory (os error 2)",
+            missing.display()
         );
+        assert!(ui.find(shown.as_str()).is_ok());
         ui.click(Point::new(400.0, 300.0)).ok();
         ui.typewrite("a");
         let messages: Vec<_> = ui.into_messages().collect();
@@ -706,6 +748,14 @@ mod tests {
         assert_eq!(pothi.session.prompt(), Some(Prompt::ChangedOnDisk));
         assert!(!answer_by_clicking(&pothi, "Overwrite").is_empty());
         assert!(!answer_by_clicking(&pothi, "Reload").is_empty());
+        // Closing now waits on the same question, and letting the changes
+        // go means not saving them before closing.
+        send(&mut pothi, Message::CloseRequested);
+        assert!(!answer_by_clicking(&pothi, "Don't save").is_empty());
+        let dialog = pothi.dialog().expect("a prompt is showing");
+        assert!(simulator(dialog).find("Reload").is_err());
+        send(&mut pothi, Message::Answer(Answer::Cancel));
+        send(&mut pothi, Message::Save);
         send(&mut pothi, Message::Answer(Answer::Discard));
         assert_eq!(pothi.session.document().text(), "theirs");
 
@@ -722,5 +772,23 @@ mod tests {
             fs::read_to_string(folder.path().join("plan.md")).unwrap(),
             "mine theirs"
         );
+    }
+
+    #[test]
+    fn text_typed_with_no_note_open_is_discarded_only_when_the_user_says_so() {
+        let mut pothi = start(None);
+        type_text(&mut pothi, "my idea ");
+        assert!(!send(&mut pothi, Message::CloseRequested));
+        assert_eq!(pothi.session.prompt(), Some(Prompt::UnsavedScratch));
+        let dialog = pothi.dialog().expect("a prompt is showing");
+        assert!(simulator(dialog).find("Save").is_err());
+        for (label, answer) in [("Discard", Answer::Discard), ("Cancel", Answer::Cancel)] {
+            let messages = answer_by_clicking(&pothi, label);
+            assert!(
+                matches!(messages.as_slice(), [Message::Answer(given)] if *given == answer),
+                "{label}: {messages:?}"
+            );
+        }
+        assert!(send(&mut pothi, Message::Answer(Answer::Discard)));
     }
 }
