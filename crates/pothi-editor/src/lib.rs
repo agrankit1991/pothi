@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Pothi's live-preview markdown editor.
+//!
+//! The crate has three layers:
+//! - [`Document`] holds the markdown text with its caret and selection, and applies
+//!   [`Action`]s to it. It uses no UI types, so all editing logic is testable
+//!   without a window.
+//! - Markdown styling (private) gives every byte of the text a style and marks the
+//!   bytes that are markdown syntax, which live preview hides.
+//! - [`LivePreview`] is the libcosmic widget that shows and edits a [`Document`].
+//!   Lines away from the caret are rendered with their syntax hidden; lines touched
+//!   by the caret or the selection show their source, with the syntax dimmed.
+//!
+//! This is spike code; `docs/editor-spike.md` holds the plan and findings.
+
+mod display;
+mod document;
+mod markdown;
+mod widget;
+
+pub use document::{Action, Document, Motion, Position};
+pub use widget::{LivePreview, live_preview};

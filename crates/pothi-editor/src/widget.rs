@@ -1,0 +1,868 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The live-preview widget: draws a [`Document`] and turns input into
+//! [`Action`]s.
+//!
+//! Each source line is laid out as its own paragraph. That keeps every
+//! hit-test and caret lookup inside one known line (the toolkit's hit-test
+//! reports a byte offset but not which line it is in), and lets the widget lay
+//! out only the lines in view. Scrolling is anchored to a line for the same
+//! reason: lines above the view never need measuring.
+
+use crate::display::{DisplayLine, LineView};
+use crate::document::{Action, Document, Motion, Position};
+use crate::markdown::TextStyle;
+use cosmic::iced::advanced::clipboard::{self, Clipboard};
+use cosmic::iced::advanced::input_method::{self, InputMethod};
+use cosmic::iced::advanced::layout::{self, Layout};
+use cosmic::iced::advanced::mouse;
+use cosmic::iced::advanced::renderer::{self, Renderer as _};
+use cosmic::iced::advanced::text::{self, Paragraph as _, Renderer as _};
+use cosmic::iced::advanced::widget::{Widget, tree};
+use cosmic::iced::advanced::Shell;
+use cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion as KeyMotion, Status};
+use cosmic::iced::{
+    Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, alignment, font,
+    keyboard, window,
+};
+
+/// The paragraph type of libcosmic's renderer.
+type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
+
+/// Line height as a multiple of the font size.
+const LINE_HEIGHT: f32 = 1.5;
+/// Width of the caret in pixels.
+const CARET_WIDTH: f32 = 1.5;
+/// Lines kept laid out beyond the view, above and below, before being dropped.
+const KEEP_BEYOND_VIEW: usize = 200;
+/// How many lines to measure downwards when bringing the caret into view,
+/// before measuring upwards from the caret instead.
+const MAX_WALK: usize = 400;
+/// Rows scrolled per wheel step.
+const WHEEL_ROWS: f32 = 3.0;
+
+/// Creates a [`LivePreview`] of `document`.
+pub fn live_preview<'a, Message>(document: &'a Document) -> LivePreview<'a, Message> {
+    LivePreview::new(document)
+}
+
+/// A live-preview markdown editor for a [`Document`].
+///
+/// Lines away from the caret show rendered markdown with the syntax hidden;
+/// lines touched by the caret or the selection show their source with the
+/// syntax dimmed. The widget fills the space it is given and scrolls itself,
+/// so it must not be placed inside a scrollable or any other container that
+/// gives it unbounded height.
+///
+/// The widget never changes the document itself: it publishes [`Action`]s
+/// through [`on_action`](Self::on_action), and the application applies them
+/// with [`Document::perform`]. Without `on_action` it is read-only. It starts
+/// focused, so typing works without a click first.
+pub struct LivePreview<'a, Message> {
+    document: &'a Document,
+    on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
+    text_size: f32,
+    padding: Padding,
+}
+
+impl<'a, Message> LivePreview<'a, Message> {
+    /// Creates a read-only live preview of `document` with 16 px text.
+    pub fn new(document: &'a Document) -> Self {
+        Self {
+            document,
+            on_action: None,
+            text_size: 16.0,
+            padding: Padding::from(16.0),
+        }
+    }
+
+    /// Makes the editor editable: `on_action` turns each requested change
+    /// into the message the application handles.
+    #[must_use]
+    pub fn on_action(mut self, on_action: impl Fn(Action) -> Message + 'a) -> Self {
+        self.on_action = Some(Box::new(on_action));
+        self
+    }
+
+    /// Sets the body text size; headings scale from it.
+    #[must_use]
+    pub fn text_size(mut self, size: impl Into<Pixels>) -> Self {
+        self.text_size = size.into().0;
+        self
+    }
+
+    /// Sets the space between the widget's edges and the text.
+    #[must_use]
+    pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    /// Publishes an action, if the editor is editable.
+    fn publish(&self, shell: &mut Shell<'_, Message>, action: Action) {
+        if let Some(on_action) = &self.on_action {
+            shell.publish(on_action(action));
+        }
+    }
+
+    /// Decides whether a line shows its source: it does when the caret or the
+    /// selection touches it.
+    fn view_of(&self, line: usize) -> LineView {
+        let head = self.document.head();
+        let (start, end) = self.document.selection().unwrap_or((head, head));
+        if (start.line..=end.line).contains(&line) {
+            LineView::Source
+        } else {
+            LineView::Rendered
+        }
+    }
+
+    /// Makes sure line `index` is laid out for its current text and view,
+    /// reusing the cached layout when nothing it depends on changed.
+    fn lay_out(&self, state: &mut State, index: usize) {
+        let Some(look) = state.look else { return };
+        if state.lines.len() != self.document.line_count() {
+            state.lines.resize_with(self.document.line_count(), || None);
+        }
+        let display = DisplayLine::new(
+            self.document.line(index),
+            self.document.line_styles(index),
+            self.view_of(index),
+        );
+        if matches!(&state.lines[index], Some(laid) if laid.display == display) {
+            return;
+        }
+        let paragraph = shape(&display, &look, state.text_width);
+        let height = paragraph.min_bounds().height.max(look.row_height());
+        state.lines[index] = Some(LaidOutLine {
+            display,
+            paragraph,
+            height,
+        });
+    }
+
+    /// Returns the height of line `index`, laying it out if needed.
+    fn height(&self, state: &mut State, index: usize) -> f32 {
+        self.lay_out(state, index);
+        state.lines[index].as_ref().map_or(0.0, |laid| laid.height)
+    }
+
+    /// Lays out every line in view and returns the index one past the last.
+    fn lay_out_visible(&self, state: &mut State) -> usize {
+        let mut top = -state.top.offset;
+        let mut index = state.top.line;
+        while index < self.document.line_count() && top < state.view_height {
+            top += self.height(state, index);
+            index += 1;
+        }
+        index
+    }
+
+    /// Scrolls so the caret's line is in view, moving as little as possible.
+    fn bring_caret_into_view(&self, state: &mut State) {
+        let caret_line = self.document.head().line;
+        if caret_line < state.top.line
+            || (caret_line == state.top.line && state.top.offset > 0.0)
+        {
+            state.top = ScrollTop {
+                line: caret_line,
+                offset: 0.0,
+            };
+            return;
+        }
+        if caret_line - state.top.line <= MAX_WALK {
+            let mut bottom = -state.top.offset;
+            for index in state.top.line..=caret_line {
+                bottom += self.height(state, index);
+            }
+            if bottom <= state.view_height {
+                return;
+            }
+        }
+        self.align_bottom(state, caret_line);
+    }
+
+    /// Scrolls so the bottom of line `index` sits at the bottom of the view.
+    fn align_bottom(&self, state: &mut State, index: usize) {
+        let mut top_line = index;
+        let mut total = self.height(state, index);
+        while total < state.view_height && top_line > 0 {
+            top_line -= 1;
+            total += self.height(state, top_line);
+        }
+        state.top = ScrollTop {
+            line: top_line,
+            offset: (total - state.view_height).max(0.0),
+        };
+    }
+
+    /// Scrolls by `pixels` (positive moves the text up), keeping at least one
+    /// row of the last line in view.
+    fn scroll_by(&self, state: &mut State, pixels: f32) {
+        let Some(look) = state.look else { return };
+        let last = self.document.line_count() - 1;
+        let mut top = state.top;
+        top.offset += pixels;
+        while top.offset < 0.0 && top.line > 0 {
+            top.line -= 1;
+            top.offset += self.height(state, top.line);
+        }
+        top.offset = top.offset.max(0.0);
+        loop {
+            let height = self.height(state, top.line);
+            if top.offset >= height && top.line < last {
+                top.offset -= height;
+                top.line += 1;
+            } else {
+                break;
+            }
+        }
+        if top.line == last {
+            let limit = (self.height(state, last) - look.row_height()).max(0.0);
+            top.offset = top.offset.min(limit);
+        }
+        state.top = top;
+    }
+
+    /// Finds the document position under `point`, given relative to the text
+    /// area's top-left corner. Points below the text map into the last line.
+    fn position_at(&self, state: &mut State, point: Point) -> Position {
+        let last = self.document.line_count() - 1;
+        let mut top = -state.top.offset;
+        let mut index = state.top.line;
+        loop {
+            let height = self.height(state, index);
+            if point.y < top + height || index >= last {
+                let local = Point::new(point.x.max(0.0), (point.y - top).clamp(0.0, height - 1.0));
+                return self.position_in_line(state, index, local);
+            }
+            top += height;
+            index += 1;
+        }
+    }
+
+    /// Finds the position under `local`, given relative to line `index`'s
+    /// top-left corner. The line must be laid out.
+    fn position_in_line(&self, state: &State, index: usize, local: Point) -> Position {
+        let Some(laid) = &state.lines[index] else {
+            return Position::new(index, 0);
+        };
+        let shown = laid
+            .paragraph
+            .hit_test(local)
+            .map_or(laid.display.text().len(), |hit| hit.cursor());
+        Position::new(index, laid.display.to_source(shown))
+    }
+
+    /// Computes where moving the caret `steps` rows up or down lands, keeping
+    /// the caret's horizontal position across moves.
+    fn vertical_target(&self, state: &mut State, down: bool, steps: usize) -> Option<Position> {
+        let look = state.look?;
+        let head = self.document.head();
+        self.lay_out(state, head.line);
+        let x = match state.goal_x {
+            Some((position, x)) if position == head => x,
+            _ => caret_in_line(state.lines[head.line].as_ref()?, head.byte, &look).0.x,
+        };
+        let mut position = head;
+        for _ in 0..steps {
+            position = self.row_step(state, position, down, x, &look);
+        }
+        state.goal_x = Some((position, x));
+        Some(position)
+    }
+
+    /// Moves one visual row up or down from `from`, to horizontal position `x`.
+    fn row_step(&self, state: &mut State, from: Position, down: bool, x: f32, look: &Look) -> Position {
+        self.lay_out(state, from.line);
+        let Some(laid) = state.lines[from.line].as_ref() else {
+            return from;
+        };
+        let (corner, row) = caret_in_line(laid, from.byte, look);
+        let line_height = laid.height;
+
+        if down {
+            let below = corner.y + row + 1.0;
+            if below < line_height - 1.0 {
+                self.position_in_line(state, from.line, Point::new(x, below))
+            } else if from.line + 1 < self.document.line_count() {
+                self.lay_out(state, from.line + 1);
+                self.position_in_line(state, from.line + 1, Point::new(x, 1.0))
+            } else {
+                Position::new(from.line, self.document.line(from.line).len())
+            }
+        } else if corner.y > 1.0 {
+            self.position_in_line(state, from.line, Point::new(x, corner.y - 1.0))
+        } else if from.line > 0 {
+            let above = self.height(state, from.line - 1);
+            self.position_in_line(state, from.line - 1, Point::new(x, above - 1.0))
+        } else {
+            Position::default()
+        }
+    }
+
+    /// Applies one key binding from the standard text-editor key map.
+    fn apply_binding(
+        &self,
+        binding: Binding<Message>,
+        state: &mut State,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        match binding {
+            Binding::Unfocus => state.is_focused = false,
+            Binding::Copy => {
+                if let Some(text) = self.document.selected_text() {
+                    clipboard.write(clipboard::Kind::Standard, text);
+                }
+            }
+            Binding::Cut => {
+                if let Some(text) = self.document.selected_text() {
+                    clipboard.write(clipboard::Kind::Standard, text);
+                    self.publish(shell, Action::Backspace);
+                }
+            }
+            Binding::Paste => {
+                if let Some(text) = clipboard.read(clipboard::Kind::Standard) {
+                    self.publish(shell, Action::Insert(text));
+                }
+            }
+            Binding::Move(motion) => self.apply_motion(motion, false, state, shell),
+            Binding::Select(motion) => self.apply_motion(motion, true, state, shell),
+            Binding::SelectWord => self.publish(shell, Action::SelectWord),
+            Binding::SelectLine => self.publish(shell, Action::SelectLine),
+            Binding::SelectAll => self.publish(shell, Action::SelectAll),
+            Binding::Insert(character) => self.publish(shell, Action::Insert(character.to_string())),
+            Binding::Enter => self.publish(shell, Action::Enter),
+            Binding::Backspace => self.publish(shell, Action::Backspace),
+            Binding::Delete => self.publish(shell, Action::Delete),
+            Binding::Sequence(bindings) => {
+                for binding in bindings {
+                    self.apply_binding(binding, state, clipboard, shell);
+                }
+            }
+            Binding::Custom(message) => shell.publish(message),
+        }
+    }
+
+    /// Turns a key-map motion into an action: text-only motions go to the
+    /// document, vertical ones are resolved against the layout here.
+    fn apply_motion(&self, motion: KeyMotion, select: bool, state: &mut State, shell: &mut Shell<'_, Message>) {
+        let text_motion = match motion {
+            KeyMotion::Left => Motion::Left,
+            KeyMotion::Right => Motion::Right,
+            KeyMotion::WordLeft => Motion::WordLeft,
+            KeyMotion::WordRight => Motion::WordRight,
+            KeyMotion::Home => Motion::LineStart,
+            KeyMotion::End => Motion::LineEnd,
+            KeyMotion::DocumentStart => Motion::DocumentStart,
+            KeyMotion::DocumentEnd => Motion::DocumentEnd,
+            KeyMotion::Up | KeyMotion::Down | KeyMotion::PageUp | KeyMotion::PageDown => {
+                let page = state
+                    .look
+                    .map_or(1, |look| (state.view_height / look.row_height()) as usize)
+                    .saturating_sub(1)
+                    .max(1);
+                let (down, steps) = match motion {
+                    KeyMotion::Up => (false, 1),
+                    KeyMotion::Down => (true, 1),
+                    KeyMotion::PageUp => (false, page),
+                    _ => (true, page),
+                };
+                if let Some(position) = self.vertical_target(state, down, steps) {
+                    self.publish(shell, Action::MoveTo { position, select });
+                }
+                return;
+            }
+        };
+        self.publish(shell, Action::Move { motion: text_motion, select });
+    }
+
+    /// Returns the caret's rectangle in window coordinates, when its line is
+    /// in view and laid out.
+    fn caret_rectangle(&self, state: &State, text_origin: Point) -> Option<Rectangle> {
+        let look = state.look?;
+        let head = self.document.head();
+        if head.line < state.top.line {
+            return None;
+        }
+        let mut top = text_origin.y - state.top.offset;
+        for index in state.top.line..head.line {
+            top += state.lines.get(index)?.as_ref()?.height;
+        }
+        let laid = state.lines.get(head.line)?.as_ref()?;
+        let (corner, height) = caret_in_line(laid, head.byte, &look);
+        Some(Rectangle::new(
+            Point::new(text_origin.x + corner.x, top + corner.y),
+            Size::new(CARET_WIDTH, height),
+        ))
+    }
+
+    /// Describes where the input method should place its window, and what
+    /// it is composing.
+    fn input_method<'b>(&self, state: &'b State, text_origin: Point) -> InputMethod<&'b str> {
+        if !state.is_focused {
+            return InputMethod::Disabled;
+        }
+        let row = state.look.map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
+        let cursor = self
+            .caret_rectangle(state, text_origin)
+            .unwrap_or_else(|| Rectangle::new(text_origin, Size::new(CARET_WIDTH, row)));
+        InputMethod::Enabled {
+            cursor,
+            purpose: input_method::Purpose::Normal,
+            preedit: state.preedit.as_ref().map(input_method::Preedit::as_ref),
+        }
+    }
+
+    /// Returns the top-left corner of the text area.
+    fn text_origin(&self, bounds: Rectangle) -> Point {
+        Point::new(bounds.x + self.padding.left, bounds.y + self.padding.top)
+    }
+}
+
+impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'a, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State {
+            is_focused: true,
+            ..State::default()
+        })
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut tree::Tree,
+        _renderer: &cosmic::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let size = limits.max();
+        let state = tree.state.downcast_mut::<State>();
+
+        let text_width = (size.width - self.padding.x()).max(1.0);
+        let look = Look::from_theme(&cosmic::theme::active(), self.text_size);
+        if state.text_width != text_width || state.look != Some(look) {
+            state.lines.clear();
+            state.text_width = text_width;
+            state.look = Some(look);
+        }
+        state.view_height = (size.height - self.padding.y()).max(1.0);
+        state.lines.resize_with(self.document.line_count(), || None);
+        state.top.line = state.top.line.min(self.document.line_count() - 1);
+
+        let now = (self.document.revision(), self.document.head());
+        if state.seen != Some(now) {
+            if state.seen.is_some() {
+                self.bring_caret_into_view(state);
+            }
+            state.seen = Some(now);
+        }
+
+        let end = self.lay_out_visible(state);
+        state.drop_far_lines(state.top.line, end);
+        layout::Node::new(size)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut tree::Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &cosmic::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        let origin = self.text_origin(bounds);
+        let to_text_area = |point: Point| Point::new(point.x - origin.x, point.y - origin.y);
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(point) = cursor.position_over(bounds) else {
+                    state.is_focused = false;
+                    state.is_dragging = false;
+                    return;
+                };
+                state.is_focused = true;
+                let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
+                state.last_click = Some(click);
+                let position = self.position_at(state, to_text_area(point));
+                match click.kind() {
+                    mouse::click::Kind::Single => {
+                        let select = state.modifiers.shift();
+                        self.publish(shell, Action::MoveTo { position, select });
+                        state.is_dragging = true;
+                    }
+                    mouse::click::Kind::Double => {
+                        self.publish(shell, Action::MoveTo { position, select: false });
+                        self.publish(shell, Action::SelectWord);
+                    }
+                    mouse::click::Kind::Triple => {
+                        self.publish(shell, Action::MoveTo { position, select: false });
+                        self.publish(shell, Action::SelectLine);
+                    }
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_dragging => {
+                let position = self.position_at(state, to_text_area(*position));
+                self.publish(shell, Action::MoveTo { position, select: true });
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.is_dragging = false;
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let row = state.look.map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
+                let pixels = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_ROWS * row,
+                    mouse::ScrollDelta::Pixels { y, .. } => -y,
+                };
+                self.scroll_by(state, pixels);
+                self.lay_out_visible(state);
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                modifiers,
+                text,
+                ..
+            }) if state.is_focused => {
+                let press = KeyPress {
+                    key: key.clone(),
+                    modified_key: modified_key.clone(),
+                    physical_key: *physical_key,
+                    modifiers: *modifiers,
+                    text: text.clone(),
+                    status: Status::Focused {
+                        is_hovered: cursor.is_over(bounds),
+                    },
+                };
+                if let Some(binding) = Binding::from_key_press(press) {
+                    self.apply_binding(binding, state, clipboard, shell);
+                    shell.capture_event();
+                }
+            }
+            Event::InputMethod(event) if state.is_focused => {
+                match event {
+                    input_method::Event::Opened => state.preedit = Some(input_method::Preedit::new()),
+                    input_method::Event::Preedit(content, selection) => {
+                        state.preedit = Some(input_method::Preedit {
+                            content: content.clone(),
+                            selection: selection.clone(),
+                            text_size: Some(Pixels(self.text_size)),
+                        });
+                    }
+                    input_method::Event::Commit(text) => self.publish(shell, Action::Insert(text.clone())),
+                    input_method::Event::Closed => state.preedit = None,
+                }
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                shell.request_input_method(&self.input_method(state, origin));
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &tree::Tree,
+        renderer: &mut cosmic::Renderer,
+        _theme: &cosmic::Theme,
+        defaults: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<State>();
+        let Some(look) = state.look else { return };
+        let bounds = layout.bounds();
+        let text_area = bounds.shrink(self.padding);
+        let head = self.document.head();
+        let selection = self.document.selection();
+        let is_composing = state.preedit.as_ref().is_some_and(|p| !p.content.is_empty());
+
+        renderer.with_layer(bounds, |renderer| {
+            let mut top = text_area.y - state.top.offset;
+            let mut index = state.top.line;
+            while top < bounds.y + bounds.height {
+                let Some(Some(laid)) = state.lines.get(index) else { break };
+                let origin = Point::new(text_area.x, top);
+                let at = |rect: Rectangle| Rectangle::new(Point::new(origin.x + rect.x, origin.y + rect.y), rect.size());
+                let runs = laid.display.runs();
+
+                for (span, run) in runs.iter().enumerate() {
+                    if run.style.code && !run.style.markup {
+                        for rect in laid.paragraph.span_bounds(span) {
+                            fill(renderer, at(rect), look.code_background);
+                        }
+                    }
+                }
+
+                if let Some((start, end)) = selection
+                    && (start.line..=end.line).contains(&index)
+                {
+                    let from = if index == start.line { laid.display.to_display(start.byte) } else { 0 };
+                    let to = if index == end.line {
+                        laid.display.to_display(end.byte)
+                    } else {
+                        laid.display.text().len()
+                    };
+                    for rect in laid
+                        .paragraph
+                        .highlight(0, (from, text::Affinity::After), (to, text::Affinity::Before))
+                    {
+                        fill(renderer, at(rect), look.selection);
+                    }
+                    if index < end.line {
+                        // Show that the line break is selected too.
+                        let line_end = self.document.line(index).len();
+                        let (corner, height) = caret_in_line(laid, line_end, &look);
+                        let marker = Rectangle::new(corner, Size::new(look.text_size * 0.4, height));
+                        fill(renderer, at(marker), look.selection);
+                    }
+                }
+
+                renderer.fill_paragraph(&laid.paragraph, origin, defaults.text_color, text_area);
+
+                // `fill_paragraph` draws neither underlines nor strikethroughs.
+                for (span, run) in runs.iter().enumerate() {
+                    if run.style.markup || !(run.style.link || run.style.strikethrough) {
+                        continue;
+                    }
+                    let (height_share, color) = if run.style.link {
+                        (0.78, look.link)
+                    } else {
+                        (0.52, defaults.text_color)
+                    };
+                    for rect in laid.paragraph.span_bounds(span) {
+                        let line = Rectangle::new(
+                            Point::new(rect.x, rect.y + rect.height * height_share),
+                            Size::new(rect.width, 1.0),
+                        );
+                        fill(renderer, at(line), color);
+                    }
+                }
+
+                if state.is_focused && index == head.line && !is_composing {
+                    let (corner, height) = caret_in_line(laid, head.byte, &look);
+                    fill(renderer, at(Rectangle::new(corner, Size::new(CARET_WIDTH, height))), look.caret);
+                }
+
+                top += laid.height;
+                index += 1;
+            }
+        });
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &tree::Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &cosmic::Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Text
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+impl<'a, Message: 'a> From<LivePreview<'a, Message>> for cosmic::Element<'a, Message> {
+    fn from(widget: LivePreview<'a, Message>) -> Self {
+        Self::new(widget)
+    }
+}
+
+/// The widget's persistent state between frames.
+#[derive(Default)]
+struct State {
+    is_focused: bool,
+    /// Laid-out lines by line index; `None` for lines not laid out (yet, or
+    /// any more).
+    lines: Vec<Option<LaidOutLine>>,
+    /// Width the lines were laid out for.
+    text_width: f32,
+    /// Height of the text area.
+    view_height: f32,
+    /// Theme colours and sizes the lines were laid out with.
+    look: Option<Look>,
+    top: ScrollTop,
+    /// Document revision and caret at the last layout, to notice changes.
+    seen: Option<(u64, Position)>,
+    /// Where the last vertical move landed and the horizontal position it
+    /// keeps; reused only while the caret is still there.
+    goal_x: Option<(Position, f32)>,
+    last_click: Option<mouse::Click>,
+    is_dragging: bool,
+    modifiers: keyboard::Modifiers,
+    /// Text the input method is composing, shown by the toolkit.
+    preedit: Option<input_method::Preedit>,
+}
+
+impl State {
+    /// Drops laid-out lines far from the visible range `first..end`, so memory
+    /// stays bounded on long notes.
+    fn drop_far_lines(&mut self, first: usize, end: usize) {
+        let keep = first.saturating_sub(KEEP_BEYOND_VIEW)..end.saturating_add(KEEP_BEYOND_VIEW);
+        for (index, line) in self.lines.iter_mut().enumerate() {
+            if !keep.contains(&index) {
+                *line = None;
+            }
+        }
+    }
+}
+
+/// The scroll position, anchored to the line at the top of the view.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScrollTop {
+    /// Index of the line at the top of the view.
+    line: usize,
+    /// How many pixels of that line are above the view.
+    offset: f32,
+}
+
+/// A line shaped for drawing, kept with the display form it was shaped from.
+struct LaidOutLine {
+    display: DisplayLine,
+    paragraph: Paragraph,
+    height: f32,
+}
+
+/// The colours and text size baked into laid-out lines, from the theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
+    text_size: f32,
+    syntax: Color,
+    link: Color,
+    code_background: Color,
+    selection: Color,
+    caret: Color,
+}
+
+impl Look {
+    /// Derives the look from a COSMIC theme.
+    fn from_theme(theme: &cosmic::Theme, text_size: f32) -> Self {
+        let palette = theme.cosmic();
+        let text = Color::from(palette.on_bg_color());
+        let accent = Color::from(palette.accent_color());
+        Self {
+            text_size,
+            syntax: Color { a: 0.45, ..text },
+            link: Color::from(palette.accent_text_color()),
+            code_background: Color { a: 0.08, ..text },
+            selection: Color { a: 0.3, ..accent },
+            caret: text,
+        }
+    }
+
+    /// Height of one row of body text.
+    fn row_height(&self) -> f32 {
+        self.text_size * LINE_HEIGHT
+    }
+
+    /// Font size for text with `style`.
+    fn size_of(&self, style: TextStyle) -> f32 {
+        self.text_size * heading_scale(style.heading)
+    }
+}
+
+/// How much larger than body text a heading of `level` is (0 for body text).
+fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 1.8,
+        2 => 1.5,
+        3 => 1.3,
+        4 => 1.15,
+        _ => 1.0,
+    }
+}
+
+/// Shapes a display line into a paragraph `width` pixels wide.
+fn shape(display: &DisplayLine, look: &Look, width: f32) -> Paragraph {
+    let spans: Vec<text::Span<'_, (), Font>> = display
+        .runs()
+        .iter()
+        .map(|run| span_for(&display.text()[run.range.clone()], run.style, look))
+        .collect();
+    Paragraph::with_spans(text::Text {
+        content: spans.as_slice(),
+        bounds: Size::new(width, f32::INFINITY),
+        size: Pixels(look.text_size),
+        line_height: text::LineHeight::Relative(LINE_HEIGHT),
+        font: cosmic::font::default(),
+        align_x: text::Alignment::Default,
+        align_y: alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::WordOrGlyph,
+        ellipsize: text::Ellipsize::None,
+    })
+}
+
+/// Builds the text span for one styled run.
+fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, (), Font> {
+    let mut font = if style.code || style.code_block {
+        cosmic::font::mono()
+    } else {
+        cosmic::font::default()
+    };
+    if style.strong || style.heading > 0 {
+        font.weight = font::Weight::Bold;
+    }
+    if style.emphasis {
+        font.style = font::Style::Italic;
+    }
+    let mut span = text::Span::new(text).font(font);
+    if style.heading > 0 {
+        span = span.size(look.size_of(style));
+    }
+    if style.markup {
+        span = span.color(look.syntax);
+    } else if style.link {
+        span = span.color(look.link);
+    }
+    span
+}
+
+/// Returns the caret's top-left corner relative to its line's top-left corner,
+/// and the caret's height, for source byte `byte` of a laid-out line.
+fn caret_in_line(laid: &LaidOutLine, byte: usize, look: &Look) -> (Point, f32) {
+    let shown = laid.display.to_display(byte);
+    let corner = laid
+        .paragraph
+        .cursor_position(0, shown, text::Affinity::Before)
+        .unwrap_or(Point::ORIGIN);
+    let height = look.size_of(laid.display.style_before(shown)) * LINE_HEIGHT;
+    (corner, height)
+}
+
+/// Fills a rectangle with a solid colour.
+fn fill(renderer: &mut cosmic::Renderer, bounds: Rectangle, color: Color) {
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds,
+            ..renderer::Quad::default()
+        },
+        color,
+    );
+}

@@ -1,0 +1,14 @@
+[package]
+name = "pothi-editor"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Live-preview markdown editor widget for Pothi"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[dependencies]
+libcosmic = { workspace = true }
+# Parser only: the HTML renderer and the CLI's option parser aren't needed.
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1.14"
