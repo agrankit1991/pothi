@@ -32,6 +32,22 @@ paths:
 - Fork-only helpers: `cursor_position(line, byte, affinity)` gives the caret point and `highlight(line, start, end)` gives selection rectangles; both handle wrapping and BiDi.
 - `Text` has an `ellipsize` field (`text::Ellipsize::None`).
 
+## Testing without a window
+
+- **`iced_test` works with libcosmic.** It is in the fork; take it as a dev-dependency from the libcosmic git URL (`iced_test = { git = "https://github.com/pop-os/libcosmic.git" }`) so it resolves to the same commit and shares iced's types. `cosmic::Theme` and `cosmic::Renderer` meet its bounds.
+- Build with `Simulator::with_size(cosmic::iced::Settings::default(), size, element)`; `iced_test::simulator::Settings` is private. It renders with tiny-skia; `ICED_TEST_BACKEND` picks another backend.
+- Its helpers send key events without modifiers; build `keyboard::Event::KeyPressed` by hand for Ctrl or Shift. Its clipboard is null: copy writes nowhere, paste reads nothing.
+- `snapshot(&theme)` renders at 2x scale; `matches_image(path)` writes the PNG (named with the renderer, such as `-tiny-skia.png`) when the file is missing, otherwise compares.
+- **The active theme is a crate-private global** (`cosmic::theme::active()`), set only by the app runtime. Headless code always sees the default dark theme and cannot switch it.
+- `cosmic::Core::default()` builds an app without a window, so `Application::init`, `update` and `view` are testable.
+- Integration tests get a scratch directory in `env!("CARGO_TARGET_TMPDIR")`.
+
+## App
+
+- `multi-window` is a default feature, so `set_window_title(title, id)` takes the id, from `core.main_window_id()`.
+- `cosmic::widget::column()` takes its children as an argument; `cosmic::iced::widget::column![a, b]` is the easy form.
+- Fluent (`i18n-embed`) wraps each argument in Unicode isolation marks (U+2068 to U+2069), so a right-to-left value cannot reorder the surrounding text. Tests expect them.
+
 ## Widgets
 
 - `Widget::layout` gets `&mut Tree`, so shaping and caches belong there; `draw` gets `&Tree` only. `update` can mutate state but layout reruns only after a message or `shell.invalidate_layout()`.

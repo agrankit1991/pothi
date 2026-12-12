@@ -4,7 +4,7 @@
 > - **What this is:** the standing instructions for every Claude Code session on Pothi, a pure-Rust markdown notes app in the spirit of Obsidian, built on libcosmic for the COSMIC desktop.
 > - **Why it exists:** so each session, on any machine, works to the same enterprise-grade bar and knows the project's shape without re-deriving it.
 > - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
-> - **Status:** the live-preview editor spike is in progress (`docs/editor-spike.md`). All quality gates run through `just check`. Code copied from the COSMIC app template (which has no license) is still being replaced (D12).
+> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are next (D16). All quality gates run through `just check`. The app's code is Pothi's own; the template's desktop entry, metainfo, icon and README are still being replaced (D12).
 > - **Last updated:** 2026-12-13.
 
 ## Project map
@@ -12,7 +12,7 @@
 | Path | Holds |
 |---|---|
 | `src/` | The app: a libcosmic `Application` (window, header menu, About page) hosting the editor |
-| `crates/pothi-editor/` | The live-preview editor: `Document` model, markdown styling, `LivePreview` widget |
+| `crates/pothi-editor/` | The live-preview editor: `Document` model, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |
 | `.claude/rules/` | Path-scoped standards (see Context above) |
@@ -37,6 +37,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 | Run | `just run`, `just run path/to/note.md` |
 | Turn on the pre-push hook (once per clone) | `just install-hooks` |
 | Timing probes | `cargo bench -p pothi-editor` (prints timings, asserts nothing) |
+| Render the editor to PNGs | `cargo run -p pothi-editor --example snapshots` (to `target/snapshots/`) |
 
 `just` alone lists every recipe. Raw cargo commands always take `--workspace`, so libcosmic compiles once with one feature set. The main machine has no rustup (Arch's `rust` package), so `rust-toolchain.toml` would be ignored there, and `just coverage` points cargo-llvm-cov at the system LLVM, whose version matches rustc's.
 

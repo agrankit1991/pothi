@@ -24,4 +24,5 @@ paths:
 - **Lay out only what is in view.** Scrolling is anchored to a line (`ScrollTop`), so lines above the view are never measured. Laid-out lines far from the view are dropped.
 - **Layout-dependent motions** (up, down, page) are resolved in the widget against laid-out lines and sent as `Action::MoveTo`; text-only motions go to `Document` as `Action::Move`.
 - **Positions are byte offsets on character boundaries**; motions move by grapheme cluster (Unicode's Indic conjunct rule makes `स्ते` one cluster).
-- Any change to `Document`, `markdown` or `DisplayLine` comes with unit tests. Widget behaviour that needs a window is added to the manual checks in `docs/editor-spike.md`.
+- Any change to `Document`, `markdown` or `DisplayLine` comes with unit tests. Any change to the widget's input handling comes with a headless test in `tests/live_preview.rs`; only what the simulator cannot reach (a real clipboard, a real input method, the GPU renderer) is listed for manual checks in `docs/editor-spike.md`.
+- Visual changes are reviewed with `cargo run -p pothi-editor --example snapshots`, which renders to `target/snapshots/`.
