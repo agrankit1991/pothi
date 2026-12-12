@@ -44,6 +44,14 @@ fn main() {
         ("20,000 *", "*".repeat(20_000)),
         ("10,000 [[", "[[".repeat(10_000)),
         ("5,000 nested quotes", "> ".repeat(5_000)),
+        (
+            "4,000 nested strong",
+            "**a ".repeat(4_000) + &" a**".repeat(4_000),
+        ),
+        (
+            "16,000 * around a",
+            "*".repeat(16_000) + "a" + &"*".repeat(16_000),
+        ),
         ("5,000 nested list items", nested_list),
     ] {
         let started = Instant::now();

@@ -51,6 +51,34 @@ struct OpenElement {
     children: Vec<Range<usize>>,
 }
 
+/// A style that inline elements give their whole range, and that can nest
+/// to any depth (`***a***`, `**a *b* c**`).
+#[derive(Debug, Clone, Copy)]
+enum Span {
+    Strong,
+    Emphasis,
+    Strikethrough,
+    Link,
+}
+
+impl Span {
+    const ALL: [Self; 4] = [
+        Self::Strong,
+        Self::Emphasis,
+        Self::Strikethrough,
+        Self::Link,
+    ];
+
+    fn set(self, style: &mut TextStyle) {
+        match self {
+            Self::Strong => style.strong = true,
+            Self::Emphasis => style.emphasis = true,
+            Self::Strikethrough => style.strikethrough = true,
+            Self::Link => style.link = true,
+        }
+    }
+}
+
 /// Styles every byte of `lines`, parsed together as one markdown document.
 ///
 /// Returns one vector per line, holding one [`TextStyle`] per byte of that line
@@ -59,6 +87,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
     let text = lines.join("\n");
     let mut styles = vec![TextStyle::default(); text.len()];
     let mut open: Vec<OpenElement> = Vec::new();
+    let mut spans: Vec<(Range<usize>, Span)> = Vec::new();
 
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -67,7 +96,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
     for (event, range) in Parser::new_ext(&text, options).into_offset_iter() {
         let finished = match event {
             Event::Start(tag) => {
-                let hides_syntax = apply_tag(&tag, &mut styles[range.clone()]);
+                let hides_syntax = apply_tag(&tag, &range, &mut styles, &mut spans);
                 open.push(OpenElement {
                     range,
                     hides_syntax,
@@ -78,7 +107,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
             Event::End(_) => {
                 let Some(element) = open.pop() else { continue };
                 if element.hides_syntax {
-                    mark_syntax(&mut styles, &element.range, &element.children);
+                    mark_syntax(&text, &mut styles, &element.range, &element.children);
                 }
                 element.range
             }
@@ -92,7 +121,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
                     .take_while(|b| *b == b'`')
                     .count();
                 let content = range.start + ticks..range.end.saturating_sub(ticks);
-                mark_syntax(&mut styles, &range, std::slice::from_ref(&content));
+                mark_syntax(&text, &mut styles, &range, std::slice::from_ref(&content));
                 range
             }
             _ => range,
@@ -104,45 +133,100 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
         }
     }
 
+    apply_spans(&mut styles, &spans);
     split_into_lines(lines, &styles)
 }
 
-/// Applies the style a tag gives to its whole range.
+/// Applies the style a tag gives to its whole `range`: block styles at
+/// once, nestable inline styles by recording them in `spans` for
+/// [`apply_spans`].
 ///
 /// Returns whether the tag's own syntax (the bytes outside its children) is
 /// hidden in preview.
-fn apply_tag(tag: &Tag<'_>, styles: &mut [TextStyle]) -> bool {
-    let set: fn(&mut TextStyle) = match tag {
+fn apply_tag(
+    tag: &Tag<'_>,
+    range: &Range<usize>,
+    styles: &mut [TextStyle],
+    spans: &mut Vec<(Range<usize>, Span)>,
+) -> bool {
+    let span = match tag {
         Tag::Heading { level, .. } => {
             let level = *level as u8;
-            for style in styles.iter_mut() {
+            for style in &mut styles[range.clone()] {
                 style.heading = level;
             }
             return true;
         }
-        Tag::Strong => |style| style.strong = true,
-        Tag::Emphasis => |style| style.emphasis = true,
-        Tag::Strikethrough => |style| style.strikethrough = true,
-        Tag::Link { .. } => |style| style.link = true,
         Tag::CodeBlock(_) => {
-            for style in styles.iter_mut() {
+            for style in &mut styles[range.clone()] {
                 style.code_block = true;
             }
             return false;
         }
+        Tag::Strong => Span::Strong,
+        Tag::Emphasis => Span::Emphasis,
+        Tag::Strikethrough => Span::Strikethrough,
+        Tag::Link { .. } => Span::Link,
         _ => return false,
     };
-    for style in styles.iter_mut() {
-        set(style);
-    }
+    spans.push((range.clone(), span));
     true
 }
 
-/// Marks as syntax every byte of `range` that none of `children` covers.
-fn mark_syntax(styles: &mut [TextStyle], range: &Range<usize>, children: &[Range<usize>]) {
+/// Applies every inline span in one sweep over the text, so styling stays
+/// linear however deeply emphasis nests: applying each span over its own
+/// range costs the text's length once per nesting level.
+fn apply_spans(styles: &mut [TextStyle], spans: &[(Range<usize>, Span)]) {
+    // Each span opens at its start and closes at its end; between two
+    // consecutive boundaries every byte has the same open spans.
+    let mut boundaries: Vec<(usize, bool, Span)> = spans
+        .iter()
+        .flat_map(|(range, span)| [(range.start, true, *span), (range.end, false, *span)])
+        .collect();
+    boundaries.sort_unstable_by_key(|(at, ..)| *at);
+    let mut depth = [0_usize; Span::ALL.len()];
+    let mut position = 0;
+    for (at, opens, span) in boundaries {
+        if at > position {
+            for kind in Span::ALL
+                .into_iter()
+                .filter(|kind| depth[*kind as usize] > 0)
+            {
+                for style in &mut styles[position..at] {
+                    kind.set(style);
+                }
+            }
+            position = at;
+        }
+        let open = &mut depth[span as usize];
+        *open = if opens {
+            *open + 1
+        } else {
+            open.saturating_sub(1)
+        };
+    }
+}
+
+/// Marks as syntax every byte of `range` that none of `children` covers,
+/// except the start of each continuation line: a quote's `> ` or a list's
+/// indentation there belongs to the enclosing block, so it shows or hides
+/// the same on every line of the element.
+fn mark_syntax(
+    text: &str,
+    styles: &mut [TextStyle],
+    range: &Range<usize>,
+    children: &[Range<usize>],
+) {
     let mut position = range.start;
     for child in children {
-        for style in &mut styles[position..child.start.max(position)] {
+        let mut gap_start = position;
+        if position > range.start && text.as_bytes().get(position - 1) == Some(&b'\n') {
+            gap_start += text[position..child.start.max(position)]
+                .bytes()
+                .take_while(|byte| matches!(byte, b' ' | b'\t' | b'>'))
+                .count();
+        }
+        for style in &mut styles[gap_start..child.start.max(gap_start)] {
             style.markup = true;
         }
         position = position.max(child.end);
@@ -189,6 +273,44 @@ mod tests {
     #[test]
     fn nested_emphasis_hides_all_delimiters() {
         assert_eq!(syntax_mask("***both***"), "^^^....^^^");
+    }
+
+    /// Per line, `^` for syntax and `.` for shown text.
+    fn syntax_masks(lines: &[&str]) -> Vec<String> {
+        let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        style_lines(&lines)
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|s| if s.markup { '^' } else { '.' })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nesting_styles_each_level_and_stops_where_it_ends() {
+        let styles = &style_lines(&["**a *b ~~c~~* d** e".to_owned()])[0];
+        let at = |byte: usize| styles[byte];
+        assert!(at(2).strong && !at(2).emphasis);
+        assert!(at(5).strong && at(5).emphasis && !at(5).strikethrough);
+        assert!(at(9).strong && at(9).emphasis && at(9).strikethrough);
+        assert!(at(14).strong && !at(14).emphasis);
+        assert_eq!(at(18), TextStyle::default());
+
+        let deep = "**a ".repeat(300) + &" a**".repeat(300);
+        let styles = &style_lines(&[deep.clone()])[0];
+        for (byte, character) in deep.char_indices() {
+            if character == 'a' {
+                assert!(styles[byte].strong && !styles[byte].markup, "byte {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quote_marker_shows_on_every_line_an_element_spans() {
+        assert_eq!(syntax_masks(&["> *a", "> b*"]), ["..^.", "...^"]);
+        assert_eq!(syntax_masks(&["- **a", "  b**"]), ["..^^.", "...^^"]);
     }
 
     #[test]
