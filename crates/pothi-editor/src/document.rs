@@ -116,6 +116,9 @@ pub struct Document {
     styles: Vec<Vec<TextStyle>>,
     revision: u64,
     history: History,
+    /// The line break the note was opened with, `\n` or `\r\n`, which
+    /// [`Document::file_text`] writes back.
+    line_ending: &'static str,
 }
 
 impl Document {
@@ -134,6 +137,7 @@ impl Document {
             styles,
             revision: 0,
             history: History::default(),
+            line_ending: line_ending_of(text),
         }
     }
 
@@ -142,6 +146,14 @@ impl Document {
     #[must_use]
     pub fn text(&self) -> String {
         self.lines.join("\n")
+    }
+
+    /// The note as it goes back to disk: [`Document::text`] with the line
+    /// break the note was opened with, so saving a note written on Windows
+    /// keeps its `\r\n` endings instead of rewriting every line.
+    #[must_use]
+    pub fn file_text(&self) -> String {
+        self.lines.join(self.line_ending)
     }
 
     /// Bounds line indices for per-line work; always at least one.
@@ -516,6 +528,15 @@ impl Document {
     }
 }
 
+/// The line break `text` uses, judged by its first one: `\r\n` or `\n`
+/// (also for text with no line break at all).
+fn line_ending_of(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(index) if text[..index].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
 /// Whether `text` is one character as a person sees it (one grapheme
 /// cluster) on one line: what a key press types, which undo groups by word.
 fn is_one_character(text: &str) -> bool {
@@ -565,6 +586,16 @@ mod tests {
     fn crlf_reads_as_lf_and_there_is_always_a_line() {
         assert_eq!(Document::new("a\r\nb").text(), "a\nb");
         assert_eq!(Document::new("").line_count(), 1);
+    }
+
+    #[test]
+    fn a_note_goes_back_to_disk_with_its_own_line_breaks() {
+        let mut windows = Document::new("a\r\nb\r\n");
+        windows.perform(Action::Insert("x\ny".into()));
+        assert_eq!(windows.file_text(), "x\r\nya\r\nb\r\n");
+        assert_eq!(windows.text(), "x\nya\nb\n");
+        assert_eq!(Document::new("a\nb\r\n").file_text(), "a\nb\n");
+        assert_eq!(Document::new("one line").file_text(), "one line");
     }
 
     #[test]
