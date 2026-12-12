@@ -6,6 +6,7 @@
 use crate::diff::AddedLines;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 
 /// Covered and coverable line counts: the unit every coverage rule is stated
 /// in.
@@ -69,6 +70,23 @@ impl CoverageReport {
             }
         }
         Self { files }
+    }
+
+    /// Leaves out each file's unit-test module, so the figures measure the
+    /// code under test. Test code runs whenever the tests do, so counting it
+    /// would lift every figure (it was about half of all coverable lines).
+    /// `source_of` gives a file's text by its repository-relative path;
+    /// a file it can't give is kept whole.
+    pub(crate) fn without_test_modules(
+        mut self,
+        source_of: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        for (path, lines) in &mut self.files {
+            if let Some(tests) = source_of(path).as_deref().and_then(test_module_lines) {
+                lines.retain(|number, _| !tests.contains(number));
+            }
+        }
+        self
     }
 
     /// Tallies every coverable line of the files `include` accepts.
@@ -180,6 +198,22 @@ fn line_ranges(lines: &[u32]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The lines, numbered from 1, of a file's unit-test module: from its
+/// `#[cfg(test)]` line to the `}` that closes `mod tests` at the start of a
+/// line, or to the end of the file. Pothi keeps unit tests in one such
+/// module per file (`.claude/rules/rust-code.md`).
+fn test_module_lines(source: &str) -> Option<RangeInclusive<u32>> {
+    let lines: Vec<&str> = source.lines().collect();
+    let start = lines.windows(2).position(|pair| {
+        pair[0].trim() == "#[cfg(test)]" && pair[1].trim_start().starts_with("mod tests")
+    })?;
+    let end = lines[start + 2..]
+        .iter()
+        .position(|line| *line == "}")
+        .map_or(lines.len(), |offset| start + 2 + offset + 1);
+    Some(u32::try_from(start + 1).ok()?..=u32::try_from(end).ok()?)
 }
 
 #[cfg(test)]
@@ -300,6 +334,32 @@ end_of_record
             "src/core.rs: 66.67% (2/3), uncovered lines 2"
         );
         assert_eq!(report().shortfalls(50.0, |_| true).len(), 1);
+    }
+
+    #[test]
+    fn a_files_test_module_is_found_from_its_attribute_to_its_brace() {
+        let source = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn after() {}\n";
+        assert_eq!(test_module_lines(source), Some(3..=6));
+        let unclosed = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n";
+        assert_eq!(test_module_lines(unclosed), Some(2..=4));
+        assert_eq!(test_module_lines("#[cfg(test)]\nfn helper() {}\n"), None);
+        assert_eq!(test_module_lines("fn a() {}\n"), None);
+    }
+
+    #[test]
+    fn test_modules_leave_the_tally() {
+        let lcov = "SF:/r/a.rs\nDA:1,1\nDA:2,0\nDA:4,1\nDA:5,1\nend_of_record\n\
+                    SF:/r/b.rs\nDA:1,1\nend_of_record\n";
+        let source = "fn a() {\n    b();\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+        let report = CoverageReport::from_lcov(lcov, "/r")
+            .without_test_modules(|path| (path == "a.rs").then(|| source.to_owned()));
+        assert_eq!(
+            report.tally(|_| true),
+            Tally {
+                covered: 2,
+                coverable: 3
+            }
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod policy;
 mod report;
 
 use diff::AddedLines;
+use gate::Baseline;
 use policy::CoveragePolicy;
 use report::CoverageReport;
 use std::error::Error;
@@ -49,10 +50,13 @@ fn coverage() -> Result<bool, Box<dyn Error>> {
     let lcov_path = report_dir.join("lcov.info");
     run(cargo_llvm_cov(&lcov_path)?)?;
     let root_text = root.to_str().ok_or("the workspace path is not UTF-8")?;
-    let report = CoverageReport::from_lcov(&fs::read_to_string(&lcov_path)?, root_text);
-    let added = added_lines(&root)?;
+    let report = CoverageReport::from_lcov(&fs::read_to_string(&lcov_path)?, root_text)
+        .without_test_modules(|path| fs::read_to_string(root.join(path)).ok());
+    let base = base(&root);
+    let added = added_lines(&root, &base)?;
+    let baseline = baseline(&root, &base);
 
-    let outcome = gate::evaluate(&policy, &report, &added);
+    let outcome = gate::evaluate(&policy, &report, &added, baseline.as_ref());
     println!("{}", gate::summary(&outcome, &policy));
     let shortfalls = report.shortfalls(policy.core_target, |path| !policy.is_shell(path));
     if !shortfalls.is_empty() {
@@ -128,25 +132,44 @@ fn find_on_path(program: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{program} not found: install LLVM, or rustup's llvm-tools-preview"))
 }
 
-/// The lines this change adds: everything since the base commit, including
-/// uncommitted and untracked work. The base is `COVERAGE_BASE` when set (CI
+/// The commit the change is measured from: `COVERAGE_BASE` when set (CI
 /// passes the commit before the push), else where the branch left its
-/// upstream, else `HEAD`.
-fn added_lines(root: &Path) -> Result<AddedLines, Box<dyn Error>> {
-    let git = |args: &[&str]| output(Command::new("git").current_dir(root).args(args));
+/// upstream, else `HEAD`. A base this clone doesn't have (the commit before
+/// a force-push) falls back to `HEAD^`, so the newest commit is still held
+/// to the new-code rule.
+fn base(root: &Path) -> String {
+    let git = |args: &[&str]| {
+        output(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .stderr(Stdio::null()),
+        )
+    };
     let given = env::var("COVERAGE_BASE").ok();
     let base = diff::given_base(given.as_deref()).map_or_else(
         || {
-            output(
-                Command::new("git")
-                    .current_dir(root)
-                    .args(["merge-base", "HEAD", "@{upstream}"])
-                    .stderr(Stdio::null()),
-            )
-            .map_or_else(|_| "HEAD".to_owned(), |base| base.trim().to_owned())
+            git(&["merge-base", "HEAD", "@{upstream}"])
+                .map_or_else(|_| "HEAD".to_owned(), |base| base.trim().to_owned())
         },
         str::to_owned,
     );
+    if git(&["cat-file", "-e", &format!("{base}^{{commit}}")]).is_ok() {
+        return base;
+    }
+    let fallback = if git(&["rev-parse", "--verify", "--quiet", "HEAD^"]).is_ok() {
+        "HEAD^"
+    } else {
+        "HEAD"
+    };
+    eprintln!("note: the base {base} is not in this clone; measuring from {fallback} instead");
+    fallback.to_owned()
+}
+
+/// The lines this change adds: everything since `base`, including
+/// uncommitted and untracked work.
+fn added_lines(root: &Path, base: &str) -> Result<AddedLines, Box<dyn Error>> {
+    let git = |args: &[&str]| output(Command::new("git").current_dir(root).args(args));
     let diff = git(&[
         "diff",
         "--unified=0",
@@ -154,7 +177,7 @@ fn added_lines(root: &Path) -> Result<AddedLines, Box<dyn Error>> {
         "--no-ext-diff",
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        &base,
+        base,
         "--",
         "*.rs",
     ])?;
@@ -164,6 +187,31 @@ fn added_lines(root: &Path) -> Result<AddedLines, Box<dyn Error>> {
         added.add_new_file(path, u32::try_from(line_count)?);
     }
     Ok(added)
+}
+
+/// The policy at `base` and whether the change edits the decision log, or
+/// `None` when the base has no readable policy (a commit before the policy
+/// existed).
+fn baseline(root: &Path, base: &str) -> Option<Baseline> {
+    let manifest = output(
+        Command::new("git")
+            .current_dir(root)
+            .args(["show", &format!("{base}:Cargo.toml")])
+            .stderr(Stdio::null()),
+    )
+    .ok()?;
+    let policy = CoveragePolicy::from_manifest(&manifest).ok()?;
+    // `git diff --quiet` exits 1 when the file differs, uncommitted edits
+    // included.
+    let decisions_changed = !Command::new("git")
+        .current_dir(root)
+        .args(["diff", "--quiet", base, "--", "docs/decisions.md"])
+        .status()
+        .is_ok_and(|status| status.success());
+    Some(Baseline {
+        policy,
+        decisions_changed,
+    })
 }
 
 /// Runs a command with its output shown, failing unless it succeeds.

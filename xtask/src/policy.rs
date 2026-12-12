@@ -58,6 +58,39 @@ impl CoveragePolicy {
         })
     }
 
+    /// The ways this policy is looser than `base`, the one it replaces, each
+    /// described for the user: a lower floor or target, a higher exemption
+    /// threshold, or a path newly counted as shell or untested. Loosening
+    /// the bar needs a recorded decision (D14), which the gate checks for.
+    pub(crate) fn loosenings(&self, base: &Self) -> Vec<String> {
+        let mut found = Vec::new();
+        for (key, now, then) in [
+            ("total-floor", self.total_floor, base.total_floor),
+            ("core-floor", self.core_floor, base.core_floor),
+            ("core-target", self.core_target, base.core_target),
+            ("new-code-floor", self.new_code_floor, base.new_code_floor),
+        ] {
+            if now + 1e-9 < then {
+                found.push(format!("`{key}` fell from {then} to {now}"));
+            }
+        }
+        if self.new_code_exempt_below > base.new_code_exempt_below {
+            found.push(format!(
+                "`new-code-exempt-below-lines` rose from {} to {}",
+                base.new_code_exempt_below, self.new_code_exempt_below
+            ));
+        }
+        for (key, now, then) in [
+            ("shell-paths", &self.shell_paths, &base.shell_paths),
+            ("untested-paths", &self.untested_paths, &base.untested_paths),
+        ] {
+            for path in now.iter().filter(|path| !then.contains(path)) {
+                found.push(format!("`{key}` gained {path}"));
+            }
+        }
+        found
+    }
+
     /// Whether the repository-relative `path` belongs to the imperative shell.
     pub(crate) fn is_shell(&self, path: &str) -> bool {
         matches_any(&self.shell_paths, path)
@@ -346,5 +379,27 @@ untested-paths = ["tools/main.rs"]
             with_floors(&table_floor, 1.0, 1.0).unwrap_err().to_string(),
             "`core-floor` in [workspace.metadata.coverage] must be a number"
         );
+    }
+
+    #[test]
+    fn every_way_of_loosening_the_policy_is_named() {
+        let base = CoveragePolicy::from_manifest(MANIFEST).unwrap();
+        assert_eq!(base.loosenings(&base), Vec::<String>::new());
+        let mut looser = base.clone();
+        looser.total_floor -= 1.0;
+        looser.core_floor -= 1.0;
+        looser.core_target -= 1.0;
+        looser.new_code_floor -= 1.0;
+        looser.new_code_exempt_below += 1;
+        looser.shell_paths.push("src/new.rs".into());
+        looser.untested_paths.push("src/other.rs".into());
+        assert_eq!(
+            looser.loosenings(&base).len(),
+            7,
+            "{:?}",
+            looser.loosenings(&base)
+        );
+        // Tightening is never a loosening.
+        assert_eq!(base.loosenings(&looser), Vec::<String>::new());
     }
 }
