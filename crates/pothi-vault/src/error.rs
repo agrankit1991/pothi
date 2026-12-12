@@ -33,6 +33,13 @@ pub enum VaultError {
     /// replaces.
     #[error("{0} is a link; Pothi only writes regular files")]
     Symlink(String),
+    /// The path is a folder, pipe or device rather than a regular file.
+    #[error("{0} is not a regular file")]
+    NotAFile(String),
+    /// The note has no write permission, which Pothi respects rather than
+    /// replacing the file.
+    #[error("{0} is read-only")]
+    ReadOnly(String),
     /// The note's text on disk differs from what was read: another program
     /// changed it.
     #[error("{0} changed on disk since it was opened")]

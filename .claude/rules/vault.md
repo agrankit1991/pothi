@@ -13,19 +13,22 @@ paths:
 ## Paths
 
 - Every path into the vault is a `VaultPath`: components separated by `/`, none empty, `.` or `..`, none holding NUL. It is checked once, in `VaultPath::new` and `join`; no other code builds vault paths from strings.
-- Reads canonicalize the note and check it lies under the canonical root; writes canonicalize the note's folder and check the same. A symbolic link that leads outside is refused, never followed.
+- Reads canonicalize the note and check it lies under the canonical root; writes canonicalize the note's folder (the vault folder itself for a top-level note) on every write and check the same, so a folder replaced by a link to elsewhere is caught. A symbolic link that leads outside is refused, never followed.
+- Only regular files are read or replaced (`NotAFile` otherwise): reading a pipe would block forever.
 
 ## Listing
 
-- `scan` never follows symbolic links, and leaves out hidden entries (`.git`, `.obsidian`, Pothi's own temporary files), names that are not UTF-8, and files other than `.md`. A subfolder that can't be read is left out; only the root failing is an error.
+- `scan` never follows symbolic links, and leaves out hidden entries (`.git`, `.obsidian`, Pothi's own temporary files), names that are not UTF-8, and files other than `.md`. A subfolder that can't be read is left out; only the root failing is an error. Folders wait as paths and are read one at a time, never held open together, so a vault with thousands of folders stays under the open-file limit.
 - `Tree` order: each folder followed by its contents; within a folder, folders before notes, each by name ignoring case.
 
 ## Writing
 
-- **Atomic:** a temporary file (`.<random>.pothi-tmp`) in the note's own folder, written, synced, then renamed over the note; the folder is synced after. The temporary file is removed on any failure.
+- **Atomic:** a temporary file (`.<random>.pothi-tmp`) in the note's own folder, written, synced, then renamed over the note; the folder is synced after. The temporary file is removed on any failure in the process; a crash mid-save can leave one behind, and it is never deleted automatically because it may hold the only copy of the newer text.
+- **Check last:** the slow part (writing and syncing the temporary file) comes first; the checks on the note on disk run just before the rename.
 - **Conflict-checked:** `write` takes the `Version` that was read and fails with `Changed` or `Deleted` when the note on disk differs, writing nothing. Only `overwrite`, which the user chooses explicitly, writes regardless.
 - **No writing through links:** a note that is a symbolic link is refused (`Symlink`).
-- **Permissions:** a replaced note keeps its mode; a created one is `0600`.
+- **Read-only notes stay read-only:** a note with no write permission is refused (`ReadOnly`), even though the rename would only need the folder's permission.
+- **Permissions:** a replaced note keeps its mode bits; a created one is `0600`. The rename makes a new file, so other hard links keep the old text, and owner, extended attributes and ACLs are a new file's (documented on `Vault::overwrite`).
 - Error messages carry vault-relative paths, never note text.
 
 ## Tests

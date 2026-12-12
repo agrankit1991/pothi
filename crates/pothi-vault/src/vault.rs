@@ -95,10 +95,18 @@ impl Vault {
     /// [`VaultError::Io`] when the vault folder itself can't be read.
     pub fn scan(&self) -> Result<Tree, VaultError> {
         let mut entries = Vec::new();
-        let top = fs::read_dir(&self.root)
-            .map_err(|source| VaultError::io(self.root.display().to_string(), source))?;
-        let mut pending = vec![(top, None::<VaultPath>)];
-        while let Some((listing, folder)) = pending.pop() {
+        // Folders wait as paths, not open handles: each is read to the end
+        // before the next opens, so a vault with thousands of folders never
+        // runs into the limit on open files.
+        let mut pending = vec![(self.root.clone(), None::<VaultPath>)];
+        while let Some((directory, folder)) = pending.pop() {
+            let listing = match fs::read_dir(&directory) {
+                Ok(listing) => listing,
+                Err(source) if folder.is_none() => {
+                    return Err(VaultError::io(self.root.display().to_string(), source));
+                }
+                Err(_) => continue,
+            };
             for item in listing.flatten() {
                 let Some(path) = entry_path(&item, folder.as_ref()) else {
                     continue;
@@ -107,9 +115,7 @@ impl Vault {
                     continue;
                 };
                 if file_type.is_dir() {
-                    if let Ok(inner) = fs::read_dir(item.path()) {
-                        pending.push((inner, Some(path.clone())));
-                    }
+                    pending.push((item.path(), Some(path.clone())));
                     entries.push(Entry {
                         path,
                         kind: EntryKind::Folder,
@@ -130,12 +136,16 @@ impl Vault {
     /// # Errors
     ///
     /// [`VaultError::OutsideVault`] when a symbolic link leads out of the
-    /// vault, [`VaultError::NotText`] when the bytes are not UTF-8, and
-    /// [`VaultError::Io`] when the file can't be read.
+    /// vault, [`VaultError::NotAFile`] for a folder, pipe or device (reading
+    /// a pipe would wait forever), [`VaultError::NotText`] when the bytes are
+    /// not UTF-8, and [`VaultError::Io`] when the file can't be read.
     pub fn read(&self, path: &VaultPath) -> Result<Note, VaultError> {
         let file = fs::canonicalize(path.under(&self.root)).map_err(io_at(path))?;
         if !file.starts_with(&self.root) {
             return Err(VaultError::OutsideVault(path.to_string()));
+        }
+        if !fs::metadata(&file).map_err(io_at(path))?.is_file() {
+            return Err(VaultError::NotAFile(path.to_string()));
         }
         let bytes = fs::read(&file).map_err(io_at(path))?;
         let version = Version::of(&bytes);
@@ -166,16 +176,22 @@ impl Vault {
     ///
     /// The write is atomic: the text goes to a temporary file in the note's
     /// folder, is synced to disk, and replaces the note in one rename, so a
-    /// crash leaves either the old note or the new one. A replaced note keeps
-    /// its permissions; a created one is readable and writable by its owner
-    /// only. Another program could change the note between the check and the
-    /// rename; that window is a few milliseconds.
+    /// crash leaves either the old note or the new one. The checks on the
+    /// note on disk run after the slow part, just before the rename, so
+    /// another program's change can slip in only between a few system calls.
+    /// A replaced note keeps its permission bits; a created one is readable
+    /// and writable by its owner only. The rename gives the note a new file,
+    /// so other hard links to it keep the old text, and its owner, extended
+    /// attributes and ACLs are those of a new file.
     ///
     /// # Errors
     ///
-    /// [`VaultError::OutsideVault`] when the note's folder leads out of the
-    /// vault, [`VaultError::Symlink`] when the note is a symbolic link, and
-    /// [`VaultError::Io`] when the folder is missing or a write fails.
+    /// [`VaultError::OutsideVault`] when the note's folder, or the vault
+    /// folder itself, now leads out of the vault; [`VaultError::Symlink`] when
+    /// the note is a symbolic link; [`VaultError::NotAFile`] when it is a
+    /// folder, pipe or device; [`VaultError::ReadOnly`] when it has no write
+    /// permission; and [`VaultError::Io`] when the folder is missing or a
+    /// write fails.
     pub fn overwrite(&self, path: &VaultPath, text: &str) -> Result<Version, VaultError> {
         self.save(path, text, None)
     }
@@ -186,30 +202,9 @@ impl Vault {
         text: &str,
         expected: Option<Version>,
     ) -> Result<Version, VaultError> {
-        let folder = match path.parent() {
-            Some(parent) => fs::canonicalize(parent.under(&self.root)).map_err(io_at(path))?,
-            None => self.root.clone(),
-        };
-        if !folder.starts_with(&self.root) {
-            return Err(VaultError::OutsideVault(path.to_string()));
-        }
+        let folder = self.folder_of(path)?;
         let target = folder.join(path.name());
-        let existing = match fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(VaultError::Symlink(path.to_string()));
-            }
-            Ok(metadata) => Some(metadata),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(VaultError::io(path.as_str(), error)),
-        };
-        if let Some(expected) = expected {
-            if existing.is_none() {
-                return Err(VaultError::Deleted(path.to_string()));
-            }
-            if Version::of(&fs::read(&target).map_err(io_at(path))?) != expected {
-                return Err(VaultError::Changed(path.to_string()));
-            }
-        }
+        let existing = existing_note(path, &target)?;
 
         let mut temporary = tempfile::Builder::new()
             .prefix(".")
@@ -225,6 +220,18 @@ impl Vault {
                 .map_err(io_at(path))?;
         }
         temporary.as_file().sync_all().map_err(io_at(path))?;
+
+        // The text is safely on disk; now check the note as close to the
+        // rename as possible. Returning drops the temporary file.
+        let existing = existing_note(path, &target)?;
+        if let Some(expected) = expected {
+            if existing.is_none() {
+                return Err(VaultError::Deleted(path.to_string()));
+            }
+            if Version::of(&fs::read(&target).map_err(io_at(path))?) != expected {
+                return Err(VaultError::Changed(path.to_string()));
+            }
+        }
         temporary
             .persist(&target)
             .map_err(|error| VaultError::io(path.as_str(), error.error))?;
@@ -234,6 +241,37 @@ impl Vault {
             folder.sync_all().ok();
         }
         Ok(Version::of(text.as_bytes()))
+    }
+
+    /// The folder that holds the note at `path`, resolved now, so a folder
+    /// (or the vault itself) replaced by a link to elsewhere is caught.
+    fn folder_of(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
+        let folder = path
+            .parent()
+            .map_or_else(|| self.root.clone(), |parent| parent.under(&self.root));
+        let folder = fs::canonicalize(folder).map_err(io_at(path))?;
+        if folder.starts_with(&self.root) {
+            Ok(folder)
+        } else {
+            Err(VaultError::OutsideVault(path.to_string()))
+        }
+    }
+}
+
+/// What is at `target` now, provided Pothi may replace it: nothing, or a
+/// regular file with write permission.
+fn existing_note(path: &VaultPath, target: &Path) -> Result<Option<fs::Metadata>, VaultError> {
+    match fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(VaultError::Symlink(path.to_string()))
+        }
+        Ok(metadata) if !metadata.is_file() => Err(VaultError::NotAFile(path.to_string())),
+        Ok(metadata) if metadata.permissions().readonly() => {
+            Err(VaultError::ReadOnly(path.to_string()))
+        }
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(VaultError::io(path.as_str(), error)),
     }
 }
 
@@ -483,8 +521,11 @@ mod tests {
 
         fs::create_dir(vault.root().join("folder.md")).unwrap();
         let folder = vault.overwrite(&path("folder.md"), "x").unwrap_err();
-        assert!(matches!(folder, VaultError::Io { .. }), "{folder}");
-        assert!(folder.to_string().starts_with("folder.md: "), "{folder}");
+        assert!(matches!(folder, VaultError::NotAFile(_)), "{folder}");
+        assert!(matches!(
+            vault.read(&path("folder.md")),
+            Err(VaultError::NotAFile(_))
+        ));
         assert_eq!(leftovers(&vault), Vec::<String>::new());
     }
 
@@ -494,7 +535,8 @@ mod tests {
         put(&vault, "plan.md", "x");
         let read = vault.read(&path("plan.md")).unwrap();
         let file = vault.root().join("plan.md");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        // Writable but not readable: the change check can't read it.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o200)).unwrap();
         let result = vault.write(&path("plan.md"), "y", read.version);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         // Root reads anything, so the check passes there and the write lands.
@@ -502,6 +544,81 @@ mod tests {
             Err(error) => assert!(matches!(error, VaultError::Io { .. }), "{error}"),
             Ok(_) => assert_eq!(on_disk(&vault, "plan.md"), "y"),
         }
+        assert_eq!(leftovers(&vault), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_only_note_is_left_alone() {
+        let (_folder, vault) = vault();
+        put(&vault, "plan.md", "keep");
+        let read = vault.read(&path("plan.md")).unwrap();
+        let file = vault.root().join("plan.md");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        let refused = vault
+            .write(&path("plan.md"), "new", read.version)
+            .unwrap_err();
+        assert!(matches!(refused, VaultError::ReadOnly(_)), "{refused}");
+        assert_eq!(refused.to_string(), "plan.md is read-only");
+        let refused = vault.overwrite(&path("plan.md"), "new").unwrap_err();
+        assert!(matches!(refused, VaultError::ReadOnly(_)), "{refused}");
+        assert_eq!(on_disk(&vault, "plan.md"), "keep");
+        assert_eq!(leftovers(&vault), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_pipe_named_like_a_note_is_refused_rather_than_read_forever() {
+        let (_folder, vault) = vault();
+        let made = std::process::Command::new("mkfifo")
+            .arg(vault.root().join("pipe.md"))
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // No mkfifo on this system; the folder case covers the check.
+        }
+        assert!(matches!(
+            vault.read(&path("pipe.md")),
+            Err(VaultError::NotAFile(_))
+        ));
+        assert!(matches!(
+            vault.overwrite(&path("pipe.md"), "x"),
+            Err(VaultError::NotAFile(_))
+        ));
+    }
+
+    #[test]
+    fn a_vault_folder_replaced_by_a_link_is_not_written_through() {
+        let (outside, _other) = vault();
+        let (folder, vault) = vault();
+        put(&vault, "sub/a.md", "");
+        let moved = folder.path().with_extension("moved");
+        fs::rename(vault.root(), &moved).unwrap();
+        symlink(outside.path(), vault.root()).unwrap();
+
+        let top = vault.overwrite(&path("top.md"), "x").unwrap_err();
+        assert!(matches!(top, VaultError::OutsideVault(_)), "{top}");
+        let nested = vault.overwrite(&path("sub/a.md"), "x").unwrap_err();
+        assert!(!matches!(nested, VaultError::Changed(_)), "{nested}");
+        assert!(!outside.path().join("top.md").exists());
+        fs::remove_dir_all(moved).unwrap();
+    }
+
+    /// Desktops often limit a program to 1,024 open files. Scanning keeps
+    /// one folder open at a time, so a vault with more folders than that
+    /// still lists every note. (Run under `ulimit -n 256` to see the limit
+    /// bite on code that holds folders open.)
+    #[test]
+    fn a_vault_with_many_folders_lists_every_note() {
+        let (_folder, vault) = vault();
+        for index in 0..600 {
+            put(&vault, &format!("f{index}/note.md"), "");
+        }
+        let notes = vault
+            .scan()
+            .unwrap()
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Note)
+            .count();
+        assert_eq!(notes, 600);
     }
 
     #[test]
