@@ -8,7 +8,9 @@ use crate::diff::{self, AddedLines};
 use crate::gate::Baseline;
 use crate::output;
 use crate::policy::CoveragePolicy;
+use std::env;
 use std::error::Error;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -114,17 +116,23 @@ impl<'a> Change<'a> {
 
 /// A git command for the repository at `root`, whatever the environment
 /// says. Git hooks export variables such as `GIT_DIR` that would point every
-/// command at the repository running the hook, so all `GIT_` variables are
-/// dropped and git finds the repository from `root`.
+/// command at the repository running the hook, so the command gets the
+/// environment without git's own variables and git finds the repository
+/// from `root`. The same lines run whichever variables are set, so coverage
+/// reads the same on every machine.
 fn git(root: &Path) -> Command {
     let mut command = Command::new("git");
-    command.current_dir(root);
-    for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(|name| name.starts_with("GIT_")) {
-            command.env_remove(name);
-        }
-    }
     command
+        .current_dir(root)
+        .env_clear()
+        .envs(env::vars_os().filter(|(name, _)| !is_git_variable(name)));
+    command
+}
+
+/// Whether `name` is one of git's own variables (`GIT_DIR`,
+/// `GIT_INDEX_FILE` and the like), which can steer git to another repository.
+fn is_git_variable(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with("GIT_"))
 }
 
 #[cfg(test)]
@@ -185,6 +193,14 @@ mod tests {
                           untested-paths = []\n";
 
     const ABSENT: &str = "1234567890abcdef1234567890abcdef12345678";
+
+    #[test]
+    fn only_gits_own_variables_are_left_out() {
+        assert!(is_git_variable(OsStr::new("GIT_DIR")));
+        assert!(is_git_variable(OsStr::new("GIT_EDITOR")));
+        assert!(!is_git_variable(OsStr::new("PATH")));
+        assert!(!is_git_variable(OsStr::new("MY_GIT_DIR")));
+    }
 
     #[test]
     fn a_given_base_the_clone_holds_is_the_start() {

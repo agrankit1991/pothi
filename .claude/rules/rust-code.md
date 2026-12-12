@@ -62,6 +62,7 @@ pub fn line(&self, index: usize) -> &str
 - Every logic change comes with tests; every bug fix starts with a failing test that reproduces it.
 - Models are tested without UI. UI is tested headless with `iced_test` (simulated input in, published messages out); see `.claude/rules/libcosmic.md`. Only what the simulator cannot reach is listed for manual checks in the relevant `docs/` file.
 - Coverage (D14): core code stays near 98% line coverage; a change's new lines reach at least 80%. `just coverage` enforces both and names the uncovered core lines.
+- **Coverage reads the same in every environment.** CI has no `GIT_EDITOR`, no display and another user, so a line that runs only when some variable is set or for some user makes a floor raised locally fail in CI. Write such code so every environment runs the same lines, and test the varying part as a pure function. (Found 2026-12-13: a loop over `GIT_` variables ran here and not on the runner.)
 - Timing probes are bench targets (`benches/*.rs`, `harness = false`) that print results and never assert on time; `cargo bench -p <crate>` runs them optimised.
 
 ## Files
