@@ -133,7 +133,7 @@ impl Document {
     /// cleanly.
     #[must_use]
     pub fn new(text: &str) -> Self {
-        let lines = split_lines(text);
+        let lines = lines_of_note(text);
         let styles = markdown::style_lines(&lines);
         Self {
             lines,
@@ -457,6 +457,9 @@ impl Document {
     /// Replaces the selection (if any) with `text`, puts the caret after it,
     /// and restyles once.
     fn replace_selection(&mut self, text: &str, kind: EditKind) {
+        // Typed and pasted text gets `\n` breaks here, once, so the lines
+        // and the undo record hold exactly the same text.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let selection = self.selection();
         if selection.is_none() && text.is_empty() {
             return;
@@ -468,15 +471,13 @@ impl Document {
             self.remove(start, end);
         }
         let start = self.head;
-        let end = self.insert_at(start, text);
+        let end = self.insert_at(start, &text);
         self.anchor = end;
         self.head = end;
         let edit = Edit {
             start,
             removed,
-            // Recorded as stored, with `\r\n` read as `\n`, so undo finds
-            // exactly the text that went in.
-            inserted: split_lines(text).join("\n"),
+            inserted: text,
             before,
             after: (end, end),
         };
@@ -508,10 +509,11 @@ impl Document {
         self.head = start;
     }
 
-    /// Inserts `text` at `position` and returns the position after it. The
-    /// caller owns updating the selection and the styling.
+    /// Inserts `text`, whose line breaks are `\n`, at `position` and returns
+    /// the position after it. Any other character, `\r` included, is line
+    /// content. The caller owns updating the selection and the styling.
     fn insert_at(&mut self, position: Position, text: &str) -> Position {
-        let mut pieces = split_lines(text).into_iter();
+        let mut pieces = text.split('\n').map(str::to_owned);
         let first = pieces.next().unwrap_or_default();
         let rest: Vec<String> = pieces.collect();
 
@@ -557,12 +559,18 @@ fn is_one_character(text: &str) -> bool {
     !text.contains(['\n', '\r']) && text.graphemes(true).count() == 1
 }
 
-/// Splits text into lines, reading `\r\n` as `\n`. Always returns at least one
-/// line.
-fn split_lines(text: &str) -> Vec<String> {
-    text.split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
-        .collect()
+/// The lines of a note as read from disk: split at `\n`, with the `\r` of
+/// each `\r\n` break dropped. A `\r` anywhere else, the last line's end
+/// included, is the note's own content and stays.
+fn lines_of_note(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let broken = lines.len() - 1;
+    for line in &mut lines[..broken] {
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    lines
 }
 
 /// Returns the byte offsets where words (segments with a letter or digit) start.
@@ -610,6 +618,63 @@ mod tests {
         assert_eq!(windows.text(), "x\nya\nb\n");
         assert_eq!(Document::new("a\nb\r\n").file_text(), "a\nb\n");
         assert_eq!(Document::new("one line").file_text(), "one line");
+        assert_eq!(
+            Document::new("abc\r").file_text(),
+            "abc\r",
+            "a final \\r is content"
+        );
+        assert_eq!(Document::new("a\r\r\nb").file_text(), "a\r\r\nb");
+    }
+
+    #[test]
+    fn a_lone_carriage_return_in_a_note_survives_undo_and_redo() {
+        // The review's case: the `\r` ending line 0 was dropped on replay,
+        // and the next undo panicked on positions that no longer existed.
+        let mut document = Document::new("a\r\r\nb");
+        let opened = document.text_id();
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 2),
+            select: false,
+        });
+        document.perform(Action::Insert("x".into()));
+        document.perform(Action::Backspace);
+        document.perform(Action::SelectAll);
+        document.perform(Action::Delete);
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "a\r\nb");
+        document.perform(Action::Undo);
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "a\r\nb");
+        assert_eq!(document.text_id(), opened);
+        assert_eq!(document.file_text(), "a\r\r\nb");
+
+        let mut mac = Document::new("one\rtwo");
+        mac.perform(Action::MoveTo {
+            position: Position::new(0, 4),
+            select: false,
+        });
+        mac.perform(Action::Enter);
+        mac.perform(Action::SelectAll);
+        mac.perform(Action::Backspace);
+        mac.perform(Action::Undo);
+        mac.perform(Action::Undo);
+        assert_eq!(mac.file_text(), "one\rtwo");
+    }
+
+    #[test]
+    fn typed_and_pasted_line_breaks_all_become_new_lines() {
+        let mut document = Document::new("");
+        document.perform(Action::Insert("a\r\r\nb".into()));
+        assert_eq!(document.text(), "a\n\nb");
+        document.perform(Action::Undo);
+        document.perform(Action::Redo);
+        assert_eq!(document.text(), "a\n\nb");
+        let before = document.text_id();
+        document.perform(Action::Insert("\r".into()));
+        assert_eq!(document.text(), "a\n\nb\n", "a lone \\r breaks the line");
+        assert_ne!(document.text_id(), before);
+        document.perform(Action::Undo);
+        assert_eq!(document.text_id(), before);
     }
 
     #[test]
@@ -982,10 +1047,25 @@ cd",
 
     #[test]
     fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
-        let inserts = ["a", " ", "स्ते", "x\ny", "\r\n", "word ", "", "é"];
+        let inserts = [
+            "a",
+            " ",
+            "स्ते",
+            "x\ny",
+            "\r\n",
+            "word ",
+            "",
+            "é",
+            "\r",
+            "\r\r\n",
+            "a\rb",
+        ];
         for seed in 0..40_u64 {
-            let original = "# Title\nsome **bold** text\n\nनमस्ते दुनिया";
-            let mut document = Document::new(original);
+            // Lone `\r`s are note content: mid-line, ending a line, and last.
+            let opened = "# Title\nsome **bold**\r\r\n text\n\nनमस्ते\rदुनिया\r";
+            let mut document = Document::new(opened);
+            let original = document.text();
+            let original = original.as_str();
             let mut texts =
                 std::collections::HashMap::from([(document.text_id(), original.to_owned())]);
             let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
