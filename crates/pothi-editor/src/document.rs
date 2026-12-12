@@ -3,6 +3,7 @@
 //! The editing model: the markdown text, its caret and its selection, kept
 //! together so every edit sees one consistent state.
 
+use crate::history::{Edit, EditKind, History, end_of};
 use crate::markdown::{self, TextStyle};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -92,6 +93,11 @@ pub enum Action {
     SelectLine,
     /// Selects the whole document.
     SelectAll,
+    /// Takes back the last change: a word typed, a run of deletions, a
+    /// paste. Does nothing when there is nothing to undo.
+    Undo,
+    /// Does the last undone change again. Does nothing after a new change.
+    Redo,
 }
 
 /// The single owner of a note's text while it is edited, so that the text, the
@@ -109,6 +115,7 @@ pub struct Document {
     head: Position,
     styles: Vec<Vec<TextStyle>>,
     revision: u64,
+    history: History,
 }
 
 impl Document {
@@ -126,6 +133,7 @@ impl Document {
             head: Position::default(),
             styles,
             revision: 0,
+            history: History::default(),
         }
     }
 
@@ -188,17 +196,7 @@ impl Document {
     #[must_use]
     pub fn selected_text(&self) -> Option<String> {
         let (start, end) = self.selection()?;
-        if start.line == end.line {
-            return Some(self.lines[start.line][start.byte..end.byte].to_owned());
-        }
-        let mut text = self.lines[start.line][start.byte..].to_owned();
-        for line in &self.lines[start.line + 1..end.line] {
-            text.push('\n');
-            text.push_str(line);
-        }
-        text.push('\n');
-        text.push_str(&self.lines[end.line][..end.byte]);
-        Some(text)
+        Some(self.text_between(start, end))
     }
 
     /// A cheap change marker for caches and "unsaved changes" checks: it
@@ -214,19 +212,26 @@ impl Document {
     /// action are clamped into the text.
     pub fn perform(&mut self, action: Action) {
         match action {
-            Action::Insert(text) => self.replace_selection(&text),
-            Action::Enter => self.replace_selection("\n"),
+            Action::Insert(text) => {
+                let kind = if is_one_character(&text) {
+                    EditKind::Typing
+                } else {
+                    EditKind::Other
+                };
+                self.replace_selection(&text, kind);
+            }
+            Action::Enter => self.replace_selection("\n", EditKind::Other),
             Action::Backspace => {
                 let range = self
                     .selection()
                     .unwrap_or((self.step_left(self.head), self.head));
-                self.delete(range);
+                self.delete(range, EditKind::Backspace);
             }
             Action::Delete => {
                 let range = self
                     .selection()
                     .unwrap_or((self.head, self.step_right(self.head)));
-                self.delete(range);
+                self.delete(range, EditKind::Delete);
             }
             Action::Move { motion, select } => {
                 let target = match (motion, self.selection(), select) {
@@ -243,11 +248,13 @@ impl Document {
                 self.set_head(position, select);
             }
             Action::SelectWord => {
+                self.history.close_group();
                 let (start, end) = self.segment_around(self.head);
                 self.anchor = start;
                 self.head = end;
             }
             Action::SelectLine => {
+                self.history.close_group();
                 let line = self.head.line;
                 self.anchor = Position::new(line, 0);
                 self.head = if line + 1 < self.lines.len() {
@@ -257,10 +264,41 @@ impl Document {
                 };
             }
             Action::SelectAll => {
+                self.history.close_group();
                 self.anchor = Position::default();
                 self.head = self.end();
             }
+            Action::Undo => {
+                if let Some(step) = self.history.undo() {
+                    self.swap(step.start, &step.inserted, &step.removed);
+                    (self.anchor, self.head) = step.before;
+                    self.after_text_change();
+                }
+            }
+            Action::Redo => {
+                if let Some(step) = self.history.redo() {
+                    self.swap(step.start, &step.removed, &step.inserted);
+                    (self.anchor, self.head) = step.after;
+                    self.after_text_change();
+                }
+            }
         }
+    }
+
+    /// The text from `start` to `end` (`start <= end`), lines joined with
+    /// `\n`.
+    fn text_between(&self, start: Position, end: Position) -> String {
+        if start.line == end.line {
+            return self.lines[start.line][start.byte..end.byte].to_owned();
+        }
+        let mut text = self.lines[start.line][start.byte..].to_owned();
+        for line in &self.lines[start.line + 1..end.line] {
+            text.push('\n');
+            text.push_str(line);
+        }
+        text.push('\n');
+        text.push_str(&self.lines[end.line][..end.byte]);
+        text
     }
 
     /// Returns the position after the last character.
@@ -271,6 +309,8 @@ impl Document {
 
     /// Moves the head, and the anchor too unless extending the selection.
     fn set_head(&mut self, position: Position, select: bool) {
+        // A caret move ends the typing or deleting run undo groups together.
+        self.history.close_group();
         self.head = position;
         if !select {
             self.anchor = position;
@@ -371,27 +411,58 @@ impl Document {
     /// Deletes the text in `(start, end)` (`start <= end`), leaves the caret at
     /// `start`, and restyles once. An empty range is a no-op, so the revision
     /// holds still.
-    fn delete(&mut self, (start, end): (Position, Position)) {
+    fn delete(&mut self, (start, end): (Position, Position), kind: EditKind) {
         if start != end {
+            let before = (self.anchor, self.head);
+            let removed = self.text_between(start, end);
             self.remove(start, end);
+            let edit = Edit {
+                start,
+                removed,
+                inserted: String::new(),
+                before,
+                after: (start, start),
+            };
+            self.history.record(edit, kind);
             self.after_text_change();
         }
     }
 
     /// Replaces the selection (if any) with `text`, puts the caret after it,
     /// and restyles once.
-    fn replace_selection(&mut self, text: &str) {
+    fn replace_selection(&mut self, text: &str, kind: EditKind) {
         let selection = self.selection();
         if selection.is_none() && text.is_empty() {
             return;
         }
+        let before = (self.anchor, self.head);
+        let mut removed = String::new();
         if let Some((start, end)) = selection {
+            removed = self.text_between(start, end);
             self.remove(start, end);
         }
-        let end = self.insert_at(self.head, text);
+        let start = self.head;
+        let end = self.insert_at(start, text);
         self.anchor = end;
         self.head = end;
+        let edit = Edit {
+            start,
+            removed,
+            // Recorded as stored, with `\r\n` read as `\n`, so undo finds
+            // exactly the text that went in.
+            inserted: split_lines(text).join("\n"),
+            before,
+            after: (end, end),
+        };
+        self.history.record(edit, kind);
         self.after_text_change();
+    }
+
+    /// Replaces `old`, which lies at `start`, with `new`: one undo or redo
+    /// step. The caller sets the selection and restyles.
+    fn swap(&mut self, start: Position, old: &str, new: &str) {
+        self.remove(start, end_of(start, old));
+        self.insert_at(start, new);
     }
 
     /// Removes the text from `start` to `end` (`start <= end`) and puts the
@@ -443,6 +514,12 @@ impl Document {
         self.styles = markdown::style_lines(&self.lines);
         self.revision += 1;
     }
+}
+
+/// Whether `text` is one character as a person sees it (one grapheme
+/// cluster) on one line: what a key press types, which undo groups by word.
+fn is_one_character(text: &str) -> bool {
+    !text.contains(['\n', '\r']) && text.graphemes(true).count() == 1
 }
 
 /// Splits text into lines, reading `\r\n` as `\n`. Always returns at least one
@@ -732,5 +809,158 @@ cd",
         document.perform(Action::SelectAll);
         document.perform(Action::Insert("**bold**".into()));
         assert!(document.line_styles(0)[2].strong);
+    }
+
+    fn type_each(document: &mut Document, text: &str) {
+        for character in text.graphemes(true) {
+            document.perform(Action::Insert(character.into()));
+        }
+    }
+
+    #[test]
+    fn undo_takes_back_typing_a_word_at_a_time_and_redo_brings_it_back() {
+        let mut document = Document::new("");
+        type_each(&mut document, "hello world");
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "hello ");
+        assert_eq!(at(&document), (0, 6));
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "");
+        let revision = document.revision();
+        document.perform(Action::Undo);
+        assert_eq!(document.revision(), revision, "nothing left to undo");
+
+        document.perform(Action::Redo);
+        document.perform(Action::Redo);
+        assert_eq!(document.text(), "hello world");
+        assert_eq!(at(&document), (0, 11));
+        let revision = document.revision();
+        document.perform(Action::Redo);
+        assert_eq!(document.revision(), revision, "nothing left to redo");
+    }
+
+    #[test]
+    fn undo_restores_the_selection_a_paste_replaced() {
+        let mut document = Document::new("one two three");
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 4),
+            select: false,
+        });
+        document.perform(Action::SelectWord);
+        document.perform(Action::Insert("2\r\nand a half".into()));
+        assert_eq!(document.text(), "one 2\nand a half three");
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "one two three");
+        assert_eq!(document.selected_text().as_deref(), Some("two"));
+        document.perform(Action::Redo);
+        assert_eq!(document.text(), "one 2\nand a half three");
+        assert_eq!(at(&document), (1, 10));
+    }
+
+    #[test]
+    fn deletion_runs_undo_as_one_step_and_a_caret_move_splits_typing() {
+        let mut document = Document::new("abc def");
+        move_by(&mut document, Motion::DocumentEnd);
+        for _ in 0..3 {
+            document.perform(Action::Backspace);
+        }
+        assert_eq!(document.text(), "abc ");
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "abc def");
+
+        move_by(&mut document, Motion::DocumentStart);
+        document.perform(Action::Delete);
+        document.perform(Action::Delete);
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "abc def");
+
+        type_each(&mut document, "xy");
+        move_by(&mut document, Motion::DocumentEnd);
+        type_each(&mut document, "z");
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "xyabc def");
+        document.perform(Action::Enter);
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "xyabc def");
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_forgets_the_redo() {
+        let mut document = Document::new("");
+        type_each(&mut document, "ab");
+        document.perform(Action::Undo);
+        type_each(&mut document, "c");
+        document.perform(Action::Redo);
+        assert_eq!(document.text(), "c");
+    }
+
+    #[test]
+    fn devanagari_typed_by_cluster_undoes_cleanly() {
+        let mut document = Document::new("");
+        type_each(&mut document, "नमस्ते दुनिया");
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "नमस्ते ");
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "");
+    }
+
+    /// Thousands of mixed edits, caret moves and selections, then undo back
+    /// to the start and redo to the end: the recorded positions must stay
+    /// exact through every combination, or undo would corrupt the note.
+    #[test]
+    fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
+        let inserts = ["a", " ", "स्ते", "x\ny", "\r\n", "word ", "", "é"];
+        for seed in 0..40_u64 {
+            let original = "# Title\nsome **bold** text\n\nनमस्ते दुनिया";
+            let mut document = Document::new(original);
+            let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let mut next = |bound: usize| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                usize::try_from(state >> 33).unwrap() % bound
+            };
+            for _ in 0..150 {
+                let action = match next(10) {
+                    0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
+                    2 => Action::Enter,
+                    3 => Action::Backspace,
+                    4 => Action::Delete,
+                    5 => Action::MoveTo {
+                        position: Position::new(next(8), next(30)),
+                        select: next(2) == 0,
+                    },
+                    6 => Action::Move {
+                        motion: [
+                            Motion::Left,
+                            Motion::Right,
+                            Motion::WordLeft,
+                            Motion::WordRight,
+                        ][next(4)],
+                        select: next(2) == 0,
+                    },
+                    7 => {
+                        [Action::SelectWord, Action::SelectLine, Action::SelectAll][next(3)].clone()
+                    }
+                    8 => Action::Undo,
+                    _ => Action::Redo,
+                };
+                document.perform(action);
+            }
+            // Steps undone at the end are redone by "redo all" below, so
+            // they count as part of the end state.
+            for _ in 0..History::LIMIT {
+                document.perform(Action::Redo);
+            }
+            let end = document.text();
+            for _ in 0..History::LIMIT {
+                document.perform(Action::Undo);
+            }
+            assert_eq!(document.text(), original, "seed {seed}: undo all");
+            for _ in 0..History::LIMIT {
+                document.perform(Action::Redo);
+            }
+            assert_eq!(document.text(), end, "seed {seed}: redo all");
+        }
     }
 }

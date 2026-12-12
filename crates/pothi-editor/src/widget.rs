@@ -462,7 +462,8 @@ impl<'a, Message> LivePreview<'a, Message> {
         shell.capture_event();
     }
 
-    /// Handles a key press through the standard text-editor key map.
+    /// Handles a key press: undo and redo first, then the standard text-editor
+    /// key map.
     fn on_key_press(
         &self,
         state: &mut State,
@@ -470,7 +471,10 @@ impl<'a, Message> LivePreview<'a, Message> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
-        if let Some(binding) = Binding::from_key_press(press) {
+        if let Some(action) = history_shortcut(&press) {
+            self.publish(shell, action);
+            shell.capture_event();
+        } else if let Some(binding) = Binding::from_key_press(press) {
             self.apply_binding(binding, state, clipboard, shell);
             shell.capture_event();
         }
@@ -806,6 +810,21 @@ impl State {
 }
 
 /// The scroll position, anchored to the line at the top of the view.
+/// Undo and redo keys, which the standard key map leaves out: Ctrl+Z to
+/// undo, Ctrl+Shift+Z or Ctrl+Y to redo (Cmd on macOS). Matched by the key's
+/// Latin letter, so they work on other keyboard layouts too.
+fn history_shortcut(press: &KeyPress) -> Option<Action> {
+    if !press.modifiers.command() {
+        return None;
+    }
+    match press.key.to_latin(press.physical_key)?.to_ascii_lowercase() {
+        'z' if press.modifiers.shift() => Some(Action::Redo),
+        'z' => Some(Action::Undo),
+        'y' => Some(Action::Redo),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct ScrollTop {
     /// Index of the line at the top of the view.

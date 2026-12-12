@@ -17,3 +17,5 @@ Web links look like [the Rust site](https://www.rust-lang.org), and links betwee
 ### Try it
 
 Click anywhere and type. Select with Shift and the arrow keys, or drag with the mouse.
+
+Undo with Ctrl+Z; redo with Ctrl+Shift+Z or Ctrl+Y.

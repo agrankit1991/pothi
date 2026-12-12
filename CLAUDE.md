@@ -12,7 +12,7 @@
 | Path | Holds |
 |---|---|
 | `src/` | The app. `session.rs` is its functional core (the open note, saving, the unsaved-changes guard, as effects); `app.rs` is the libcosmic shell (navigation bar tree, header buttons, dialogs, background note work) |
-| `crates/pothi-editor/` | The live-preview editor: `Document` model, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
+| `crates/pothi-editor/` | The live-preview editor: `Document` model with its undo `History`, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
 | `crates/pothi-vault/` | The vault: a folder of notes, listed as a `Tree`, read, and written atomically with conflict checks; paths confined by `VaultPath` |
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |

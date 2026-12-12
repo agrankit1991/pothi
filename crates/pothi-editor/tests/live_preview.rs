@@ -220,6 +220,26 @@ fn command_shortcuts_select_all_and_cut_the_selection() {
 }
 
 #[test]
+fn undo_and_redo_have_their_usual_keys() {
+    let document = Document::new("some text");
+    assert_eq!(
+        actions(
+            &document,
+            [
+                press(letter("z"), Modifiers::CTRL),
+                press(letter("Z"), Modifiers::CTRL | Modifiers::SHIFT),
+                press(letter("y"), Modifiers::CTRL),
+                // Without Ctrl these are plain letters, which the key map
+                // types only when the press carries text.
+                press(letter("z"), Modifiers::empty()),
+                press(letter("q"), Modifiers::CTRL),
+            ]
+        ),
+        [Action::Undo, Action::Redo, Action::Redo]
+    );
+}
+
+#[test]
 fn a_click_places_the_caret_where_it_lands() {
     let document = Document::new("hello\nworld");
     for (point, expected) in [

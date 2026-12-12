@@ -8,11 +8,12 @@ paths:
 > **Context**
 > - **What this is:** the rules that keep the live-preview editor correct. Loads when a file in `crates/pothi-editor/` is read or edited.
 > - **Why:** these are the decisions the spike rests on (`docs/editor-spike.md`); breaking one silently breaks caret placement, hit-testing or performance.
-> - **Last updated:** 2026-12-12.
+> - **Last updated:** 2026-12-13.
 
 ## Layers
 
-- `Document` owns the text (as lines without line breaks, always at least one), the caret (`head`) and the selection (`anchor` to `head`). It has no UI types. Every text change restyles once and bumps `revision`; caret-only changes leave `revision` alone.
+- `Document` owns the text (as lines without line breaks, always at least one), the caret (`head`), the selection (`anchor` to `head`) and the undo history. It has no UI types. Every text change restyles once and bumps `revision`; caret-only changes leave `revision` alone.
+- **Undo depends on one path for changes.** Every text change goes through `delete` or `replace_selection`, which record an `Edit` (position, removed text, inserted text, selection before and after) in `History`; undo and redo replay those through `swap`. A new way of changing text must record its `Edit` the same way, or undo would replay positions that no longer exist and corrupt the note. The seeded round-trip test (`any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end`) guards this.
 - `markdown` turns the whole text into one `TextStyle` per byte per line. Syntax bytes carry `markup = true`. It parses the whole document because markdown is not line-local.
 - `DisplayLine` is one line as shown, `Rendered` (syntax removed) or `Source` (syntax dimmed), with byte maps both ways. Hidden bytes map to the next shown byte.
 - `LivePreview` publishes `Action`s and changes no model state itself; the app applies them with `Document::perform`.

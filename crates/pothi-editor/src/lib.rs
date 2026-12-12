@@ -16,6 +16,7 @@
 
 mod display;
 mod document;
+mod history;
 mod markdown;
 mod widget;
 
