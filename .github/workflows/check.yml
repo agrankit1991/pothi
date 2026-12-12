@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# Runs every quality gate (`just check`, D15) on each push to main, and the
-# RustSec advisory scan daily, because new advisories appear without any code
-# change. Third-party actions are pinned to full commits, so a moved tag
-# cannot change what runs.
+# Runs every quality gate (`just check`, D15) and the commit-message check
+# on each push, and the RustSec advisory scan daily, because new advisories
+# appear without any code change. Third-party actions are pinned to full
+# commits, so a moved tag cannot change what runs.
 
 name: check
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -17,9 +17,11 @@ on:
 permissions:
   contents: read
 
+# One group per commit: a newer push never cancels an older push's run, so
+# every push's new lines meet the new-code rule.
 concurrency:
-  group: check-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: check-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,6 +40,24 @@ jobs:
           # The new-code coverage rule compares against the commit before the push.
           fetch-depth: 0
           persist-credentials: false
+      - name: Commit messages
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # The commits this push adds; after a force-push or on a new branch
+          # the old head is not here, so the newest commit stands for them.
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..HEAD"
+          else
+            range="HEAD^!"
+          fi
+          for commit in $(git rev-list --no-merges "$range"); do
+            git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"
+            if ! .githooks/commit-msg "$RUNNER_TEMP/message"; then
+              echo "::error::commit $commit has a message outside the project's form"
+              exit 1
+            fi
+          done
       - name: System libraries for libcosmic
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
       - name: Rust toolchain
@@ -68,6 +88,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.22.3
