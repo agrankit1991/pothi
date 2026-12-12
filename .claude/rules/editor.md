@@ -21,7 +21,7 @@ paths:
 
 ## Rules
 
-- **One paragraph per source line.** The toolkit's hit-test omits the line number; one line per paragraph makes that harmless.
+- **One paragraph per source line.** The toolkit's hit-test omits the line number; one line per paragraph makes that harmless. Paragraph separators inside a line (`\r`, U+0085, U+2029 and the like) would split it, so `DisplayLine` shows them as stand-ins of the same UTF-8 length (`shown_as`).
 - **A line shows its source when the caret or the selection touches it**; every other line renders.
 - **Lay out only what is in view.** Scrolling is anchored to a line (`ScrollTop`), so lines above the view are never measured. Laid-out lines far from the view are dropped.
 - **Layout-dependent motions** (up, down, page) are resolved in the widget against laid-out lines and sent as `Action::MoveTo`; text-only motions go to `Document` as `Action::Move`.

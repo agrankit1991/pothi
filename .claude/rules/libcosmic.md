@@ -29,6 +29,7 @@ paths:
 
 - `Paragraph::with_spans` builds one `cosmic-text` buffer; spans carry size, line height, font and colour. `fill_paragraph` draws glyphs only: underline, strikethrough and span backgrounds must be drawn by the widget from `span_bounds(span_index)`, as `rich_text` does.
 - `hit_test(point)` returns a **byte** offset (named `CharOffset`) within a buffer line, without saying which line. Keep one source line per paragraph when hit-testing matters.
+- cosmic-text 0.19 starts a new buffer line at every paragraph separator (Unicode bidi class B: `\r`, U+001C to U+001E, U+0085, U+2029) whenever the text is not plain ASCII, so such a character inside one paragraph splits it. Found by the editor review, 2026-12-13.
 - Fork-only helpers: `cursor_position(line, byte, affinity)` gives the caret point and `highlight(line, start, end)` gives selection rectangles; both handle wrapping and BiDi.
 - `Text` has an `ellipsize` field (`text::Ellipsize::None`).
 

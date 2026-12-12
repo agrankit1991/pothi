@@ -259,6 +259,26 @@ fn a_click_places_the_caret_where_it_lands() {
     }
 }
 
+/// The layout starts a paragraph at a paragraph separator, which would
+/// split one source line into rows whose click offsets restart at zero.
+#[test]
+fn a_paragraph_separator_inside_a_line_keeps_clicks_on_their_bytes() {
+    let document = Document::new("क\u{2029}hello\nworld");
+    for (point, expected) in [
+        (Point::new(700.0, row(0)), moved_to(0, 11, false)),
+        (Point::new(700.0, row(1)), moved_to(1, 5, false)),
+    ] {
+        let mut ui = editor(&document);
+        ui.point_at(point);
+        ui.simulate(simulator::click());
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [expected],
+            "click at {point:?}"
+        );
+    }
+}
+
 #[test]
 fn double_and_triple_clicks_select_a_word_then_the_line() {
     let document = Document::new("hello world");

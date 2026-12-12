@@ -62,7 +62,7 @@ impl DisplayLine {
             }
 
             let shown_start = text.len();
-            text.push(character);
+            text.push(shown_as(character));
             display_to_source.extend(start..end);
 
             match runs.last_mut() {
@@ -87,7 +87,8 @@ impl DisplayLine {
         }
     }
 
-    /// Returns the shown text.
+    /// Returns the shown text: the source with hidden syntax left out and
+    /// paragraph separators shown as stand-ins (see [`shown_as`]).
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
@@ -119,6 +120,25 @@ impl DisplayLine {
             .find(|run| run.range.start < display_byte && display_byte <= run.range.end)
             .or_else(|| self.runs.first())
             .map_or_else(TextStyle::default, |run| run.style)
+    }
+}
+
+/// The character the widget shows for `character`.
+///
+/// The text layout starts a new paragraph at every paragraph separator
+/// (Unicode bidi class B), and hit-testing reports offsets within a
+/// paragraph without saying which, so one source line must stay one
+/// paragraph. Inside a line these characters show as visible stand-ins of
+/// the same UTF-8 length, which keeps the byte maps one-to-one; the source
+/// text is untouched.
+fn shown_as(character: char) -> char {
+    match character {
+        '\r' | '\u{1c}' | '\u{1d}' | '\u{1e}' => ' ',
+        // NEL as a pilcrow, two bytes each.
+        '\u{85}' => '\u{b6}',
+        // PARAGRAPH SEPARATOR as a return arrow, three bytes each.
+        '\u{2029}' => '\u{21b5}',
+        other => other,
     }
 }
 
@@ -159,6 +179,21 @@ mod tests {
         assert_eq!(covered, line.text().len());
         assert_eq!(line.runs().len(), 3);
         assert!(line.runs()[1].style.strong);
+    }
+
+    #[test]
+    fn paragraph_separators_show_as_stand_ins_of_the_same_length() {
+        for separator in ['\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let stand_in = shown_as(separator);
+            assert_ne!(stand_in, separator);
+            assert_eq!(stand_in.len_utf8(), separator.len_utf8(), "{separator:?}");
+        }
+        let source = "क\u{2029}hi\r";
+        for view in [LineView::Rendered, LineView::Source] {
+            let line = display(source, view);
+            assert_eq!(line.text(), "क\u{21b5}hi ");
+            assert_eq!(line.to_source(6), 6);
+        }
     }
 
     #[test]
@@ -210,7 +245,8 @@ mod tests {
             let line = DisplayLine::new(source, styles, view);
             let text = line.text();
             if view == LineView::Source {
-                assert_eq!(text, source);
+                let shown: String = source.chars().map(shown_as).collect();
+                assert_eq!(text, shown);
             }
             // The runs tile the shown text exactly.
             let mut covered = 0;
@@ -227,7 +263,10 @@ mod tests {
                 let source_byte = line.to_source(display);
                 assert!(source_byte >= previous);
                 assert!(source.is_char_boundary(source_byte));
-                assert_eq!(source[source_byte..].chars().next(), Some(character));
+                assert_eq!(
+                    source[source_byte..].chars().next().map(shown_as),
+                    Some(character)
+                );
                 assert_eq!(line.to_display(source_byte), display);
                 previous = source_byte;
             }
