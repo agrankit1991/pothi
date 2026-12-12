@@ -1,0 +1,33 @@
+---
+paths:
+  - "crates/pothi-vault/**"
+---
+
+# pothi-vault invariants
+
+> **Context**
+> - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
+> - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
+> - **Last updated:** 2026-12-13.
+
+## Paths
+
+- Every path into the vault is a `VaultPath`: components separated by `/`, none empty, `.` or `..`, none holding NUL. It is checked once, in `VaultPath::new` and `join`; no other code builds vault paths from strings.
+- Reads canonicalize the note and check it lies under the canonical root; writes canonicalize the note's folder and check the same. A symbolic link that leads outside is refused, never followed.
+
+## Listing
+
+- `scan` never follows symbolic links, and leaves out hidden entries (`.git`, `.obsidian`, Pothi's own temporary files), names that are not UTF-8, and files other than `.md`. A subfolder that can't be read is left out; only the root failing is an error.
+- `Tree` order: each folder followed by its contents; within a folder, folders before notes, each by name ignoring case.
+
+## Writing
+
+- **Atomic:** a temporary file (`.<random>.pothi-tmp`) in the note's own folder, written, synced, then renamed over the note; the folder is synced after. The temporary file is removed on any failure.
+- **Conflict-checked:** `write` takes the `Version` that was read and fails with `Changed` or `Deleted` when the note on disk differs, writing nothing. Only `overwrite`, which the user chooses explicitly, writes regardless.
+- **No writing through links:** a note that is a symbolic link is refused (`Symlink`).
+- **Permissions:** a replaced note keeps its mode; a created one is `0600`.
+- Error messages carry vault-relative paths, never note text.
+
+## Tests
+
+- Tests use real files in `tempfile::TempDir` folders, never the user's notes. Unix-only behaviour (symlinks, modes) is tested with `std::os::unix`.

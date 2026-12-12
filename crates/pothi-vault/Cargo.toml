@@ -1,0 +1,20 @@
+[package]
+name = "pothi-vault"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's vault: a folder of markdown notes, listed, read and written safely"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Uniquely named temporary files in the note's own folder, renamed into
+# place: the atomic write. Already in the build through libcosmic.
+tempfile = "3.27"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3.27"

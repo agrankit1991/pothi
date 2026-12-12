@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What can go wrong in a vault, typed so the app can answer each case: a
+//! conflict asks the user what to keep, anything else is reported.
+
+use std::io;
+
+/// Why a string is not a [`VaultPath`](crate::VaultPath).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PathError {
+    /// The path names nothing.
+    #[error("the path is empty")]
+    Empty,
+    /// A component is empty, `.` or `..`, or holds a NUL byte: the path could
+    /// leave the vault or name something ambiguous.
+    #[error("`{0}` is not a valid part of a path inside the vault")]
+    Component(String),
+}
+
+/// A vault operation that failed.
+///
+/// Paths in messages are vault-relative or the vault folder itself; note
+/// contents never appear.
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    /// The folder to open as a vault is missing or is a file.
+    #[error("{0} is not a folder")]
+    NotAFolder(String),
+    /// The path resolves outside the vault, through a symbolic link.
+    #[error("{0} leads outside the vault")]
+    OutsideVault(String),
+    /// The note is a symbolic link, which Pothi neither writes through nor
+    /// replaces.
+    #[error("{0} is a link; Pothi only writes regular files")]
+    Symlink(String),
+    /// The note's text on disk differs from what was read: another program
+    /// changed it.
+    #[error("{0} changed on disk since it was opened")]
+    Changed(String),
+    /// The note was deleted or moved on disk since it was read.
+    #[error("{0} was deleted on disk since it was opened")]
+    Deleted(String),
+    /// The note's bytes are not UTF-8 text.
+    #[error("{0} is not UTF-8 text")]
+    NotText(String),
+    /// The file system refused an operation.
+    #[error("{path}: {source}")]
+    Io {
+        /// The vault-relative path, or the vault folder, involved.
+        path: String,
+        /// What the operating system reported.
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl VaultError {
+    /// Wraps an I/O failure on `path` with the path for the message.
+    pub(crate) fn io(path: impl Into<String>, source: io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+}

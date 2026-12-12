@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Pothi's vault: the folder of markdown notes a user works in.
+//!
+//! A [`Vault`] lists its folders and notes as a [`Tree`], reads notes, and
+//! writes them so that a note on disk is always either its old text or its
+//! new text, never a mix. Notes are the user's own files, so the vault guards
+//! them:
+//! - Every path is a [`VaultPath`], checked to stay inside the vault.
+//! - Writes are atomic (a temporary file in the same folder, synced, then
+//!   renamed into place) and keep the note's file permissions.
+//! - A write fails with a conflict when the note changed or vanished on disk
+//!   since it was read, so another program's edits are never silently lost.
+//! - Symbolic links are never followed when listing and never written
+//!   through.
+
+mod error;
+mod tree;
+mod vault;
+mod vault_path;
+
+pub use error::{PathError, VaultError};
+pub use tree::{Entry, EntryKind, Tree};
+pub use vault::{Note, Vault, Version};
+pub use vault_path::VaultPath;
