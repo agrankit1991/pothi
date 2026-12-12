@@ -36,14 +36,30 @@ pub(crate) enum EditKind {
     Other,
 }
 
-/// The undo and redo stacks of one document.
+/// An undo step with the id of the text it leaves behind.
+#[derive(Debug, Clone)]
+struct Step {
+    edit: Edit,
+    /// Given when the step is recorded, and again whenever an edit joins
+    /// it, so it names exactly one text.
+    id: u64,
+}
+
+/// The undo and redo stacks of one document, which also name the text's
+/// state: see [`History::text_id`].
 #[derive(Debug, Clone, Default)]
 pub(crate) struct History {
-    undo: VecDeque<Edit>,
-    redo: Vec<Edit>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     /// The kind of the newest step while more edits of that kind may join
     /// it; `None` once the caret moved or the step was undone.
     open: Option<EditKind>,
+    /// The last id given out; ids are never reused.
+    last_id: u64,
+    /// The id of the newest step forgotten past [`History::LIMIT`], which
+    /// names the text once everything left has been undone; 0 for the text
+    /// the document started with.
+    floor: u64,
 }
 
 impl History {
@@ -55,18 +71,34 @@ impl History {
     /// redone.
     pub(crate) fn record(&mut self, edit: Edit, kind: EditKind) {
         self.redo.clear();
+        self.last_id += 1;
+        let id = self.last_id;
         let joined = self.open == Some(kind)
-            && self
-                .undo
-                .back_mut()
-                .is_some_and(|step| step.absorb(&edit, kind));
+            && self.undo.back_mut().is_some_and(|step| {
+                let joins = step.edit.absorb(&edit, kind);
+                if joins {
+                    step.id = id;
+                }
+                joins
+            });
         if !joined {
-            self.undo.push_back(edit);
-            if self.undo.len() > Self::LIMIT {
-                self.undo.pop_front();
+            self.undo.push_back(Step { edit, id });
+            if self.undo.len() > Self::LIMIT
+                && let Some(forgotten) = self.undo.pop_front()
+            {
+                self.floor = forgotten.id;
             }
         }
         self.open = (kind != EditKind::Other).then_some(kind);
+    }
+
+    /// Names the text as it stands: equal ids mean equal text, also when
+    /// undo or redo returns to an earlier state. The id of a step is final
+    /// once anything is recorded above it or it is undone, since only the
+    /// newest open step takes in more edits, and taking one in gives it a
+    /// fresh id.
+    pub(crate) fn text_id(&self) -> u64 {
+        self.undo.back().map_or(self.floor, |step| step.id)
     }
 
     /// Ends the current group, as when the caret moves: the next edit starts
@@ -79,18 +111,20 @@ impl History {
     /// it becomes redoable.
     pub(crate) fn undo(&mut self) -> Option<Edit> {
         let step = self.undo.pop_back()?;
-        self.redo.push(step.clone());
+        let edit = step.edit.clone();
+        self.redo.push(step);
         self.open = None;
-        Some(step)
+        Some(edit)
     }
 
     /// Takes the newest undone step for the document to apply again; it
     /// becomes undoable.
     pub(crate) fn redo(&mut self) -> Option<Edit> {
         let step = self.redo.pop()?;
-        self.undo.push_back(step.clone());
+        let edit = step.edit.clone();
+        self.undo.push_back(step);
         self.open = None;
-        Some(step)
+        Some(edit)
     }
 }
 
@@ -259,6 +293,38 @@ mod tests {
         history.redo();
         typed(&mut history, 2, "c");
         assert_eq!(history.undo().unwrap().inserted, "c");
+    }
+
+    #[test]
+    fn the_text_id_follows_undo_and_redo() {
+        let mut history = History::default();
+        assert_eq!(history.text_id(), 0);
+        typed(&mut history, 0, "a");
+        let first = history.text_id();
+        typed(&mut history, 1, "b");
+        let joined = history.text_id();
+        assert_ne!(joined, first, "taking in an edit names a new text");
+        history.undo();
+        assert_eq!(history.text_id(), 0);
+        history.redo();
+        assert_eq!(history.text_id(), joined);
+        // Redo closed the group, so this is a step of its own.
+        typed(&mut history, 2, "c");
+        assert_ne!(history.text_id(), joined);
+        history.undo();
+        assert_eq!(history.text_id(), joined);
+    }
+
+    #[test]
+    fn forgotten_steps_leave_their_id_as_the_floor() {
+        let mut history = History::default();
+        for step in 0..=History::LIMIT {
+            history.record(edit(at(step, 0), "", "\n"), EditKind::Other);
+        }
+        while history.undo().is_some() {}
+        // Everything left is undone, but the first step was forgotten, so
+        // the text is not the one the document started with.
+        assert_ne!(history.text_id(), 0);
     }
 
     #[test]

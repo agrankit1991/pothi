@@ -20,5 +20,5 @@ mod history;
 mod markdown;
 mod widget;
 
-pub use document::{Action, Document, Motion, Position};
+pub use document::{Action, Document, Motion, Position, TextId};
 pub use widget::{LivePreview, live_preview};

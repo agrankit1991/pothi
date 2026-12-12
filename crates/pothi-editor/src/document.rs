@@ -100,6 +100,11 @@ pub enum Action {
     Redo,
 }
 
+/// Names one state of a [`Document`]'s text; see [`Document::text_id`].
+/// Ids compare meaningfully only within one document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextId(u64);
+
 /// The single owner of a note's text while it is edited, so that the text, the
 /// selection and the markdown styling always agree.
 ///
@@ -211,12 +216,21 @@ impl Document {
         Some(self.text_between(start, end))
     }
 
-    /// A cheap change marker for caches and "unsaved changes" checks: it
-    /// advances with every text change and holds still while only the caret
-    /// or selection moves.
+    /// A cheap change marker for caches: it advances with every text change,
+    /// undo and redo included, and holds still while only the caret or
+    /// selection moves.
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Names the text as it stands, for telling whether it is still what
+    /// was saved: two ids from one document are equal exactly when the text
+    /// is, including when undo or redo returns to a saved state. A new
+    /// document's id names the text it was opened with.
+    #[must_use]
+    pub fn text_id(&self) -> TextId {
+        TextId(self.history.text_id())
     }
 
     /// The one entry point for changing the document, so every edit keeps
@@ -939,11 +953,41 @@ cd",
     /// to the start and redo to the end: the recorded positions must stay
     /// exact through every combination, or undo would corrupt the note.
     #[test]
+    fn undoing_back_to_a_text_gives_back_its_id() {
+        let mut document = Document::new("plan");
+        let opened = document.text_id();
+        document.perform(Action::Insert("x".into()));
+        let saved = document.text_id();
+        assert_ne!(saved, opened);
+        document.perform(Action::Insert("y".into()));
+        assert_ne!(document.text_id(), saved, "a joined edit is a new text");
+        document.perform(Action::Move {
+            motion: Motion::DocumentEnd,
+            select: false,
+        });
+        assert_ne!(
+            document.text_id(),
+            saved,
+            "moving the caret changes nothing"
+        );
+        document.perform(Action::Undo);
+        assert_eq!(document.text_id(), opened);
+        document.perform(Action::Redo);
+        assert_eq!(document.text(), "xyplan");
+        document.perform(Action::Insert(" more".into()));
+        document.perform(Action::Undo);
+        assert_eq!(document.text(), "xyplan");
+        assert_ne!(document.text_id(), opened);
+    }
+
+    #[test]
     fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
         let inserts = ["a", " ", "स्ते", "x\ny", "\r\n", "word ", "", "é"];
         for seed in 0..40_u64 {
             let original = "# Title\nsome **bold** text\n\nनमस्ते दुनिया";
             let mut document = Document::new(original);
+            let mut texts =
+                std::collections::HashMap::from([(document.text_id(), original.to_owned())]);
             let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let mut next = |bound: usize| {
                 state = state
@@ -977,6 +1021,12 @@ cd",
                     _ => Action::Redo,
                 };
                 document.perform(action);
+                // An id seen before must name the same text as it did then.
+                let text = document.text();
+                let named = texts
+                    .entry(document.text_id())
+                    .or_insert_with(|| text.clone());
+                assert_eq!(*named, text, "seed {seed}: one id, two texts");
             }
             // Steps undone at the end are redone by "redo all" below, so
             // they count as part of the end state.
