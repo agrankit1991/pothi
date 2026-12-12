@@ -24,7 +24,7 @@
 //!   chose to drop it. Edits wait while a note loads.
 
 use crate::fl;
-use pothi_editor::{Action, Document};
+use pothi_editor::{Action, Document, TextId};
 use pothi_vault::{Note, Vault, VaultError, VaultPath, Version};
 use std::path::PathBuf;
 
@@ -75,8 +75,9 @@ pub(crate) enum NoteWork {
         text: String,
         /// The version on disk when the note was read or last saved.
         expected: Version,
-        /// The document revision the text was taken at.
-        revision: u64,
+        /// Names the text written, to tell afterwards whether the editor
+        /// still shows it.
+        text_id: TextId,
         /// The request this answers.
         ticket: Ticket,
     },
@@ -86,8 +87,9 @@ pub(crate) enum NoteWork {
         path: VaultPath,
         /// Its new text, with the note's own line breaks.
         text: String,
-        /// The document revision the text was taken at.
-        revision: u64,
+        /// Names the text written, to tell afterwards whether the editor
+        /// still shows it.
+        text_id: TextId,
         /// The request this answers.
         ticket: Ticket,
     },
@@ -108,21 +110,21 @@ impl NoteWork {
                 path,
                 text,
                 expected,
-                revision,
+                text_id,
                 ticket,
             } => Outcome::Saved {
                 ticket,
-                revision,
+                text_id,
                 result: vault.write(&path, &text, expected).map_err(failure),
             },
             Self::Overwrite {
                 path,
                 text,
-                revision,
+                text_id,
                 ticket,
             } => Outcome::Saved {
                 ticket,
-                revision,
+                text_id,
                 result: vault.overwrite(&path, &text).map_err(failure),
             },
         }
@@ -145,8 +147,8 @@ pub(crate) enum Outcome {
     Saved {
         /// The request this answers.
         ticket: Ticket,
-        /// The document revision the written text was taken at.
-        revision: u64,
+        /// Names the text written.
+        text_id: TextId,
         /// The new version on disk, or the failure.
         result: Result<Version, SaveFailure>,
     },
@@ -207,8 +209,6 @@ struct OpenNote {
     path: VaultPath,
     /// The version on disk, as last read or saved.
     version: Version,
-    /// The document revision that matches the note on disk.
-    saved_revision: u64,
 }
 
 /// The write on its way to disk.
@@ -225,6 +225,9 @@ struct Write {
 pub(crate) struct Session {
     document: Document,
     note: Option<OpenNote>,
+    /// The text nothing is lost by dropping: the open note as it is on
+    /// disk, or the text the session started with.
+    clean_text: TextId,
     prompt: Option<Prompt>,
     /// What the user asked for while unsaved text or a question stands in
     /// the way.
@@ -244,8 +247,10 @@ pub(crate) struct Session {
 impl Session {
     /// Starts with `text` in the editor and no note open.
     pub(crate) fn new(text: &str) -> Self {
+        let document = Document::new(text);
         Self {
-            document: Document::new(text),
+            clean_text: document.text_id(),
+            document,
             note: None,
             prompt: None,
             pending: None,
@@ -268,20 +273,16 @@ impl Session {
         self.note.as_ref().map(|note| &note.path)
     }
 
-    /// Whether the open note has changes that are not on disk.
+    /// Whether the open note has changes that are not on disk. Undoing
+    /// back to the saved text makes it clean again.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.note
-            .as_ref()
-            .is_some_and(|note| note.saved_revision != self.document.revision())
+        self.note.is_some() && self.has_unsaved_text()
     }
 
     /// Whether replacing the text would lose something the user typed: the
     /// open note's unsaved changes, or text typed with no note open.
     fn has_unsaved_text(&self) -> bool {
-        match &self.note {
-            Some(_) => self.is_dirty(),
-            None => self.document.revision() != 0,
-        }
+        self.document.text_id() != self.clean_text
     }
 
     /// The question waiting for the user, if any.
@@ -382,7 +383,7 @@ impl Session {
             path: note.path.clone(),
             text: self.document.file_text(),
             expected: note.version,
-            revision: self.document.revision(),
+            text_id: self.document.text_id(),
             ticket,
         }))
     }
@@ -406,7 +407,7 @@ impl Session {
                 Some(Effect::Note(NoteWork::Overwrite {
                     path: note.path.clone(),
                     text: self.document.file_text(),
-                    revision: self.document.revision(),
+                    text_id: self.document.text_id(),
                     ticket,
                 }))
             }
@@ -433,9 +434,9 @@ impl Session {
             }
             Outcome::Saved {
                 ticket,
-                revision,
+                text_id,
                 result,
-            } => self.saved(ticket, revision, result),
+            } => self.saved(ticket, text_id, result),
         }
     }
 
@@ -522,10 +523,10 @@ impl Session {
         match result {
             Ok(note) => {
                 self.document = Document::new(&note.text);
+                self.clean_text = self.document.text_id();
                 self.note = Some(OpenNote {
                     path,
                     version: note.version,
-                    saved_revision: self.document.revision(),
                 });
                 self.error = None;
                 self.prompt = None;
@@ -538,7 +539,7 @@ impl Session {
     fn saved(
         &mut self,
         ticket: Ticket,
-        revision: u64,
+        text_id: TextId,
         result: Result<Version, SaveFailure>,
     ) -> Option<Effect> {
         let write = self.writing.filter(|write| write.ticket == ticket)?;
@@ -550,9 +551,8 @@ impl Session {
         if write.for_open_note {
             match result {
                 Ok(version) => {
-                    let note = self.note.as_mut()?;
-                    note.version = version;
-                    note.saved_revision = revision;
+                    self.note.as_mut()?.version = version;
+                    self.clean_text = text_id;
                 }
                 Err(SaveFailure::Changed) => {
                     self.prompt = Some(Prompt::ChangedOnDisk);
@@ -661,6 +661,17 @@ mod tests {
     fn text_typed_with_no_note_open_is_not_dropped_unasked() {
         let mut session = Session::new("welcome");
         type_text(&mut session, " and my idea");
+        session.edit(Action::Undo);
+        session.edit(Action::Undo);
+        session.edit(Action::Undo);
+        assert_eq!(
+            session.request(Intent::Exit),
+            Some(Effect::Exit),
+            "all undone"
+        );
+        session.edit(Action::Redo);
+        session.edit(Action::Redo);
+        session.edit(Action::Redo);
         // There is nowhere to save it, so Save does nothing...
         assert_eq!(session.save(), None);
         // ...and replacing it asks first.
@@ -748,6 +759,22 @@ mod tests {
         let save = session.save();
         settle(&mut session, &vault, save);
         assert_eq!(on_disk(&vault, "plan.md"), "plan\r\nmore!");
+    }
+
+    #[test]
+    fn undoing_back_to_the_saved_text_makes_the_note_clean() {
+        let (_folder, vault) = vault();
+        let mut session = edited(&vault);
+        session.edit(Action::Undo);
+        assert!(!session.is_dirty());
+        assert_eq!(session.title(), "\u{2068}plan\u{2069} - Pothi");
+        session.edit(Action::Redo);
+        let save = session.save();
+        settle(&mut session, &vault, save);
+        type_text(&mut session, "?");
+        session.edit(Action::Undo);
+        assert!(!session.is_dirty(), "back to what was saved");
+        assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
     }
 
     #[test]
@@ -974,7 +1001,7 @@ mod tests {
         };
         let failure = Outcome::Saved {
             ticket,
-            revision: session.document().revision(),
+            text_id: session.document().text_id(),
             result: Err(SaveFailure::Other("disk full".into())),
         };
         assert_eq!(session.finish(failure), None);
@@ -1022,8 +1049,9 @@ mod tests {
     }
 
     /// The review case: a slow save of a note lands after the note was let
-    /// go and reopened. Its revision number matches the new edits by chance,
-    /// so matching on path and revision would mark them saved.
+    /// go and reopened. Text ids restart with each opened note, so its id
+    /// can match the new edits by chance, and matching on path and id would
+    /// mark them saved.
     #[test]
     fn a_late_save_never_marks_a_reopened_note_saved() {
         let (_folder, vault) = vault();
