@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Pothi
+GenericName=Notes
+Comment=Write and link markdown notes
+Icon=io.github.agrankit1991.Pothi
+Exec=pothi %f
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.agrankit1991.Pothi
+Categories=Office;
+Keywords=markdown;wiki;knowledge;journal;
+MimeType=text/markdown;

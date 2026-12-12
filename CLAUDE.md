@@ -4,7 +4,7 @@
 > - **What this is:** the standing instructions for every Claude Code session on Pothi, a pure-Rust markdown notes app in the spirit of Obsidian, built on libcosmic for the COSMIC desktop.
 > - **Why it exists:** so each session, on any machine, works to the same enterprise-grade bar and knows the project's shape without re-deriving it.
 > - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
-> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are next (D16). All quality gates run through `just check`. The app's code is Pothi's own; the template's desktop entry, metainfo, icon and README are still being replaced (D12).
+> - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are next (D16). All quality gates run through `just check`. Every file is Pothi's own work; nothing from the unlicensed COSMIC template remains (D12).
 > - **Last updated:** 2026-12-13.
 
 ## Project map
@@ -16,7 +16,7 @@
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |
 | `.claude/rules/` | Path-scoped standards (see Context above) |
-| `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon; Fluent translations |
+| `resources/`, `i18n/` | Desktop entry, AppStream metainfo, icon and the welcome note; Fluent translations |
 | `xtask/` | Project automation in Rust (the `cargo xtask` pattern): the coverage gate |
 | `justfile` | Every quality gate (`just check`), plus run and install recipes |
 | `.githooks/pre-push`, `.github/workflows/check.yml` | Where the gates run (D15): before each push, and on GitHub for every push plus a daily advisory scan |

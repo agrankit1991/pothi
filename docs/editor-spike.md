@@ -40,7 +40,7 @@ The spike passes if C1-C7 hold, or fail only in ways with a clear fix. It fails 
   - Markdown styling: parse the whole document with `pulldown-cmark` (offset iterator) into a per-byte style for each line, marking markup bytes (`**`, `#`, `[[`, link targets...) as hidden-in-preview.
   - `DisplayLine`: one source line as displayed, either preview (markup removed) or source (markup shown, dimmed), with byte maps in both directions between display and source.
   - `LivePreview` widget: **one paragraph per source line**, so `hit_test`'s missing line number never matters. Lines touched by the caret or selection render as source. The widget scrolls itself and shapes only the visible lines (line-anchored scrolling), which is the answer to C7. Keys go through the stock `Binding::from_key_press`; vertical motions and clicks are resolved against the layout and sent to the `Document` as explicit positions.
-- **App:** the template's demo pages are replaced by one editor showing a sample note, or a file passed on the command line (read only, never written).
+- **App:** one window with the editor, showing a welcome note or a file named on the command line (read only, never written).
 
 ## Findings
 

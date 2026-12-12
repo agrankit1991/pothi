@@ -1,42 +1,32 @@
 # Pothi
 
-Write and link markdown notes
+Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: it keeps notes as plain markdown files and shows them as you write. Formatting appears in place, and the markup comes back only on the line you are editing. It is written in Rust on [libcosmic](https://github.com/pop-os/libcosmic).
 
-## Installation
+**Status:** early. The live-preview editor works on one note at a time (`pothi NOTE`); opening a folder of notes is next. Nothing is released yet.
 
-A [justfile](./justfile) is included by default for the [casey/just][just] command runner.
+## Build and run
 
-- `just` builds the application with the default `just build-release` recipe
-- `just run` builds and runs the application
-- `just install` installs the project into the system
-- `just vendor` creates a vendored tarball
-- `just build-vendored` compiles with vendored dependencies from that tarball
-- `just check` runs clippy on the project to check for linter warnings
-- `just check-json` can be used by IDEs that support LSP
+Pothi needs Rust 1.100 or newer and the libraries libcosmic builds against (on Arch: `libxkbcommon` and `wayland`; on Debian or Ubuntu: `libxkbcommon-dev` and `libwayland-dev`). Tasks run through [just](https://github.com/casey/just):
 
-## Translators
+| Command | What it does |
+|---|---|
+| `just run [NOTE]` | Builds and opens Pothi, with a markdown file or the welcome note |
+| `just check` | Runs every quality gate: formatting, lints, docs, supply chain, tests with coverage |
+| `just install` | Installs the release build with its desktop entry, metainfo and icon (`rootdir` and `prefix` change where) |
+| `just` | Lists every recipe |
 
-[Fluent][fluent] is used for localization of the software. Fluent's translation files are found in the [i18n directory](./i18n). New translations may copy the [English (en) localization](./i18n/en) of the project, rename `en` to the desired [ISO 639-1 language code][iso-codes], and then translations can be provided for each [message identifier][fluent-guide]. If no translation is necessary, the message may be omitted.
+`just check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov). `just install-hooks` makes git run it before each push.
 
-## Packaging
+## How the project works
 
-If packaging for a Linux distribution, vendor dependencies locally with the `vendor` rule, and build with the vendored sources using the `build-vendored` rule. When installing files, use the `rootdir` and `prefix` variables to change installation paths.
+- `CLAUDE.md` holds the working rules: commands, the definition of done, commit format.
+- `docs/decisions.md` records every settled decision with the alternatives that lost, and the open questions.
+- `docs/editor-spike.md` holds the editor's design questions and what was found.
 
-```sh
-just vendor
-just build-vendored
-just rootdir=debian/pothi prefix=/usr install
-```
+## Translating
 
-It is recommended to build a source tarball with the vendored dependencies, which can typically be done by running `just vendor` on the host system before it enters the build environment.
+User-facing text lives in [Fluent](https://projectfluent.org/) files under `i18n/`, one folder per language. To add a language, copy `i18n/en` to a folder named for the language (such as `hi` for Hindi) and translate each message; missing messages fall back to English.
 
-## Developers
+## License
 
-Developers should install [rustup][rustup] and configure their editor to use [rust-analyzer][rust-analyzer].
-
-[fluent]: https://projectfluent.org/
-[fluent-guide]: https://projectfluent.org/fluent/guide/hello.html
-[iso-codes]: https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes
-[just]: https://github.com/casey/just
-[rustup]: https://rustup.rs/
-[rust-analyzer]: https://rust-analyzer.github.io/
+MIT OR Apache-2.0, at your choice: see `LICENSE-MIT` and `LICENSE-APACHE`. The AppStream metadata in `resources/pothi.metainfo.xml` is CC0-1.0.

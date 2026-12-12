@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.agrankit1991.Pothi</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Pothi</name>
+  <summary>Write and link markdown notes</summary>
+  <description>
+    <p>
+      Pothi keeps notes as plain markdown files and shows them as you write:
+      formatting appears in place, and the markup comes back only on the line
+      you are editing.
+    </p>
+    <p>
+      Pothi is a native app for the COSMIC desktop, written in Rust.
+    </p>
+  </description>
+  <developer id="io.github.agrankit1991">
+    <name>Ankit Agrawal</name>
+  </developer>
+  <url type="homepage">https://github.com/agrankit1991/pothi</url>
+  <url type="vcs-browser">https://github.com/agrankit1991/pothi</url>
+  <url type="bugtracker">https://github.com/agrankit1991/pothi/issues</url>
+  <launchable type="desktop-id">io.github.agrankit1991.Pothi.desktop</launchable>
+  <provides>
+    <!-- Lists Pothi among COSMIC applications in the COSMIC Store. -->
+    <id>com.system76.CosmicApplication</id>
+    <binary>pothi</binary>
+    <mediatype>text/markdown</mediatype>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <keywords>
+    <keyword>notes</keyword>
+    <keyword>markdown</keyword>
+    <keyword>wiki</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-13" type="development">
+      <description>
+        <p>The live-preview editor, opening one note at a time.</p>
+      </description>
+    </release>
+  </releases>
+</component>

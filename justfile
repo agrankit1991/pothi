@@ -69,9 +69,9 @@ build-release:
 # Installs the release build and its desktop files under rootdir/prefix.
 install:
     install -Dm0755 {{ target-dir / 'release' / name }} {{ bin-dst }}
-    install -Dm0644 resources/app.desktop {{ desktop-dst }}
-    install -Dm0644 resources/app.metainfo.xml {{ metainfo-dst }}
-    install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg {{ icon-dst }}
+    install -Dm0644 resources/pothi.desktop {{ desktop-dst }}
+    install -Dm0644 resources/pothi.metainfo.xml {{ metainfo-dst }}
+    install -Dm0644 resources/pothi.svg {{ icon-dst }}
 
 # Removes what `install` put in place.
 uninstall:
