@@ -48,7 +48,7 @@ allow_attributes_without_reason = "warn"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 93.5
+total-floor = 93.6
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
