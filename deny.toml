@@ -16,9 +16,26 @@ feature-depth = 1
 
 [advisories]
 # RustSec advisories: vulnerable, unsound, unmaintained and yanked crates all
-# fail. An ignore needs an advisory ID, a reason and a decision-log entry.
+# fail, in the whole dependency tree. An ignore needs an advisory ID, a reason
+# and a decision-log entry.
+unmaintained = "all"
+unsound = "all"
 yanked = "deny"
-ignore = []
+# Each ignore below is transitive, through libcosmic and its iced fork, and
+# none can be fixed by a compatible update (checked 2026-12-13, D22). Re-check
+# them all whenever libcosmic moves in Cargo.lock; drop any that no longer
+# apply.
+ignore = [
+    { id = "RUSTSEC-2026-0186", reason = "unsound memmap2 0.8: xkbcommon 0.7 (iced_winit) maps the compositor's keymap with it and requires 0.8, below the fixed 0.9.11" },
+    { id = "RUSTSEC-2026-0253", reason = "unsound lru 0.16 (pop is not panic-safe): cryoglyph's glyph cache in iced_wgpu requires a version that excludes the fix" },
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained paste: a proc-macro of metal, the macOS GPU backend in wgpu-hal; Linux builds don't compile it" },
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained ttf-parser: the font parser under fontdb and cosmic-text, the whole text stack; needs upstream to migrate" },
+    { id = "RUSTSEC-2026-0206", reason = "unmaintained rustybuzz: text shaping inside usvg, for SVG icons; needs upstream to migrate" },
+    { id = "RUSTSEC-2026-0370", reason = "unmaintained zvariant: D-Bus types under the AT-SPI accessibility bridge (accesskit_atspi_common)" },
+    { id = "RUSTSEC-2026-0371", reason = "unmaintained zbus_names: D-Bus names under the AT-SPI accessibility bridge (atspi-common)" },
+    { id = "RUSTSEC-2026-0372", reason = "unmaintained zvariant_derive: the derive macro of zvariant, above" },
+    { id = "RUSTSEC-2026-0374", reason = "unmaintained basic-toml: i18n-config reads i18n.toml with it while the fl! macro compiles; build time only" },
+]
 
 [licenses]
 # Licenses Pothi can ship under MIT OR Apache-2.0 without changing those terms
@@ -46,34 +63,36 @@ confidence-threshold = 0.93
 exceptions = []
 
 # Crates that declare no license, clarified from their repository's LICENSE
-# file (checked 2026-12-12). Re-check when their revision in Cargo.lock moves.
+# file (checked 2026-12-12). Each names the exact version checked, so a newer
+# one fails the license check until it is re-checked; `mime@0.1.0` is the git
+# crate from window_clipboard, not crates.io's `mime`, which declares its own.
 [[licenses.clarify]]
-crate = "cosmic-config"
+crate = "cosmic-config@1.0.0"
 expression = "MPL-2.0"
 license-files = []
 
 [[licenses.clarify]]
-crate = "cosmic-config-derive"
+crate = "cosmic-config-derive@1.0.0"
 expression = "MPL-2.0"
 license-files = []
 
 [[licenses.clarify]]
-crate = "cosmic-theme"
+crate = "cosmic-theme@1.0.0"
 expression = "MPL-2.0"
 license-files = []
 
 [[licenses.clarify]]
-crate = "dnd"
+crate = "dnd@0.1.0"
 expression = "MIT"
 license-files = []
 
 [[licenses.clarify]]
-crate = "mime"
+crate = "mime@0.1.0"
 expression = "MIT"
 license-files = []
 
 [[licenses.clarify]]
-crate = "iced_accessibility"
+crate = "iced_accessibility@0.1.0"
 expression = "MIT"
 license-files = []
 
