@@ -7,6 +7,9 @@ description = "Live-preview markdown editor widget for Pothi"
 repository = "https://github.com/agrankit1991/pothi"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 libcosmic = { workspace = true }
 # Parser only: the HTML renderer and the CLI's option parser aren't needed.

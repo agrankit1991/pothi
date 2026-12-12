@@ -1,0 +1,37 @@
+---
+paths:
+  - "**/*.rs"
+---
+
+# libcosmic and its iced fork: verified facts
+
+> **Context**
+> - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
+> - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
+> - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
+> - **Last updated:** 2026-12-12.
+
+## Dependency
+
+- libcosmic is a git dependency (not on crates.io), declared once in `[workspace.dependencies]`. Its `iced/` is the fork `pop-os/iced`, so crates built for upstream iced generally do not fit its types.
+- Build with `--workspace` so libcosmic compiles once with one feature set; `-p <crate>` alone resolves different features and recompiles it.
+
+## Paths that differ from upstream habits
+
+- `mouse::Click` and `mouse::click::Kind` live in `cosmic::iced::advanced::mouse`, not `cosmic::iced::mouse`.
+- `Padding::x()` / `Padding::y()` return the total horizontal / vertical padding; `horizontal()` / `vertical()` are setters.
+- The stock key map is reusable: `cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion, Status}` and `Binding::from_key_press`, which returns `None` unless `status` is `Status::Focused`.
+- Theme colours: `cosmic::theme::active().cosmic()` gives `on_bg_color()`, `accent_color()`, `accent_text_color()`; `Color::from(..)` converts them. Fonts: `cosmic::font::default()` and `cosmic::font::mono()`.
+
+## Text
+
+- `Paragraph::with_spans` builds one `cosmic-text` buffer; spans carry size, line height, font and colour. `fill_paragraph` draws glyphs only: underline, strikethrough and span backgrounds must be drawn by the widget from `span_bounds(span_index)`, as `rich_text` does.
+- `hit_test(point)` returns a **byte** offset (named `CharOffset`) within a buffer line, without saying which line. Keep one source line per paragraph when hit-testing matters.
+- Fork-only helpers: `cursor_position(line, byte, affinity)` gives the caret point and `highlight(line, start, end)` gives selection rectangles; both handle wrapping and BiDi.
+- `Text` has an `ellipsize` field (`text::Ellipsize::None`).
+
+## Widgets
+
+- `Widget::layout` gets `&mut Tree`, so shaping and caches belong there; `draw` gets `&Tree` only. `update` can mutate state but layout reruns only after a message or `shell.invalidate_layout()`.
+- IME: answer `Event::Window(RedrawRequested)` with `shell.request_input_method(InputMethod::Enabled { cursor, purpose, preedit })`; the toolkit draws the preedit itself. Handle `input_method::Event::{Opened, Preedit, Commit, Closed}`.
+- `cosmic::Element<'a, Message>` is `iced::Element<'a, Message, cosmic::Theme, cosmic::Renderer>`; implement `Widget<Message, cosmic::Theme, cosmic::Renderer>`.

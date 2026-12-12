@@ -16,7 +16,7 @@ const APP_ICON: &[u8] = include_bytes!("../resources/icons/hicolor/scalable/apps
 
 /// The application model stores app-specific state used to describe its interface and
 /// drive its logic.
-pub struct AppModel {
+pub(crate) struct AppModel {
     /// Application state which is managed by the COSMIC runtime.
     core: cosmic::Core,
     /// Display a context drawer with the designated page if defined.
@@ -26,6 +26,10 @@ pub struct AppModel {
     /// Contains items assigned to the nav bar panel.
     nav: nav_bar::Model,
     /// Key bindings for the application's menu bar.
+    #[expect(
+        clippy::zero_sized_map_values,
+        reason = "menu::items takes this map; MenuAction gains variants as menus grow"
+    )]
     key_binds: HashMap<menu::KeyBind, MenuAction>,
     /// Configuration data that persists between application runs.
     config: Config,
@@ -37,7 +41,7 @@ pub struct AppModel {
 
 /// Messages emitted by the application and its widgets.
 #[derive(Debug, Clone)]
-pub enum Message {
+pub(crate) enum Message {
     LaunchUrl(String),
     ToggleContextPage(ContextPage),
     ToggleWatch,
@@ -107,18 +111,11 @@ impl cosmic::Application for AppModel {
             nav,
             key_binds: HashMap::new(),
             // Optional configuration file for an application.
-            config: cosmic_config::Config::new(Self::APP_ID, Config::VERSION)
-                .map(|context| match Config::get_entry(&context) {
-                    Ok(config) => config,
-                    Err((_errors, config)) => {
-                        // for why in errors {
-                        //     tracing::error!(%why, "error loading app config");
-                        // }
-
-                        config
-                    }
-                })
-                .unwrap_or_default(),
+            config: cosmic_config::Config::new(Self::APP_ID, Config::VERSION).map_or_else(
+                |_| Config::default(),
+                // A partly invalid config still yields the valid fields.
+                |context| Config::get_entry(&context).unwrap_or_else(|(_errors, config)| config),
+            ),
             time: 0,
             watch_is_active: false,
         };
@@ -163,7 +160,7 @@ impl cosmic::Application for AppModel {
     /// events received by widgets will be passed to the update method.
     fn view(&self) -> Element<'_, Self::Message> {
         let space_s = cosmic::theme::spacing().space_s;
-        let content: Element<_> = match self.nav.active_data::<Page>().unwrap() {
+        let content: Element<_> = match self.nav.active_data::<Page>().unwrap_or(&Page::Page1) {
             Page::Page1 => {
                 let header = widget::row::with_capacity(2)
                     .push(widget::text::title1(fl!("welcome")))
@@ -254,16 +251,19 @@ impl cosmic::Application for AppModel {
         // Conditionally enables a timer that emits a message every second.
         if self.watch_is_active {
             subscriptions.push(Subscription::run(|| {
-                cosmic::iced::stream::channel(1, |mut emitter: futures::channel::mpsc::Sender<_>| async move {
-                    let mut time = 1;
-                    let mut interval = tokio::time::interval(Duration::from_secs(1));
+                cosmic::iced::stream::channel(
+                    1,
+                    |mut emitter: futures::channel::mpsc::Sender<_>| async move {
+                        let mut time = 1;
+                        let mut interval = tokio::time::interval(Duration::from_secs(1));
 
-                    loop {
-                        interval.tick().await;
-                        _ = emitter.send(Message::WatchTick(time)).await;
-                        time += 1;
-                    }
-                })
+                        loop {
+                            interval.tick().await;
+                            _ = emitter.send(Message::WatchTick(time)).await;
+                            time += 1;
+                        }
+                    },
+                )
             }));
         }
 
@@ -320,7 +320,7 @@ impl cosmic::Application for AppModel {
 
 impl AppModel {
     /// Updates the header and window titles.
-    pub fn update_title(&mut self) -> Task<cosmic::Action<Message>> {
+    pub(crate) fn update_title(&mut self) -> Task<cosmic::Action<Message>> {
         let mut window_title = fl!("app-title");
 
         if let Some(page) = self.nav.text(self.nav.active()) {
@@ -337,7 +337,7 @@ impl AppModel {
 }
 
 /// The page to display in the application.
-pub enum Page {
+pub(crate) enum Page {
     Page1,
     Page2,
     Page3,
@@ -345,13 +345,14 @@ pub enum Page {
 
 /// The context page to display in the context drawer.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub enum ContextPage {
+pub(crate) enum ContextPage {
     #[default]
     About,
 }
 
+/// The actions the header menu can trigger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MenuAction {
+pub(crate) enum MenuAction {
     About,
 }
 

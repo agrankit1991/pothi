@@ -46,7 +46,7 @@ impl DisplayLine {
     ///
     /// `styles` holds one style per byte of `source` (missing entries count as
     /// unstyled).
-    pub fn new(source: &str, styles: &[TextStyle], view: LineView) -> Self {
+    pub(crate) fn new(source: &str, styles: &[TextStyle], view: LineView) -> Self {
         let mut text = String::with_capacity(source.len());
         let mut runs: Vec<StyledRun> = Vec::new();
         let mut display_to_source = Vec::with_capacity(source.len() + 1);
@@ -88,38 +88,37 @@ impl DisplayLine {
     }
 
     /// Returns the shown text.
-    pub fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         &self.text
     }
 
     /// Returns the styled runs, in order, covering the whole shown text.
-    pub fn runs(&self) -> &[StyledRun] {
+    pub(crate) fn runs(&self) -> &[StyledRun] {
         &self.runs
     }
 
     /// Maps a shown byte boundary to the source boundary it shows; values past
     /// the end map to the source end.
-    pub fn to_source(&self, display_byte: usize) -> usize {
+    pub(crate) fn to_source(&self, display_byte: usize) -> usize {
         let last = self.display_to_source.len() - 1;
         self.display_to_source[display_byte.min(last)]
     }
 
     /// Maps a source byte boundary to the shown boundary it lands on; values
     /// past the end map to the shown end.
-    pub fn to_display(&self, source_byte: usize) -> usize {
+    pub(crate) fn to_display(&self, source_byte: usize) -> usize {
         let last = self.source_to_display.len() - 1;
         self.source_to_display[source_byte.min(last)]
     }
 
     /// Returns the style of the shown character just before `display_byte`, or
     /// of the first character when `display_byte` is 0. Used to size the caret.
-    pub fn style_before(&self, display_byte: usize) -> TextStyle {
+    pub(crate) fn style_before(&self, display_byte: usize) -> TextStyle {
         self.runs
             .iter()
             .find(|run| run.range.start < display_byte && display_byte <= run.range.end)
             .or_else(|| self.runs.first())
-            .map(|run| run.style)
-            .unwrap_or_default()
+            .map_or_else(TextStyle::default, |run| run.style)
     }
 }
 

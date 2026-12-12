@@ -1,33 +1,40 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The markdown text being edited, with its caret and selection.
+//! The editing model: the markdown text, its caret and its selection, kept
+//! together so every edit sees one consistent state.
 
 use crate::markdown::{self, TextStyle};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// A place in a [`Document`]: a line index and a byte offset into that line.
+/// Addresses a spot in a [`Document`] in the units the text is stored in, so
+/// positions slice lines directly.
 ///
 /// `byte` lies on a character boundary of the line, and on a grapheme cluster
-/// boundary whenever it comes from the editor's own motions.
+/// boundary whenever it comes from the editor's own motions. Positions order
+/// by line, then byte, which is document order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Position {
     /// Zero-based line index.
     pub line: usize,
-    /// Byte offset into the line, which excludes the line break.
+    /// Byte offset into the line's text; the line break sits after the last
+    /// byte.
     pub byte: usize,
 }
 
 impl Position {
-    /// Creates a position from a line index and a byte offset.
+    /// Builds a position, typically for [`Action::MoveTo`]; out-of-range
+    /// values are clamped when the action is applied.
+    #[must_use]
     pub const fn new(line: usize, byte: usize) -> Self {
         Self { line, byte }
     }
 }
 
-/// A caret motion computed from the text alone.
+/// The caret motions that the text alone determines, so the model resolves
+/// them without knowing how lines are laid out.
 ///
-/// Motions that depend on layout (up, down, page up, page down) are resolved
-/// by the widget, which sends the result as [`Action::MoveTo`].
+/// Motions that depend on layout (up, down, page up, page down) belong to the
+/// widget, which resolves them and sends the result as [`Action::MoveTo`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     /// One grapheme cluster back, or to the end of the previous line.
@@ -48,7 +55,10 @@ pub enum Motion {
     DocumentEnd,
 }
 
-/// A change to a [`Document`]'s text or selection.
+/// One requested change to a [`Document`], as a value (Command pattern).
+///
+/// Input handling produces actions and [`Document::perform`] applies them, so
+/// each side is testable alone and actions are the natural unit for undo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Replaces the selection, if any, with the text. `\n` and `\r\n` start
@@ -60,16 +70,16 @@ pub enum Action {
     Backspace,
     /// Deletes the selection, or the grapheme cluster after the caret.
     Delete,
-    /// Moves the caret. With `select`, extends the selection instead of
-    /// clearing it.
+    /// Moves the caret. With `select` the selection grows to the new caret;
+    /// otherwise it collapses there.
     Move {
         /// Where to move.
         motion: Motion,
         /// Whether to extend the selection.
         select: bool,
     },
-    /// Puts the caret at a position, clamped into the text. With `select`,
-    /// extends the selection instead of clearing it.
+    /// Puts the caret at a position, clamped into the text. With `select` the
+    /// selection grows to the new caret; otherwise it collapses there.
     MoveTo {
         /// The target; out-of-range values are clamped.
         position: Position,
@@ -84,13 +94,14 @@ pub enum Action {
     SelectAll,
 }
 
-/// Markdown text being edited, with its caret and selection.
+/// The single owner of a note's text while it is edited, so that the text, the
+/// selection and the markdown styling always agree.
 ///
-/// The text is kept as lines without their line breaks; there is always at
-/// least one line. The selection runs from the *anchor*, which stays put, to
-/// the *head*, which is the caret; they are equal when nothing is selected.
-/// Every text change re-derives the markdown styling, so the document is the
-/// one source of truth for both the text and how it is styled.
+/// The text is stored as lines, with a `\n` implied between neighbours; there
+/// is always at least one line. The selection runs from the *anchor*, which
+/// stays put, to the *head*, which is the caret; they coincide when the
+/// selection is empty. Every text change re-derives the styling, which keeps
+/// the document the one source of truth for both text and style.
 #[derive(Debug, Clone)]
 pub struct Document {
     lines: Vec<String>,
@@ -101,9 +112,11 @@ pub struct Document {
 }
 
 impl Document {
-    /// Creates a document from markdown text, with the caret at the start.
+    /// Opens markdown text for editing, caret at the start.
     ///
-    /// `\r\n` line breaks are read as `\n`.
+    /// `\r\n` line breaks are read as `\n`, so notes written on Windows edit
+    /// cleanly.
+    #[must_use]
     pub fn new(text: &str) -> Self {
         let lines = split_lines(text);
         let styles = markdown::style_lines(&lines);
@@ -116,54 +129,63 @@ impl Document {
         }
     }
 
-    /// Returns the whole text, lines joined with `\n`.
+    /// The whole note as one string, for saving, copying or searching; lines
+    /// are joined with `\n`.
+    #[must_use]
     pub fn text(&self) -> String {
         self.lines.join("\n")
     }
 
-    /// Returns the number of lines, which is at least one.
+    /// Bounds line indices for per-line work; always at least one.
+    #[must_use]
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }
 
-    /// Returns the text of line `index`, without its line break.
+    /// One line's text, for per-line work such as layout and hit-testing.
     ///
     /// # Panics
     ///
-    /// If `index` is not below [`line_count`](Self::line_count).
+    /// If `index >= line_count()`.
+    #[must_use]
     pub fn line(&self, index: usize) -> &str {
         &self.lines[index]
     }
 
-    /// Returns one style per byte of line `index`.
+    /// The style of each byte of one line, so the display layer can hide
+    /// syntax and style text without parsing markdown itself.
     ///
     /// # Panics
     ///
-    /// If `index` is not below [`line_count`](Self::line_count).
+    /// If `index >= line_count()`.
     pub(crate) fn line_styles(&self, index: usize) -> &[TextStyle] {
         &self.styles[index]
     }
 
-    /// Returns the caret: the moving end of the selection.
+    /// The caret, which is the moving end of the selection; edits and
+    /// motions start here.
+    #[must_use]
     pub fn head(&self) -> Position {
         self.head
     }
 
-    /// Returns the fixed end of the selection; equal to [`head`](Self::head)
-    /// when nothing is selected.
+    /// The fixed end of the selection, where a Shift-extended selection
+    /// started; it equals [`head`](Self::head) when the selection is empty.
+    #[must_use]
     pub fn anchor(&self) -> Position {
         self.anchor
     }
 
-    /// Returns the selection as `(start, end)` in document order, or `None`
-    /// when it is empty.
+    /// The selected range as `(start, end)` in document order, ready for
+    /// slicing and highlighting; `None` when the selection is empty.
+    #[must_use]
     pub fn selection(&self) -> Option<(Position, Position)> {
-        (self.anchor != self.head)
-            .then(|| (self.anchor.min(self.head), self.anchor.max(self.head)))
+        (self.anchor != self.head).then(|| (self.anchor.min(self.head), self.anchor.max(self.head)))
     }
 
-    /// Returns the selected text, lines joined with `\n`, or `None` when the
-    /// selection is empty.
+    /// The selected text for the clipboard, lines joined with `\n`; `None`
+    /// when the selection is empty.
+    #[must_use]
     pub fn selected_text(&self) -> Option<String> {
         let (start, end) = self.selection()?;
         if start.line == end.line {
@@ -179,29 +201,37 @@ impl Document {
         Some(text)
     }
 
-    /// Returns a counter that changes whenever the text changes. Caret and
-    /// selection changes leave it alone.
+    /// A cheap change marker for caches and "unsaved changes" checks: it
+    /// advances with every text change and holds still while only the caret
+    /// or selection moves.
+    #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Applies an action to the text or the selection.
+    /// The one entry point for changing the document, so every edit keeps
+    /// text, selection and styling consistent. Out-of-range positions in the
+    /// action are clamped into the text.
     pub fn perform(&mut self, action: Action) {
         match action {
             Action::Insert(text) => self.replace_selection(&text),
             Action::Enter => self.replace_selection("\n"),
             Action::Backspace => {
-                let range = self.selection().unwrap_or((self.step_left(self.head), self.head));
+                let range = self
+                    .selection()
+                    .unwrap_or((self.step_left(self.head), self.head));
                 self.delete(range);
             }
             Action::Delete => {
-                let range = self.selection().unwrap_or((self.head, self.step_right(self.head)));
+                let range = self
+                    .selection()
+                    .unwrap_or((self.head, self.step_right(self.head)));
                 self.delete(range);
             }
             Action::Move { motion, select } => {
                 let target = match (motion, self.selection(), select) {
-                    // Without Shift, Left and Right first collapse a selection
-                    // to its near end, as text fields do.
+                    // Plain Left and Right first collapse a selection to its
+                    // near end, as text fields do.
                     (Motion::Left, Some((start, _)), false) => start,
                     (Motion::Right, Some((_, end)), false) => end,
                     _ => self.motion_target(motion),
@@ -287,7 +317,10 @@ impl Document {
     fn step_left(&self, position: Position) -> Position {
         if position.byte > 0 {
             let before = &self.lines[position.line][..position.byte];
-            let start = before.grapheme_indices(true).next_back().map_or(0, |(i, _)| i);
+            let start = before
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i);
             Position::new(position.line, start)
         } else if position.line > 0 {
             let line = position.line - 1;
@@ -302,7 +335,10 @@ impl Document {
     fn step_right(&self, position: Position) -> Position {
         let line = &self.lines[position.line];
         if position.byte < line.len() {
-            let next = line[position.byte..].graphemes(true).next().map_or(0, str::len);
+            let next = line[position.byte..]
+                .graphemes(true)
+                .next()
+                .map_or(0, str::len);
             Position::new(position.line, position.byte + next)
         } else if position.line + 1 < self.lines.len() {
             Position::new(position.line + 1, 0)
@@ -326,11 +362,15 @@ impl Document {
                     .map(|(start, segment)| (start, start + segment.len()))
             })
             .unwrap_or((position.byte, position.byte));
-        (Position::new(position.line, start), Position::new(position.line, end))
+        (
+            Position::new(position.line, start),
+            Position::new(position.line, end),
+        )
     }
 
     /// Deletes the text in `(start, end)` (`start <= end`), leaves the caret at
-    /// `start`, and restyles once. An empty range changes nothing.
+    /// `start`, and restyles once. An empty range is a no-op, so the revision
+    /// holds still.
     fn delete(&mut self, (start, end): (Position, Position)) {
         if start != end {
             self.remove(start, end);
@@ -355,7 +395,8 @@ impl Document {
     }
 
     /// Removes the text from `start` to `end` (`start <= end`) and puts the
-    /// caret at `start`. Does not restyle; callers do that once per action.
+    /// caret at `start`. Restyling is left to the caller, which does it once
+    /// per action.
     fn remove(&mut self, start: Position, end: Position) {
         if start.line == end.line {
             self.lines[start.line].replace_range(start.byte..end.byte, "");
@@ -370,8 +411,8 @@ impl Document {
         self.head = start;
     }
 
-    /// Inserts `text` at `position` and returns the position after it. Does not
-    /// touch the selection or the styling.
+    /// Inserts `text` at `position` and returns the position after it. The
+    /// caller owns updating the selection and the styling.
     fn insert_at(&mut self, position: Position, text: &str) -> Position {
         let mut pieces = split_lines(text).into_iter();
         let first = pieces.next().unwrap_or_default();
@@ -383,15 +424,18 @@ impl Document {
             return Position::new(position.line, position.byte + first.len());
         }
 
+        // The text after the insertion point moves to the end of the last
+        // inserted line.
         let tail = line.split_off(position.byte);
         line.push_str(&first);
-        let last_index = position.line + rest.len();
         let mut new_lines = rest;
-        let last = new_lines.last_mut().expect("rest is not empty");
-        let end_byte = last.len();
+        let mut last = new_lines.pop().unwrap_or_default();
+        let end = Position::new(position.line + new_lines.len() + 1, last.len());
         last.push_str(&tail);
-        self.lines.splice(position.line + 1..position.line + 1, new_lines);
-        Position::new(last_index, end_byte)
+        new_lines.push(last);
+        let after = position.line + 1;
+        self.lines.splice(after..after, new_lines);
+        end
     }
 
     /// Re-derives the styling and bumps the revision after the text changed.
@@ -434,7 +478,10 @@ mod tests {
     }
 
     fn move_by(document: &mut Document, motion: Motion) {
-        document.perform(Action::Move { motion, select: false });
+        document.perform(Action::Move {
+            motion,
+            select: false,
+        });
     }
 
     #[test]
@@ -446,7 +493,10 @@ mod tests {
     #[test]
     fn typing_inserts_at_the_caret_and_bumps_the_revision() {
         let mut document = Document::new("ac");
-        document.perform(Action::MoveTo { position: Position::new(0, 1), select: false });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 1),
+            select: false,
+        });
         document.perform(Action::Insert("b".into()));
         assert_eq!(document.text(), "abc");
         assert_eq!(at(&document), (0, 2));
@@ -456,7 +506,10 @@ mod tests {
     #[test]
     fn enter_splits_and_backspace_joins() {
         let mut document = Document::new("ab");
-        document.perform(Action::MoveTo { position: Position::new(0, 1), select: false });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 1),
+            select: false,
+        });
         document.perform(Action::Enter);
         assert_eq!(document.text(), "a\nb");
         assert_eq!(at(&document), (1, 0));
@@ -468,7 +521,10 @@ mod tests {
     #[test]
     fn delete_at_line_end_joins_the_next_line() {
         let mut document = Document::new("a\nb");
-        document.perform(Action::MoveTo { position: Position::new(0, 1), select: false });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 1),
+            select: false,
+        });
         document.perform(Action::Delete);
         assert_eq!(document.text(), "ab");
     }
@@ -476,8 +532,14 @@ mod tests {
     #[test]
     fn multiline_paste_replaces_the_selection() {
         let mut document = Document::new("one two three");
-        document.perform(Action::MoveTo { position: Position::new(0, 4), select: false });
-        document.perform(Action::MoveTo { position: Position::new(0, 7), select: true });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 4),
+            select: false,
+        });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 7),
+            select: true,
+        });
         assert_eq!(document.selected_text().as_deref(), Some("two"));
         document.perform(Action::Insert("x\r\ny\nz".into()));
         assert_eq!(document.text(), "one x\ny\nz three");
@@ -487,8 +549,14 @@ mod tests {
     #[test]
     fn selection_across_lines_reads_and_deletes() {
         let mut document = Document::new("abc\ndef\nghi");
-        document.perform(Action::MoveTo { position: Position::new(0, 1), select: false });
-        document.perform(Action::MoveTo { position: Position::new(2, 2), select: true });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 1),
+            select: false,
+        });
+        document.perform(Action::MoveTo {
+            position: Position::new(2, 2),
+            select: true,
+        });
         assert_eq!(document.selected_text().as_deref(), Some("bc\ndef\ngh"));
         document.perform(Action::Backspace);
         assert_eq!(document.text(), "ai");
@@ -498,8 +566,14 @@ mod tests {
     #[test]
     fn left_and_right_collapse_a_selection_first() {
         let mut document = Document::new("abcd");
-        document.perform(Action::MoveTo { position: Position::new(0, 1), select: false });
-        document.perform(Action::MoveTo { position: Position::new(0, 3), select: true });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 1),
+            select: false,
+        });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 3),
+            select: true,
+        });
         move_by(&mut document, Motion::Left);
         assert_eq!(at(&document), (0, 1));
         assert_eq!(document.selection(), None);
@@ -547,16 +621,25 @@ mod tests {
     #[test]
     fn move_to_clamps_out_of_range_and_mid_character_positions() {
         let mut document = Document::new("क");
-        document.perform(Action::MoveTo { position: Position::new(9, 2), select: false });
+        document.perform(Action::MoveTo {
+            position: Position::new(9, 2),
+            select: false,
+        });
         assert_eq!(at(&document), (0, 0));
-        document.perform(Action::MoveTo { position: Position::new(0, 99), select: false });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 99),
+            select: false,
+        });
         assert_eq!(at(&document), (0, "क".len()));
     }
 
     #[test]
     fn select_word_and_line() {
         let mut document = Document::new("hello world\nnext");
-        document.perform(Action::MoveTo { position: Position::new(0, 8), select: false });
+        document.perform(Action::MoveTo {
+            position: Position::new(0, 8),
+            select: false,
+        });
         document.perform(Action::SelectWord);
         assert_eq!(document.selected_text().as_deref(), Some("world"));
         document.perform(Action::SelectLine);
@@ -579,7 +662,13 @@ mod tests {
     fn time_styling_a_5000_line_note() {
         let paragraph = "Some **bold** and *italic* text with a [[Wiki link]] and `code`.";
         let text: Vec<String> = (0..5000)
-            .map(|i| if i % 20 == 0 { format!("## Heading {i}") } else { paragraph.to_owned() })
+            .map(|i| {
+                if i % 20 == 0 {
+                    format!("## Heading {i}")
+                } else {
+                    paragraph.to_owned()
+                }
+            })
             .collect();
         let started = std::time::Instant::now();
         let mut document = Document::new(&text.join("\n"));

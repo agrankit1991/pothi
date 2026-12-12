@@ -12,3 +12,7 @@ debian/*
 !debian/install
 !debian/rules
 !debian/source
+
+# Personal Claude Code files: per-machine, never shared.
+CLAUDE.local.md
+.claude/settings.local.json

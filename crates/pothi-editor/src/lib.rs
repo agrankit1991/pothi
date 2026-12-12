@@ -4,8 +4,8 @@
 //!
 //! The crate has three layers:
 //! - [`Document`] holds the markdown text with its caret and selection, and applies
-//!   [`Action`]s to it. It uses no UI types, so all editing logic is testable
-//!   without a window.
+//!   [`Action`]s to it. It is pure data and logic, so all editing behaviour is
+//!   covered by plain unit tests.
 //! - Markdown styling (private) gives every byte of the text a style and marks the
 //!   bytes that are markdown syntax, which live preview hides.
 //! - [`LivePreview`] is the libcosmic widget that shows and edits a [`Document`].

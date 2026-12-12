@@ -15,6 +15,26 @@ members = ["crates/*"]
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git" }
 pothi-editor = { path = "crates/pothi-editor" }
 
+# The quality bar, enforced by the compiler rather than by memory. Every crate
+# opts in with `[lints] workspace = true`. Loosen a lint only at the use site,
+# with `#[expect(lint, reason = "...")]`, never here without a recorded reason.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 pothi-editor = { workspace = true }
 i18n-embed = { version = "0.16", features = [

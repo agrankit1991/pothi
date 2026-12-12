@@ -3,8 +3,8 @@
 //! Markdown styling: how each byte of each line is styled, and which bytes are
 //! markdown syntax.
 //!
-//! The whole document is parsed at once because markdown is not line-local
-//! (code blocks and setext headings span lines). The result is split back into
+//! The whole document is parsed at once because markdown context spans lines
+//! (a code fence or a setext underline changes how other lines read). The result is split back into
 //! one style per byte per line, which is what the display layer works in.
 
 use pulldown_cmark::{Event, Options, Parser, Tag};
@@ -15,6 +15,10 @@ use std::ops::Range;
 /// Flags combine: bold link text inside a heading sets `heading`, `link` and
 /// `strong`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent style flags that combine freely; an enum cannot express their combinations"
+)]
 pub(crate) struct TextStyle {
     /// Heading level 1-6, or 0 outside headings.
     pub heading: u8,
@@ -35,11 +39,13 @@ pub(crate) struct TextStyle {
     pub markup: bool,
 }
 
-/// An element whose end has not been seen yet.
+/// An element still open during parsing, collecting its children until its
+/// end tag arrives.
 struct OpenElement {
     /// Source range of the whole element, syntax included.
     range: Range<usize>,
-    /// Whether the bytes not covered by `children` are syntax to hide.
+    /// Whether the element's own bytes, those outside `children`, are syntax
+    /// to hide.
     hides_syntax: bool,
     /// Ranges of the element's direct children, in source order.
     children: Vec<Range<usize>>,
@@ -48,7 +54,7 @@ struct OpenElement {
 /// Styles every byte of `lines`, parsed together as one markdown document.
 ///
 /// Returns one vector per line, holding one [`TextStyle`] per byte of that line
-/// (line breaks are not part of any line).
+/// (line breaks sit between lines and carry no style).
 pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
     let text = lines.join("\n");
     let mut styles = vec![TextStyle::default(); text.len()];
@@ -82,7 +88,10 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
                     style.code = true;
                 }
                 // The delimiters are equal runs of backticks at both ends.
-                let ticks = text[range.clone()].bytes().take_while(|b| *b == b'`').count();
+                let ticks = text[range.clone()]
+                    .bytes()
+                    .take_while(|b| *b == b'`')
+                    .count();
                 let content = range.start + ticks..range.end.saturating_sub(ticks);
                 mark_syntax(&mut styles, &range, std::slice::from_ref(&content));
                 if let Some(parent) = open.last_mut() {
@@ -102,7 +111,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
 
 /// Applies the style a tag gives to its whole range.
 ///
-/// Returns whether the tag's own syntax (the bytes its children don't cover) is
+/// Returns whether the tag's own syntax (the bytes outside its children) is
 /// hidden in preview.
 fn apply_tag(tag: &Tag<'_>, styles: &mut [TextStyle]) -> bool {
     let set: fn(&mut TextStyle) = match tag {
@@ -166,7 +175,10 @@ mod tests {
     /// written as `^` for syntax and `.` for visible text.
     fn syntax_mask(line: &str) -> String {
         let styles = style_lines(&[line.to_owned()]);
-        styles[0].iter().map(|s| if s.markup { '^' } else { '.' }).collect()
+        styles[0]
+            .iter()
+            .map(|s| if s.markup { '^' } else { '.' })
+            .collect()
     }
 
     #[test]
@@ -216,7 +228,11 @@ mod tests {
     fn code_block_lines_are_code_and_keep_their_text() {
         let lines: Vec<String> = ["```", "let **x** = 1;", "```"].map(String::from).into();
         let styles = style_lines(&lines);
-        assert!(styles[1].iter().all(|s| s.code_block && !s.markup && !s.strong));
+        assert!(
+            styles[1]
+                .iter()
+                .all(|s| s.code_block && !s.markup && !s.strong)
+        );
     }
 
     #[test]

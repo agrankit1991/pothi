@@ -1,0 +1,70 @@
+---
+paths:
+  - "**/*.rs"
+---
+
+# Rust code standards
+
+> **Context**
+> - **What this is:** how Pothi's Rust code is written, documented, named and tested. Loads when a `.rs` file is read or edited.
+> - **Origin:** the doc-comment, inline-comment and naming rules are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10). When either copy changes, update the other. The "why, not what" and "only what it is" doc rules came from the user on 2026-12-12.
+> - **Last updated:** 2026-12-12.
+
+## Doc comments (rustdoc, Rust's Javadoc)
+
+- **Every public item has one:** crate root (`//!`), module, type, trait, function, method, constant, public field. Private items get one when their purpose, contract or invariants are not obvious from the signature. `missing_docs` enforces the public part.
+- **Lead with why:** the purpose the item serves and when a caller reaches for it. The code already shows what it does and how; prose that narrates the body adds nothing.
+- **Then the contract** a caller cannot see in the signature: what parameters mean, what the return value means, `# Errors`, `# Panics`, side effects, preconditions, invariants, thread-safety.
+- **Describe only what it is, as it is now.** No history (`now`, `no longer`, `used to`, `previously`, `changed to`, `instead of`) and no contrasts with what it is not (`unlike`, `not a`, `rather than`). When code changes, rewrite its comments to describe the new code; git keeps the past. A caller obligation is phrased as what the caller does ("apply it with `Document::perform`"), not as a list of what the item lacks.
+- **Don't restate the signature.** `/// Returns the line count.` on `fn line_count() -> usize` is noise.
+
+```rust
+// Weak: restates the signature and says what it is not.
+/// Returns the text of the line. Does not include the line break.
+pub fn line(&self, index: usize) -> &str
+
+// Strong: why a caller wants it, plus the contract.
+/// One line's text, for per-line work such as layout and hit-testing.
+///
+/// # Panics
+///
+/// If `index >= line_count()`.
+pub fn line(&self, index: usize) -> &str
+```
+
+## Inline comments
+
+- Explain **why**: a non-obvious choice, an outside constraint, a bug or edge case being guarded, a deliberate trade-off, a spec or issue link.
+- Keep them sparse. A comment that narrates the next line goes; improve the name instead.
+- A comment that drifted out of sync with the code is a bug: fix it in the same change.
+
+## Naming
+
+- Find the correct noun for what a thing **is**. If no honest noun fits, the structure is wrong: split, merge or move until one does.
+- No catch-alls: `utils`, `helpers`, `manager`, `handler`, `data`, `common`, `misc`. No names that describe only part of what a thing does.
+- The same scrutiny applies to files, modules, crates and directories.
+- Booleans read as predicates (`is_focused`, `hides_syntax`); functions read as actions or questions.
+
+## Errors and panics
+
+- Fallible library functions return `Result` with a typed error enum per crate; add `thiserror` when the first one appears.
+- No `unwrap()` outside tests (the `unwrap_used` lint). Prefer restructuring so an invariant lives in the types over `expect`; when `expect` remains, its message states the invariant that makes it safe.
+- A user action never panics the app. Code that touches notes on disk never panics at all.
+
+## Lints
+
+- Fix the code; don't silence the lint. When a lint is genuinely wrong for one site, use `#[expect(lint, reason = "...")]` on the narrowest item. `#[expect]` fails once the reason is gone, so stale exemptions surface; the `allow_attributes` lints reject `#[allow]` and reason-less exemptions.
+- `[workspace.lints]` in the root `Cargo.toml` is the bar for every crate. Loosening it needs a recorded decision in `docs/decisions.md`.
+
+## Tests
+
+- Unit tests sit next to the code (`#[cfg(test)] mod tests`). Test names read as sentences about behaviour: `enter_splits_and_backspace_joins`.
+- Every logic change comes with tests; every bug fix starts with a failing test that reproduces it.
+- Models are tested without UI. Widget behaviour that needs a window is listed for manual checks in the relevant `docs/` file.
+- Timing measurements are `#[ignore = "timing measurement..."]` tests that print results; they never assert on time.
+
+## Files
+
+- First line of every source file: `// SPDX-License-Identifier: MIT OR Apache-2.0`.
+- One concept per module, opened by a `//!` doc saying why the module exists.
+- Plain hyphens only (`-`), never em or en dashes, in code, strings, comments and docs.

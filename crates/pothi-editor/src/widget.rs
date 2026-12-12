@@ -5,13 +5,14 @@
 //!
 //! Each source line is laid out as its own paragraph. That keeps every
 //! hit-test and caret lookup inside one known line (the toolkit's hit-test
-//! reports a byte offset but not which line it is in), and lets the widget lay
-//! out only the lines in view. Scrolling is anchored to a line for the same
-//! reason: lines above the view never need measuring.
+//! reports only a byte offset), and lets the widget lay out just the lines in
+//! view. Scrolling is anchored to a line for the same reason: measuring starts
+//! at the first line in view.
 
 use crate::display::{DisplayLine, LineView};
 use crate::document::{Action, Document, Motion, Position};
 use crate::markdown::TextStyle;
+use cosmic::iced::advanced::Shell;
 use cosmic::iced::advanced::clipboard::{self, Clipboard};
 use cosmic::iced::advanced::input_method::{self, InputMethod};
 use cosmic::iced::advanced::layout::{self, Layout};
@@ -19,11 +20,10 @@ use cosmic::iced::advanced::mouse;
 use cosmic::iced::advanced::renderer::{self, Renderer as _};
 use cosmic::iced::advanced::text::{self, Paragraph as _, Renderer as _};
 use cosmic::iced::advanced::widget::{Widget, tree};
-use cosmic::iced::advanced::Shell;
 use cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion as KeyMotion, Status};
 use cosmic::iced::{
-    Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, alignment, font,
-    keyboard, window,
+    Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, alignment, font, keyboard,
+    window,
 };
 
 /// The paragraph type of libcosmic's renderer.
@@ -35,29 +35,31 @@ const LINE_HEIGHT: f32 = 1.5;
 const CARET_WIDTH: f32 = 1.5;
 /// Lines kept laid out beyond the view, above and below, before being dropped.
 const KEEP_BEYOND_VIEW: usize = 200;
-/// How many lines to measure downwards when bringing the caret into view,
-/// before measuring upwards from the caret instead.
+/// How many lines to measure downwards when bringing the caret into view;
+/// past this, measuring runs upwards from the caret.
 const MAX_WALK: usize = 400;
 /// Rows scrolled per wheel step.
 const WHEEL_ROWS: f32 = 3.0;
 
-/// Creates a [`LivePreview`] of `document`.
-pub fn live_preview<'a, Message>(document: &'a Document) -> LivePreview<'a, Message> {
+/// Shorthand for [`LivePreview::new`], following the iced convention of
+/// lowercase widget constructors in `view` code.
+#[must_use]
+pub fn live_preview<Message>(document: &Document) -> LivePreview<'_, Message> {
     LivePreview::new(document)
 }
 
-/// A live-preview markdown editor for a [`Document`].
+/// Pothi's markdown editing surface: rendered markdown for reading, and the
+/// source exactly where the user is editing, in one view.
 ///
-/// Lines away from the caret show rendered markdown with the syntax hidden;
-/// lines touched by the caret or the selection show their source with the
-/// syntax dimmed. The widget fills the space it is given and scrolls itself,
-/// so it must not be placed inside a scrollable or any other container that
-/// gives it unbounded height.
+/// Lines touched by the caret or the selection show their source with the
+/// syntax dimmed; every other line shows rendered markdown. The widget fills
+/// the space it is given and scrolls itself, so its parent gives it a bounded
+/// height: place it directly in a layout, outside any scrollable.
 ///
-/// The widget never changes the document itself: it publishes [`Action`]s
+/// Edits flow one way (Command pattern): the widget publishes [`Action`]s
 /// through [`on_action`](Self::on_action), and the application applies them
-/// with [`Document::perform`]. Without `on_action` it is read-only. It starts
-/// focused, so typing works without a click first.
+/// with [`Document::perform`]. With no `on_action` set the editor is
+/// read-only. It starts focused, so typing works from the first key press.
 pub struct LivePreview<'a, Message> {
     document: &'a Document,
     on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
@@ -66,7 +68,9 @@ pub struct LivePreview<'a, Message> {
 }
 
 impl<'a, Message> LivePreview<'a, Message> {
-    /// Creates a read-only live preview of `document` with 16 px text.
+    /// Starts a read-only editor with 16 px text and 16 px padding; chain
+    /// [`on_action`](Self::on_action) to make it editable.
+    #[must_use]
     pub fn new(document: &'a Document) -> Self {
         Self {
             document,
@@ -84,14 +88,15 @@ impl<'a, Message> LivePreview<'a, Message> {
         self
     }
 
-    /// Sets the body text size; headings scale from it.
+    /// Scales the whole editor: body text uses this size and headings scale
+    /// from it.
     #[must_use]
     pub fn text_size(mut self, size: impl Into<Pixels>) -> Self {
         self.text_size = size.into().0;
         self
     }
 
-    /// Sets the space between the widget's edges and the text.
+    /// Gives the text breathing room inside the widget's edges.
     #[must_use]
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.padding = padding.into();
@@ -118,7 +123,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// Makes sure line `index` is laid out for its current text and view,
-    /// reusing the cached layout when nothing it depends on changed.
+    /// reusing the cached layout while its inputs are unchanged.
     fn lay_out(&self, state: &mut State, index: usize) {
         let Some(look) = state.look else { return };
         if state.lines.len() != self.document.line_count() {
@@ -161,9 +166,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Scrolls so the caret's line is in view, moving as little as possible.
     fn bring_caret_into_view(&self, state: &mut State) {
         let caret_line = self.document.head().line;
-        if caret_line < state.top.line
-            || (caret_line == state.top.line && state.top.offset > 0.0)
-        {
+        if caret_line < state.top.line || (caret_line == state.top.line && state.top.offset > 0.0) {
             state.top = ScrollTop {
                 line: caret_line,
                 offset: 0.0,
@@ -234,24 +237,11 @@ impl<'a, Message> LivePreview<'a, Message> {
             let height = self.height(state, index);
             if point.y < top + height || index >= last {
                 let local = Point::new(point.x.max(0.0), (point.y - top).clamp(0.0, height - 1.0));
-                return self.position_in_line(state, index, local);
+                return position_in_line(state, index, local);
             }
             top += height;
             index += 1;
         }
-    }
-
-    /// Finds the position under `local`, given relative to line `index`'s
-    /// top-left corner. The line must be laid out.
-    fn position_in_line(&self, state: &State, index: usize, local: Point) -> Position {
-        let Some(laid) = &state.lines[index] else {
-            return Position::new(index, 0);
-        };
-        let shown = laid
-            .paragraph
-            .hit_test(local)
-            .map_or(laid.display.text().len(), |hit| hit.cursor());
-        Position::new(index, laid.display.to_source(shown))
     }
 
     /// Computes where moving the caret `steps` rows up or down lands, keeping
@@ -262,7 +252,11 @@ impl<'a, Message> LivePreview<'a, Message> {
         self.lay_out(state, head.line);
         let x = match state.goal_x {
             Some((position, x)) if position == head => x,
-            _ => caret_in_line(state.lines[head.line].as_ref()?, head.byte, &look).0.x,
+            _ => {
+                caret_in_line(state.lines[head.line].as_ref()?, head.byte, &look)
+                    .0
+                    .x
+            }
         };
         let mut position = head;
         for _ in 0..steps {
@@ -273,7 +267,14 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// Moves one visual row up or down from `from`, to horizontal position `x`.
-    fn row_step(&self, state: &mut State, from: Position, down: bool, x: f32, look: &Look) -> Position {
+    fn row_step(
+        &self,
+        state: &mut State,
+        from: Position,
+        down: bool,
+        x: f32,
+        look: &Look,
+    ) -> Position {
         self.lay_out(state, from.line);
         let Some(laid) = state.lines[from.line].as_ref() else {
             return from;
@@ -284,18 +285,18 @@ impl<'a, Message> LivePreview<'a, Message> {
         if down {
             let below = corner.y + row + 1.0;
             if below < line_height - 1.0 {
-                self.position_in_line(state, from.line, Point::new(x, below))
+                position_in_line(state, from.line, Point::new(x, below))
             } else if from.line + 1 < self.document.line_count() {
                 self.lay_out(state, from.line + 1);
-                self.position_in_line(state, from.line + 1, Point::new(x, 1.0))
+                position_in_line(state, from.line + 1, Point::new(x, 1.0))
             } else {
                 Position::new(from.line, self.document.line(from.line).len())
             }
         } else if corner.y > 1.0 {
-            self.position_in_line(state, from.line, Point::new(x, corner.y - 1.0))
+            position_in_line(state, from.line, Point::new(x, corner.y - 1.0))
         } else if from.line > 0 {
             let above = self.height(state, from.line - 1);
-            self.position_in_line(state, from.line - 1, Point::new(x, above - 1.0))
+            position_in_line(state, from.line - 1, Point::new(x, above - 1.0))
         } else {
             Position::default()
         }
@@ -332,7 +333,9 @@ impl<'a, Message> LivePreview<'a, Message> {
             Binding::SelectWord => self.publish(shell, Action::SelectWord),
             Binding::SelectLine => self.publish(shell, Action::SelectLine),
             Binding::SelectAll => self.publish(shell, Action::SelectAll),
-            Binding::Insert(character) => self.publish(shell, Action::Insert(character.to_string())),
+            Binding::Insert(character) => {
+                self.publish(shell, Action::Insert(character.to_string()));
+            }
             Binding::Enter => self.publish(shell, Action::Enter),
             Binding::Backspace => self.publish(shell, Action::Backspace),
             Binding::Delete => self.publish(shell, Action::Delete),
@@ -347,7 +350,13 @@ impl<'a, Message> LivePreview<'a, Message> {
 
     /// Turns a key-map motion into an action: text-only motions go to the
     /// document, vertical ones are resolved against the layout here.
-    fn apply_motion(&self, motion: KeyMotion, select: bool, state: &mut State, shell: &mut Shell<'_, Message>) {
+    fn apply_motion(
+        &self,
+        motion: KeyMotion,
+        select: bool,
+        state: &mut State,
+        shell: &mut Shell<'_, Message>,
+    ) {
         let text_motion = match motion {
             KeyMotion::Left => Motion::Left,
             KeyMotion::Right => Motion::Right,
@@ -360,9 +369,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             KeyMotion::Up | KeyMotion::Down | KeyMotion::PageUp | KeyMotion::PageDown => {
                 let page = state
                     .look
-                    .map_or(1, |look| (state.view_height / look.row_height()) as usize)
-                    .saturating_sub(1)
-                    .max(1);
+                    .map_or(1, |look| rows_per_page(state.view_height, &look));
                 let (down, steps) = match motion {
                     KeyMotion::Up => (false, 1),
                     KeyMotion::Down => (true, 1),
@@ -375,7 +382,13 @@ impl<'a, Message> LivePreview<'a, Message> {
                 return;
             }
         };
-        self.publish(shell, Action::Move { motion: text_motion, select });
+        self.publish(
+            shell,
+            Action::Move {
+                motion: text_motion,
+                select,
+            },
+        );
     }
 
     /// Returns the caret's rectangle in window coordinates, when its line is
@@ -404,7 +417,9 @@ impl<'a, Message> LivePreview<'a, Message> {
         if !state.is_focused {
             return InputMethod::Disabled;
         }
-        let row = state.look.map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
+        let row = state
+            .look
+            .map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
         let cursor = self
             .caret_rectangle(state, text_origin)
             .unwrap_or_else(|| Rectangle::new(text_origin, Size::new(CARET_WIDTH, row)));
@@ -419,9 +434,73 @@ impl<'a, Message> LivePreview<'a, Message> {
     fn text_origin(&self, bounds: Rectangle) -> Point {
         Point::new(bounds.x + self.padding.left, bounds.y + self.padding.top)
     }
+
+    /// Handles a left click at `point` (window coordinates): places the caret,
+    /// or selects a word or line on a double or triple click.
+    fn on_left_press(
+        &self,
+        state: &mut State,
+        point: Point,
+        origin: Point,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        state.is_focused = true;
+        let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
+        state.last_click = Some(click);
+        let position = self.position_at(state, point - (origin - Point::ORIGIN));
+        let (select, then) = match click.kind() {
+            mouse::click::Kind::Single => (state.modifiers.shift(), None),
+            mouse::click::Kind::Double => (false, Some(Action::SelectWord)),
+            mouse::click::Kind::Triple => (false, Some(Action::SelectLine)),
+        };
+        // Only a single click starts a drag selection.
+        state.is_dragging = then.is_none();
+        self.publish(shell, Action::MoveTo { position, select });
+        if let Some(action) = then {
+            self.publish(shell, action);
+        }
+        shell.capture_event();
+    }
+
+    /// Handles a key press through the standard text-editor key map.
+    fn on_key_press(
+        &self,
+        state: &mut State,
+        press: KeyPress,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if let Some(binding) = Binding::from_key_press(press) {
+            self.apply_binding(binding, state, clipboard, shell);
+            shell.capture_event();
+        }
+    }
+
+    /// Tracks input-method composition and inserts committed text.
+    fn on_input_method(
+        &self,
+        state: &mut State,
+        event: &input_method::Event,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        match event {
+            input_method::Event::Opened => state.preedit = Some(input_method::Preedit::new()),
+            input_method::Event::Preedit(content, selection) => {
+                state.preedit = Some(input_method::Preedit {
+                    content: content.clone(),
+                    selection: selection.clone(),
+                    text_size: Some(Pixels(self.text_size)),
+                });
+            }
+            input_method::Event::Commit(text) => self.publish(shell, Action::Insert(text.clone())),
+            input_method::Event::Closed => state.preedit = None,
+        }
+        shell.request_redraw();
+        shell.capture_event();
+    }
 }
 
-impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'a, Message> {
+impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -448,7 +527,8 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePrevi
 
         let text_width = (size.width - self.padding.x()).max(1.0);
         let look = Look::from_theme(&cosmic::theme::active(), self.text_size);
-        if state.text_width != text_width || state.look != Some(look) {
+        // Sub-pixel width changes don't change wrapping enough to re-shape.
+        if (state.text_width - text_width).abs() >= 0.5 || state.look != Some(look) {
             state.lines.clear();
             state.text_width = text_width;
             state.look = Some(look);
@@ -484,45 +564,33 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePrevi
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
         let origin = self.text_origin(bounds);
-        let to_text_area = |point: Point| Point::new(point.x - origin.x, point.y - origin.y);
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let Some(point) = cursor.position_over(bounds) else {
+                if let Some(point) = cursor.position_over(bounds) {
+                    self.on_left_press(state, point, origin, shell);
+                } else {
                     state.is_focused = false;
                     state.is_dragging = false;
-                    return;
-                };
-                state.is_focused = true;
-                let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
-                state.last_click = Some(click);
-                let position = self.position_at(state, to_text_area(point));
-                match click.kind() {
-                    mouse::click::Kind::Single => {
-                        let select = state.modifiers.shift();
-                        self.publish(shell, Action::MoveTo { position, select });
-                        state.is_dragging = true;
-                    }
-                    mouse::click::Kind::Double => {
-                        self.publish(shell, Action::MoveTo { position, select: false });
-                        self.publish(shell, Action::SelectWord);
-                    }
-                    mouse::click::Kind::Triple => {
-                        self.publish(shell, Action::MoveTo { position, select: false });
-                        self.publish(shell, Action::SelectLine);
-                    }
                 }
-                shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_dragging => {
-                let position = self.position_at(state, to_text_area(*position));
-                self.publish(shell, Action::MoveTo { position, select: true });
+                let position = self.position_at(state, *position - (origin - Point::ORIGIN));
+                self.publish(
+                    shell,
+                    Action::MoveTo {
+                        position,
+                        select: true,
+                    },
+                );
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.is_dragging = false;
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                let row = state.look.map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
+                let row = state
+                    .look
+                    .map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
                 let pixels = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_ROWS * row,
                     mouse::ScrollDelta::Pixels { y, .. } => -y,
@@ -553,26 +621,10 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePrevi
                         is_hovered: cursor.is_over(bounds),
                     },
                 };
-                if let Some(binding) = Binding::from_key_press(press) {
-                    self.apply_binding(binding, state, clipboard, shell);
-                    shell.capture_event();
-                }
+                self.on_key_press(state, press, clipboard, shell);
             }
             Event::InputMethod(event) if state.is_focused => {
-                match event {
-                    input_method::Event::Opened => state.preedit = Some(input_method::Preedit::new()),
-                    input_method::Event::Preedit(content, selection) => {
-                        state.preedit = Some(input_method::Preedit {
-                            content: content.clone(),
-                            selection: selection.clone(),
-                            text_size: Some(Pixels(self.text_size)),
-                        });
-                    }
-                    input_method::Event::Commit(text) => self.publish(shell, Action::Insert(text.clone())),
-                    input_method::Event::Closed => state.preedit = None,
-                }
-                shell.request_redraw();
-                shell.capture_event();
+                self.on_input_method(state, event, shell);
             }
             Event::Window(window::Event::RedrawRequested(_)) => {
                 shell.request_input_method(&self.input_method(state, origin));
@@ -597,15 +649,25 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePrevi
         let text_area = bounds.shrink(self.padding);
         let head = self.document.head();
         let selection = self.document.selection();
-        let is_composing = state.preedit.as_ref().is_some_and(|p| !p.content.is_empty());
+        let is_composing = state
+            .preedit
+            .as_ref()
+            .is_some_and(|p| !p.content.is_empty());
 
         renderer.with_layer(bounds, |renderer| {
             let mut top = text_area.y - state.top.offset;
             let mut index = state.top.line;
             while top < bounds.y + bounds.height {
-                let Some(Some(laid)) = state.lines.get(index) else { break };
+                let Some(Some(laid)) = state.lines.get(index) else {
+                    break;
+                };
                 let origin = Point::new(text_area.x, top);
-                let at = |rect: Rectangle| Rectangle::new(Point::new(origin.x + rect.x, origin.y + rect.y), rect.size());
+                let at = |rect: Rectangle| {
+                    Rectangle::new(
+                        Point::new(origin.x + rect.x, origin.y + rect.y),
+                        rect.size(),
+                    )
+                };
                 let runs = laid.display.runs();
 
                 for (span, run) in runs.iter().enumerate() {
@@ -619,23 +681,29 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePrevi
                 if let Some((start, end)) = selection
                     && (start.line..=end.line).contains(&index)
                 {
-                    let from = if index == start.line { laid.display.to_display(start.byte) } else { 0 };
+                    let from = if index == start.line {
+                        laid.display.to_display(start.byte)
+                    } else {
+                        0
+                    };
                     let to = if index == end.line {
                         laid.display.to_display(end.byte)
                     } else {
                         laid.display.text().len()
                     };
-                    for rect in laid
-                        .paragraph
-                        .highlight(0, (from, text::Affinity::After), (to, text::Affinity::Before))
-                    {
+                    for rect in laid.paragraph.highlight(
+                        0,
+                        (from, text::Affinity::After),
+                        (to, text::Affinity::Before),
+                    ) {
                         fill(renderer, at(rect), look.selection);
                     }
                     if index < end.line {
                         // Show that the line break is selected too.
                         let line_end = self.document.line(index).len();
                         let (corner, height) = caret_in_line(laid, line_end, &look);
-                        let marker = Rectangle::new(corner, Size::new(look.text_size * 0.4, height));
+                        let marker =
+                            Rectangle::new(corner, Size::new(look.text_size * 0.4, height));
                         fill(renderer, at(marker), look.selection);
                     }
                 }
@@ -663,7 +731,11 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePrevi
 
                 if state.is_focused && index == head.line && !is_composing {
                     let (corner, height) = caret_in_line(laid, head.byte, &look);
-                    fill(renderer, at(Rectangle::new(corner, Size::new(CARET_WIDTH, height))), look.caret);
+                    fill(
+                        renderer,
+                        at(Rectangle::new(corner, Size::new(CARET_WIDTH, height))),
+                        look.caret,
+                    );
                 }
 
                 top += laid.height;
@@ -698,8 +770,8 @@ impl<'a, Message: 'a> From<LivePreview<'a, Message>> for cosmic::Element<'a, Mes
 #[derive(Default)]
 struct State {
     is_focused: bool,
-    /// Laid-out lines by line index; `None` for lines not laid out (yet, or
-    /// any more).
+    /// Laid-out lines by line index; `None` marks a line outside the
+    /// laid-out window.
     lines: Vec<Option<LaidOutLine>>,
     /// Width the lines were laid out for.
     text_width: f32,
@@ -842,6 +914,32 @@ fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, 
         span = span.color(look.link);
     }
     span
+}
+
+/// Finds the position under `local`, given relative to line `index`'s top-left
+/// corner. Expects the line laid out; an unlaid line resolves to its start.
+fn position_in_line(state: &State, index: usize, local: Point) -> Position {
+    let Some(laid) = &state.lines[index] else {
+        return Position::new(index, 0);
+    };
+    let shown = laid
+        .paragraph
+        .hit_test(local)
+        .map_or(laid.display.text().len(), text::Hit::cursor);
+    Position::new(index, laid.display.to_source(shown))
+}
+
+/// How many body rows Page Up/Down moves: a view's worth less one row of
+/// overlap for context, and at least one.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "both heights are positive, and the quotient is a small row count"
+)]
+fn rows_per_page(view_height: f32, look: &Look) -> usize {
+    ((view_height / look.row_height()).floor() as usize)
+        .saturating_sub(1)
+        .max(1)
 }
 
 /// Returns the caret's top-left corner relative to its line's top-left corner,
