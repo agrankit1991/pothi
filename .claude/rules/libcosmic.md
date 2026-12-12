@@ -55,6 +55,7 @@ paths:
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.
 - Folder picker (the `xdg-portal` feature): `cosmic::dialog::file_chooser::open::Dialog::new().title(..).open_folder().await`, then `response.url().to_file_path()`.
 - Shortcuts: `keyboard::listen()` yields only key events no widget captured.
+- **Named icons come only from the COSMIC icon theme.** `icon::from_name(..)` looks in the theme from the COSMIC config (`Cosmic` when there is none, as on Hyprland), then in `Cosmic`; it never tries the desktop's own theme (Adwaita, Papirus). Without the `cosmic-icon-theme` package the lookup returns `None` and icon-only buttons draw blank. Headless tests see the same; `icon::from_name(name).path()` shows what resolved. Checked 2026-12-13.
 - Fluent (`i18n-embed`) wraps each argument in Unicode isolation marks (U+2068 to U+2069), so a right-to-left value cannot reorder the surrounding text. Tests expect them.
 
 ## Widgets
