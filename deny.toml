@@ -26,8 +26,8 @@ yanked = "deny"
 # them all whenever libcosmic moves in Cargo.lock; drop any that no longer
 # apply.
 ignore = [
-    { id = "RUSTSEC-2026-0186", reason = "unsound memmap2 0.8: xkbcommon 0.7 (iced_winit) maps the compositor's keymap with it and requires 0.8, below the fixed 0.9.11" },
-    { id = "RUSTSEC-2026-0253", reason = "unsound lru 0.16 (pop is not panic-safe): cryoglyph's glyph cache in iced_wgpu requires a version that excludes the fix" },
+    { id = "RUSTSEC-2026-0186", reason = "unsound memmap2 0.8 (range checks in advise_range and flush_range): xkbcommon 0.7 (iced_winit) requires 0.8, below the fixed 0.9.11, and only calls map_copy_read_only, so the flaw is unreachable (source checked 2026-12-13)" },
+    { id = "RUSTSEC-2026-0253", reason = "unsound lru 0.16 (pop is not panic-safe when a key's Drop panics): cryoglyph requires 0.16, below the fixed 0.18.2; its keys are cosmic-text's CacheKey, a Copy type with no Drop, so the flaw is unreachable (source checked 2026-12-13)" },
     { id = "RUSTSEC-2024-0436", reason = "unmaintained paste: a proc-macro of metal, the macOS GPU backend in wgpu-hal; Linux builds don't compile it" },
     { id = "RUSTSEC-2026-0192", reason = "unmaintained ttf-parser: the font parser under fontdb and cosmic-text, the whole text stack; needs upstream to migrate" },
     { id = "RUSTSEC-2026-0206", reason = "unmaintained rustybuzz: text shaping inside usvg, for SVG icons; needs upstream to migrate" },
