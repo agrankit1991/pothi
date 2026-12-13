@@ -126,6 +126,19 @@ impl VaultError {
         )
     }
 
+    /// Whether the failure is a recovery key that is not the vault's, so
+    /// the app asks again where anything else is reported.
+    #[must_use]
+    pub fn is_wrong_recovery_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Encryption {
+                source: EncryptionError::WrongRecoveryKey,
+                ..
+            }
+        )
+    }
+
     /// What went wrong, without naming what it happened to: for a log
     /// record about an encrypted vault, whose notes' names are secret.
     #[must_use]

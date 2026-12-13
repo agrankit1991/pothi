@@ -197,13 +197,16 @@ fn a_locked_vault_opens_again_with_its_password_or_recovery_key() {
     let recovered = Vault::recover(&folder, &typed).unwrap();
     assert_eq!(text_of(&recovered, "projects/Plan.md"), "the plan");
     assert_eq!(recovered, unlocked, "the same vault, opened twice");
+    let other_key = Vault::recover(&folder, &RecoveryKey::generate()).unwrap_err();
     assert!(matches!(
-        Vault::recover(&folder, &RecoveryKey::generate()),
-        Err(VaultError::Encryption {
+        other_key,
+        VaultError::Encryption {
             source: EncryptionError::WrongRecoveryKey,
             ..
-        })
+        }
     ));
+    assert!(other_key.is_wrong_recovery_key() && !other_key.is_wrong_password());
+    assert!(!wrong.is_wrong_recovery_key());
 
     recovered
         .set_password(&password("new words"), Stretching::Minimal)
@@ -374,4 +377,19 @@ fn files_of_another_vault_or_another_program_stay_out() {
     fs::copy(&theirs, &place).unwrap();
     let unread = vault.layout.contents(fs::read(&place).unwrap());
     assert_eq!(unread, Err(EncryptionError::WrongKey));
+}
+
+#[test]
+fn a_log_record_names_a_plain_vaults_entries_and_no_encrypted_ones() {
+    let note = path("projects/Plan.md");
+    let failure = VaultError::ReadOnly(note.to_string());
+
+    let (_home, sealed, _) = encrypted();
+    assert_eq!(sealed.log_name(&note), "an encrypted vault's entry");
+    assert_eq!(sealed.log_text(&failure), "is read-only");
+
+    let folder = TempDir::new().unwrap();
+    let plain = Vault::open(folder.path()).unwrap();
+    assert_eq!(plain.log_name(&note), "projects/Plan.md");
+    assert_eq!(plain.log_text(&failure), failure.to_string());
 }

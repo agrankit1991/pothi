@@ -547,16 +547,35 @@ impl Vault {
         Ok(file)
     }
 
-    /// Records that `what` happened to the entry at `path` because of
-    /// `error`, without stopping the work it happened in. An encrypted
-    /// vault's record names neither the entry nor any other.
-    fn warn(&self, path: &VaultPath, what: &str, error: &VaultError) {
+    /// How the entry at `path` is named in a log record: by its path in a
+    /// plain vault, and by no name in an encrypted one, whose names are
+    /// secret (D52). Every record about a vault's entry names it through
+    /// this.
+    #[must_use]
+    pub fn log_name<'a>(&self, path: &'a VaultPath) -> &'a str {
         if self.is_encrypted() {
-            let reason = error.without_subject();
-            tracing::warn!(target: "pothi::vault", "an encrypted vault's entry: {what}: {reason}");
+            "an encrypted vault's entry"
         } else {
-            tracing::warn!(target: "pothi::vault", "{path}: {what}: {error}");
+            path.as_str()
         }
+    }
+
+    /// How `error` reads in a log record: in full for a plain vault, and
+    /// without the entry it names for an encrypted one (D52).
+    #[must_use]
+    pub fn log_text(&self, error: &VaultError) -> String {
+        if self.is_encrypted() {
+            error.without_subject()
+        } else {
+            error.to_string()
+        }
+    }
+
+    /// Records that `what` happened to the entry at `path` because of
+    /// `error`, without stopping the work it happened in.
+    fn warn(&self, path: &VaultPath, what: &str, error: &VaultError) {
+        let (name, reason) = (self.log_name(path), self.log_text(error));
+        tracing::warn!(target: "pothi::vault", "{name}: {what}: {reason}");
     }
 
     /// What the file at `file` on disk holds, for the note at `path`.
