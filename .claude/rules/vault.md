@@ -38,6 +38,15 @@ paths:
 - **Deleting is moving to the desktop's trash** (the `trash` crate, freedesktop.org Trash specification), so it can be undone. A trash failure is `Trash`; nothing ever falls back to deleting for good.
 - The entry itself is renamed or trashed, never what a link points to, and every folder involved is resolved and checked when used, as for writes.
 
+## Versions (D53)
+
+- **Where:** `.pothi/versions/<note path>/<UTC moment>.md`, one folder per note named by the note's own path, one file per version named like `2026-12-13T21-04-05.123Z.md` (`version_name.rs`; hyphens for colons, which some file systems and sync tools refuse). `scan` and the watch leave the folder out because it is hidden.
+- **When (`version_schedule.rs`):** `write` keeps the text it replaces when the note's newest version is at least 5 minutes old (or the clock went back); `overwrite` always keeps it, since it may be another program's text Pothi never showed; `keep_version` keeps any text at once (the app uses it before taking in another program's change). Nothing is kept for an empty note, a new note, or a text equal to the newest version.
+- **Thinning, after each version kept:** every version under 14 days stays; under 90 days the newest of each UTC day; past that the newest of each Monday-to-Sunday week. Files whose names aren't version names are never deleted.
+- **Never at a note's expense:** a version that can't be kept or moved is logged (`pothi::vault`) and the save or rename goes on.
+- **Same safety as notes:** every folder from the vault down is checked to be a real folder, never a link (`Symlink`, `NotAFolder`), and the vault folder must still resolve where it was opened; folders are made `0700`, versions written atomically as `0600` and never replace another (a clash takes the next free millisecond). Reading a version refuses links, non-files and non-UTF-8.
+- **Renames move history:** `rename` moves the versions of the note, or of every note in a folder, to the new path; when the new path already has versions, the two histories join, and entries that would replace another stay where they were. The merge walks folders with a list, never recursion. Trashed and deleted notes keep their versions.
+
 ## Watching
 
 - `watch` never follows symbolic links (`with_follow_symlinks(false)`), so a link cannot extend the watch past the vault.

@@ -22,10 +22,12 @@ mod error;
 mod tree;
 mod vault;
 mod vault_path;
+mod version_name;
+mod version_schedule;
 mod watch;
 
 pub use error::{PathError, VaultError};
 pub use tree::{Entry, EntryKind, Tree};
-pub use vault::{Fingerprint, Note, Vault};
+pub use vault::{Fingerprint, Note, NoteVersion, Vault};
 pub use vault_path::VaultPath;
 pub use watch::VaultWatch;

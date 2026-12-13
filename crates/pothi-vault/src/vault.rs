@@ -178,6 +178,11 @@ impl Vault {
     /// Saves `text` as the note at `path` whatever is on disk now, creating
     /// the note when it is missing. Returns the new fingerprint.
     ///
+    /// The text it replaces is kept as a version first (D53), since it may
+    /// be another program's change Pothi never showed; [`write`](Self::write)
+    /// keeps it only when a version is due. A version that can't be kept is
+    /// logged and the save goes on.
+    ///
     /// The write is atomic: the text goes to a temporary file in the note's
     /// folder, is synced to disk, and replaces the note in one rename, so a
     /// crash leaves either the old note or the new one. The checks on the
@@ -209,6 +214,17 @@ impl Vault {
         let folder = self.folder_of(path)?;
         let target = folder.join(path.name());
         let existing = existing_note(path, &target)?;
+        // Kept before the slow write, so the checks below still run just
+        // before the rename. A version that can't be kept never stops the
+        // save: the note's own text matters more.
+        if existing.is_some()
+            && let Err(error) = self.keep_replaced(path, &target, text, expected.is_none())
+        {
+            tracing::warn!(
+                target: "pothi::vault",
+                "{path}: the text this save replaces was not kept as a version: {error}"
+            );
+        }
 
         let mut temporary = tempfile::Builder::new()
             .prefix(".")
@@ -281,7 +297,8 @@ impl Vault {
     }
 
     /// Renames the note or folder at `from` to `to`, which moves it when
-    /// `to` lies in another folder; a folder's contents go with it. Nothing
+    /// `to` lies in another folder; a folder's contents go with it, and so
+    /// do the versions kept of every note moved (D53). Nothing
     /// already at `to` is ever replaced, and the entry itself moves, never a
     /// file that a link points to.
     ///
@@ -309,6 +326,12 @@ impl Vault {
         })?;
         sync_folder(&source_folder);
         sync_folder(&target_folder);
+        if let Err(error) = self.move_versions(from, to) {
+            tracing::warn!(
+                target: "pothi::vault",
+                "the versions of {from} stay under its old path: {error}"
+            );
+        }
         Ok(())
     }
 
@@ -426,6 +449,10 @@ fn entry_path(item: &fs::DirEntry, folder: Option<&VaultPath>) -> Option<VaultPa
 fn io_at(path: &VaultPath) -> impl FnOnce(io::Error) -> VaultError + '_ {
     move |source| VaultError::io(path.as_str(), source)
 }
+
+mod versions;
+
+pub use versions::NoteVersion;
 
 #[cfg(test)]
 mod tests;

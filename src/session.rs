@@ -121,10 +121,14 @@ pub(crate) enum VaultWork {
         ticket: Ticket,
     },
     /// Read the open note again, to see whether another program changed or
-    /// deleted it.
+    /// deleted it. When it did, the text the editor shows is kept as a
+    /// version first (D53), since the change replaced it on disk.
     Check {
         /// The note.
         path: VaultPath,
+        /// The note as the editor shows it: its text, which matches the
+        /// note as last read or saved, and that fingerprint.
+        shown: Note,
         /// The request this answers.
         ticket: Ticket,
     },
@@ -169,14 +173,29 @@ impl VaultWork {
                 text_id,
                 result: vault.overwrite(&path, &text).map_err(failure),
             },
-            Self::Check { path, ticket } => Outcome::Checked {
+            Self::Check {
+                path,
+                shown,
                 ticket,
-                result: match vault.read(&path) {
+            } => {
+                let result = match vault.read(&path) {
                     Ok(note) => Ok(Some(note)),
                     Err(error) if error.is_not_found() => Ok(None),
                     Err(error) => Err(error.to_string()),
-                },
-            },
+                };
+                let replaced = match &result {
+                    Ok(Some(note)) => note.fingerprint != shown.fingerprint,
+                    Ok(None) => true,
+                    Err(_) => false,
+                };
+                if replaced && let Err(error) = vault.keep_version(&path, &shown.text) {
+                    tracing::warn!(
+                        target: "pothi::session",
+                        "{path}: the text another program replaced was not kept as a version: {error}"
+                    );
+                }
+                Outcome::Checked { ticket, result }
+            }
             Self::Change { change, ticket } => Outcome::Changed {
                 result: change.run(vault),
                 change,
@@ -601,8 +620,16 @@ impl Session {
         let note = self.note.clone()?;
         let ticket = self.next_ticket();
         let path = note.path.clone();
+        let shown = Note {
+            text: self.document.file_text(),
+            fingerprint: note.fingerprint,
+        };
         self.checking = Some(NoteCheck { ticket, note });
-        Some(Effect::Work(VaultWork::Check { path, ticket }))
+        Some(Effect::Work(VaultWork::Check {
+            path,
+            shown,
+            ticket,
+        }))
     }
 
     /// The change to files made since the last call, if any, so the shell

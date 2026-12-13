@@ -15,6 +15,9 @@ workspace = true
 # place: the atomic write. Already in the build through libcosmic.
 tempfile = "3.27"
 thiserror = "2"
+# Records versions that could not be kept or moved (D53), which never stop
+# a save or a rename. Already in the build through the app.
+tracing = "0.1"
 # A rename that refuses to replace an existing file (`renameat2` with
 # `RENAME_NOREPLACE`), so renaming or moving a note never overwrites
 # another. Already in the build through tempfile and libcosmic.

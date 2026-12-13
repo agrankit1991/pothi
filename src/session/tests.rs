@@ -1088,6 +1088,42 @@ fn a_clean_note_changed_elsewhere_reloads() {
 }
 
 #[test]
+fn the_text_another_program_replaces_or_deletes_is_kept_as_a_version() {
+    let (_folder, vault) = vault();
+    fs::write(vault.root().join("plan.md"), "plan\r\nline").unwrap();
+    let mut session = with_plan(&vault);
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let check = session.files_changed();
+    settle(&mut session, &vault, check);
+    let versions = |vault: &Vault| -> Vec<String> {
+        let note = path("plan.md");
+        vault
+            .versions(&note)
+            .unwrap()
+            .iter()
+            .map(|version| vault.read_version(&note, version).unwrap())
+            .collect()
+    };
+    // Kept as it was on disk, line breaks included.
+    assert_eq!(versions(&vault), ["plan\r\nline"]);
+    fs::remove_file(vault.root().join("plan.md")).unwrap();
+    let check = session.files_changed();
+    settle(&mut session, &vault, check);
+    assert_eq!(versions(&vault), ["theirs", "plan\r\nline"]);
+}
+
+#[test]
+fn a_version_that_cant_be_kept_never_stops_a_reload() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    fs::write(vault.root().join(".pothi"), "in the way").unwrap();
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    assert_eq!(session.document().text(), "theirs");
+}
+
+#[test]
 fn an_unchanged_note_is_left_as_it_is() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
@@ -1098,6 +1134,8 @@ fn an_unchanged_note_is_left_as_it_is() {
     let check = session.files_changed();
     assert_eq!(settle(&mut session, &vault, check), None);
     assert_eq!(session.document().text_id(), shown);
+    // The save kept "plan"; reading its own save back keeps nothing more.
+    assert_eq!(vault.versions(&path("plan.md")).unwrap().len(), 1);
 }
 
 #[test]
