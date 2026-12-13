@@ -4,7 +4,8 @@
 //! private items.
 
 use super::*;
-use pothi_vault::Entry;
+use crate::recent_notes::RecentNotes;
+use pothi_vault::{Entry, EntryKind, Tree};
 
 fn path(text: &str) -> VaultPath {
     VaultPath::new(text).unwrap()
@@ -48,14 +49,13 @@ fn offered(query: &str, tree: &Tree, recent: &RecentNotes, open: Option<&str>) -
     switcher.set_query(query.into());
     let open = open.map(path);
     let here = path("projects");
-    let sources = Sources {
+    let scope = Scope {
         tree,
         recent,
         open: open.as_ref(),
-        here: Some(&here),
     };
     switcher
-        .choices(sources)
+        .choices(scope, Some(&here))
         .into_iter()
         .map(|choice| match choice {
             Destination::Note(note) => note.as_str().to_owned(),

@@ -11,8 +11,9 @@ use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::note_lookup::Scope;
 use crate::note_status::NoteStatus;
-use crate::quick_switcher::{QuickSwitcher, Sources};
+use crate::quick_switcher::QuickSwitcher;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
@@ -852,12 +853,17 @@ impl Pothi {
             return Vec::new();
         };
         let here = self.explorer.working_folder(self.session.note());
-        switcher.choices(Sources {
+        switcher.choices(self.scope(), here.as_ref())
+    }
+
+    /// The notes a lookup chooses from: the vault's listing, with the notes
+    /// opened in this session and the open note.
+    fn scope(&self) -> Scope<'_> {
+        Scope {
             tree: self.explorer.tree(),
             recent: self.session.recent_notes(),
             open: self.session.note(),
-            here: here.as_ref(),
-        })
+        }
     }
 
     /// Closes the quick switcher and goes to its choice at `index`, or at
