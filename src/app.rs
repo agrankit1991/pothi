@@ -21,6 +21,7 @@ use crate::note_status::NoteStatus;
 use crate::press_sensor::press_sensor;
 use crate::quick_switcher::QuickSwitcher;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
+use crate::state_file::{self, LastPlace};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
@@ -66,6 +67,12 @@ pub(crate) struct Flags {
     pub(crate) config: Config,
     /// Why the config file couldn't be used, to tell the user.
     pub(crate) config_problem: Option<String>,
+    /// The vault and note open when Pothi last ran, reopened when `path`
+    /// is `None` (D49).
+    pub(crate) last_place: Option<LastPlace>,
+    /// Where to remember the vault and note open, for the next start;
+    /// `None` remembers nothing.
+    pub(crate) state_file: Option<PathBuf>,
 }
 
 /// A vault opened and listed in the background.
@@ -103,6 +110,10 @@ pub(crate) struct Pothi {
     keymap: Keymap,
     /// The keymap's shortcuts as the editor answers them.
     shortcuts: Shortcuts,
+    /// Where the vault and note open are remembered (D49).
+    state_file: Option<PathBuf>,
+    /// The place last remembered there, or read from there at start.
+    place_kept: Option<LastPlace>,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -237,6 +248,9 @@ pub(crate) enum Message {
     FilesChanged,
     /// The desktop showed an entry in its folder, or why it could not.
     ShownInFolder(Result<(), String>),
+    /// The vault and note open were remembered for the next start, or why
+    /// they could not be (D49).
+    PlaceKept(Result<(), String>),
     /// The vault could not be watched for changes, and why.
     WatchFailed(String),
 }
@@ -273,11 +287,15 @@ impl cosmic::Application for Pothi {
             links: LinkSuggestions::default(),
             keymap: Keymap::default(),
             shortcuts: Shortcuts::default(),
+            state_file: flags.state_file,
+            place_kept: flags.last_place.clone(),
         };
         pothi.apply_config(&flags.config, flags.config_problem);
-        let work = flags
-            .path
-            .map_or_else(Task::none, |path| pothi.start_at(&path));
+        let work = match (flags.path, flags.last_place) {
+            (Some(path), _) => pothi.start_at(&path),
+            (None, Some(place)) => pothi.resume(place),
+            (None, None) => Task::none(),
+        };
         let title = pothi.refresh_title();
         (pothi, Task::batch([work, title]))
     }
@@ -500,7 +518,15 @@ impl cosmic::Application for Pothi {
             Message::AutosaveTick => self.session.autosave(),
             Message::Go(direction) => self.session.go(direction),
             Message::Key(event) => return self.key_pressed(&event),
-            Message::FolderChosen(None) | Message::ShownInFolder(Ok(())) => None,
+            Message::FolderChosen(None)
+            | Message::ShownInFolder(Ok(()))
+            | Message::PlaceKept(Ok(())) => None,
+            Message::PlaceKept(Err(error)) => {
+                // Losing the place costs a click at the next start, so the
+                // user is not interrupted.
+                tracing::warn!(target: "pothi::app", %error, "the vault and note open couldn't be remembered");
+                None
+            }
             Message::OpenSwitcher => return self.open_switcher(),
             Message::Switcher(event) => return self.follow_switcher(event),
             Message::NewNote => {
@@ -586,10 +612,7 @@ impl Pothi {
         // parent: a typo such as `pothi ~/nwe.md` would otherwise scan the
         // whole home folder as a vault.
         match std::fs::metadata(path) {
-            Ok(found) if found.is_dir() => {
-                let effect = self.session.request(Intent::OpenVault(path.to_path_buf()));
-                return self.finish(effect);
-            }
+            Ok(found) if found.is_dir() => return self.open_vault_at(path.to_path_buf(), None),
             Ok(found) if found.is_file() => {}
             Ok(_) => {
                 let shown = path.display().to_string();
@@ -605,16 +628,65 @@ impl Pothi {
         let Some(folder) = path.parent() else {
             return Task::none();
         };
-        match self
-            .session
-            .request(Intent::OpenVault(folder.to_path_buf()))
-        {
+        self.open_vault_at(folder.to_path_buf(), Some(path))
+    }
+
+    /// Reopens the vault and note Pothi had open when it last ran (D49). A
+    /// vault that is gone is reported and the welcome note stays; it is
+    /// still remembered, so a vault on a disk that is not plugged in opens
+    /// again once it is. A note that is gone is passed over quietly, and
+    /// the vault opens with no note.
+    fn resume(&mut self, place: LastPlace) -> Task<Message> {
+        let folder = place.vault.display().to_string();
+        let problem = match std::fs::metadata(&place.vault) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some(VaultError::NotAFolder(folder.clone()).to_string()),
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(reason) = problem {
+            self.session
+                .fail(fl!("reopen-failed", folder = folder, reason = reason));
+            return Task::none();
+        }
+        let note = place
+            .note
+            .map(|note| place.vault.join(note.as_str()))
+            .filter(|path| path.is_file());
+        self.open_vault_at(place.vault, note)
+    }
+
+    /// Opens `folder` as the vault in the background, then `note` in it
+    /// when one is given (a path inside `folder`).
+    fn open_vault_at(&mut self, folder: PathBuf, note: Option<PathBuf>) -> Task<Message> {
+        match self.session.request(Intent::OpenVault(folder)) {
             Some(Effect::OpenVault { folder, ticket }) => Task::batch([
-                open_in_background(folder, ticket, Some(path)),
+                open_in_background(folder, ticket, note),
                 self.refresh_title(),
             ]),
             effect => self.finish(effect),
         }
+    }
+
+    /// Remembers the vault and note open in the state file (D49) when they
+    /// changed, writing in the background. Nothing is remembered while no
+    /// vault is open, so a vault that is missing for now is tried again at
+    /// the next start.
+    fn keep_place(&mut self) -> Task<Message> {
+        let (Some(file), Some(vault)) = (&self.state_file, &self.vault) else {
+            return Task::none();
+        };
+        let place = LastPlace {
+            vault: vault.root().to_path_buf(),
+            note: self.session.note().cloned(),
+        };
+        if self.place_kept.as_ref() == Some(&place) {
+            return Task::none();
+        }
+        self.place_kept = Some(place.clone());
+        let file = file.clone();
+        in_background(move || {
+            Message::PlaceKept(state_file::save(&file, &place).map_err(|error| error.to_string()))
+        })
     }
 
     /// Carries out the session's effect, if any, and keeps the title current.
@@ -628,7 +700,7 @@ impl Pothi {
             Some(Effect::Exit) => cosmic::iced::exit(),
             None => Task::none(),
         };
-        Task::batch([work, self.refresh_title()])
+        Task::batch([work, self.refresh_title(), self.keep_place()])
     }
 
     /// Switches to a vault opened in the background, if the session still

@@ -11,11 +11,6 @@ fn log_text(folder: &Path, name: &str) -> String {
 }
 
 #[test]
-fn the_log_folder_is_pothis_own() {
-    assert!(folder().is_some_and(|folder| folder.ends_with("pothi")));
-}
-
-#[test]
 fn kept_records_reach_the_file_bridged_ones_too_and_the_filter_holds_back_the_rest() {
     let temporary = tempfile::tempdir().unwrap();
     let folder = temporary.path().join("state/pothi");

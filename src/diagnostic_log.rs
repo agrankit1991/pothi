@@ -40,16 +40,6 @@ const PREVIOUS_FILE_NAME: &str = "pothi.log.1";
 /// one problem, while the two files together never pass 8 MiB.
 pub(crate) const FILE_CAP: u64 = 4 * 1024 * 1024;
 
-/// The folder the log file lives in: `pothi` in the user's state folder
-/// (`$XDG_STATE_HOME`, by default `~/.local/state`), or in the local data
-/// folder on platforms that have no state folder. `None` when the platform
-/// has neither.
-pub(crate) fn folder() -> Option<PathBuf> {
-    dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .map(|base| base.join("pothi"))
-}
-
 /// Starts the log for the whole process, as early in `main` as can be, so
 /// everything after it is recorded: records the filter keeps go to
 /// `terminal` (standard error in the app) and the log file in `folder`;

@@ -26,15 +26,16 @@ mod press_sensor;
 mod quick_switcher;
 mod recent_notes;
 mod session;
+mod state_file;
 
 use cosmic::iced::{Limits, Size};
 use std::path::PathBuf;
 
 fn main() -> cosmic::iced::Result {
     let setting = std::env::var(diagnostic_log::FILTER_VARIABLE).ok();
-    let folder = diagnostic_log::folder();
+    let state_folder = state_file::folder();
     if let Err(error) =
-        diagnostic_log::start(setting.as_deref(), folder.as_deref(), std::io::stderr)
+        diagnostic_log::start(setting.as_deref(), state_folder.as_deref(), std::io::stderr)
     {
         eprintln!("pothi: the diagnostic log couldn't start: {error}");
     }
@@ -47,10 +48,18 @@ fn main() -> cosmic::iced::Result {
         // itself once the note is safe.
         .exit_on_close(false);
     let (config, config_problem) = config_file::load(config_file::path().as_deref());
+    let state_file = state_folder.as_deref().map(state_file::path);
+    // A folder or note named on the command line is opened instead.
+    let last_place = path
+        .is_none()
+        .then(|| state_file.as_deref().and_then(state_file::load))
+        .flatten();
     let flags = app::Flags {
         path,
         config,
         config_problem,
+        last_place,
+        state_file,
     };
     cosmic::app::run::<app::Pothi>(settings, flags)
 }

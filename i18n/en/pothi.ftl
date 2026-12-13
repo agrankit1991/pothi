@@ -85,3 +85,6 @@ backlink-count = { $count ->
     [one] { $count } backlink
    *[other] { $count } backlinks
 }
+
+# Reopening the last vault at start (D49)
+reopen-failed = { $folder } couldn't be reopened: { $reason }

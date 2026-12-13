@@ -62,6 +62,27 @@ fn start_with(path: Option<PathBuf>, config: Config, problem: Option<String>) ->
         path,
         config,
         config_problem: problem,
+        last_place: None,
+        state_file: None,
+    };
+    let (mut pothi, task) = Pothi::init(Core::default(), flags);
+    drive(&mut pothi, task);
+    pothi
+}
+
+/// Starts Pothi as it starts with nothing on the command line or with
+/// `path`: with `last_place` read from the state file at `state_file`.
+fn start_remembering(
+    path: Option<PathBuf>,
+    last_place: Option<LastPlace>,
+    state_file: Option<PathBuf>,
+) -> Pothi {
+    let flags = Flags {
+        path,
+        config: Config::default(),
+        config_problem: None,
+        last_place,
+        state_file,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -2032,4 +2053,121 @@ fn every_press_and_touch_is_reported_and_nothing_else() {
     ] {
         assert!(pointer_press(event, event::Status::Ignored, id).is_none());
     }
+}
+
+/// The place of `note` (if any) in the vault in `folder`.
+fn place_in(folder: &Path, note: Option<&str>) -> LastPlace {
+    LastPlace {
+        vault: folder.to_path_buf(),
+        note: note.map(|note| VaultPath::new(note).unwrap()),
+    }
+}
+
+#[test]
+fn the_last_place_reopens_with_its_note() {
+    let folder = notes();
+    let place = place_in(folder.path(), Some("projects/old.md"));
+    let pothi = start_remembering(None, Some(place), None);
+    assert!(pothi.vault.is_some());
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.error(), None);
+}
+
+#[test]
+fn a_gone_note_leaves_the_vault_open_without_a_word() {
+    let folder = notes();
+    let place = place_in(folder.path(), Some("gone.md"));
+    let pothi = start_remembering(None, Some(place), None);
+    assert!(pothi.vault.is_some());
+    assert_eq!(open_note(&pothi), None);
+    assert_eq!(pothi.session.error(), None);
+}
+
+#[test]
+fn a_gone_vault_is_reported_and_the_welcome_note_stays() {
+    let folder = notes();
+    for (vault, reason) in [
+        (folder.path().join("unplugged"), "No such file or directory"),
+        (folder.path().join("plan.md"), "is not a folder"),
+    ] {
+        let place = place_in(&vault, None);
+        let pothi = start_remembering(None, Some(place), None);
+        assert!(pothi.vault.is_none());
+        let error = pothi.session.error().expect("the problem is reported");
+        assert!(error.contains("couldn't be reopened"), "{error}");
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn a_folder_on_the_command_line_wins_over_the_last_place() {
+    let remembered = notes();
+    let named = TempDir::new().unwrap();
+    fs::write(named.path().join("named.md"), "named").unwrap();
+    let place = place_in(remembered.path(), Some("plan.md"));
+    let pothi = start_remembering(Some(named.path().to_path_buf()), Some(place), None);
+    assert_eq!(listed(&pothi), [("named".into(), 0)]);
+    assert_eq!(open_note(&pothi), None);
+}
+
+#[test]
+fn the_open_vault_and_note_are_remembered_as_they_change() {
+    let folder = notes();
+    let state = TempDir::new().unwrap();
+    let file = state.path().join("pothi/state.toml");
+    // Nothing is remembered while no vault is open.
+    start_remembering(None, None, Some(file.clone()));
+    assert!(!file.exists());
+
+    let mut pothi = start_remembering(Some(folder.path().to_path_buf()), None, Some(file.clone()));
+    let root = pothi.vault.as_ref().unwrap().root().to_path_buf();
+    assert_eq!(state_file::load(&file), Some(place_in(&root, None)));
+    select(&mut pothi, "plan");
+    assert_eq!(
+        state_file::load(&file),
+        Some(place_in(&root, Some("plan.md")))
+    );
+    // The same place is not written again.
+    fs::remove_file(&file).unwrap();
+    send(&mut pothi, Message::DismissError);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_place_that_cant_be_remembered_bothers_no_one() {
+    let folder = notes();
+    let state = TempDir::new().unwrap();
+    // A folder in the file's place makes every save fail.
+    let file = state.path().join("state.toml");
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("inside"), "").unwrap();
+    let pothi = start_remembering(Some(folder.path().to_path_buf()), None, Some(file));
+    assert!(pothi.vault.is_some());
+    assert_eq!(pothi.session.error(), None);
+}
+
+#[test]
+fn the_status_bar_shows_a_save_on_its_way() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    type_text(&mut pothi, "my ");
+    // The save is asked for but not yet carried out.
+    assert!(pothi.session.save().is_some());
+    assert!(footer_shows(&pothi, "Saving"));
+}
+
+#[test]
+fn the_new_folder_dialog_says_what_it_makes() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::NewFolder);
+    assert!(dialog_shows(&pothi, "New folder"));
+}
+
+#[test]
+fn the_runtime_reaches_the_apps_own_core() {
+    let mut pothi = start(None);
+    pothi.core_mut().set_show_context(true);
+    assert!(pothi.core().show_context());
+    assert!(pothi.core.show_context());
 }
