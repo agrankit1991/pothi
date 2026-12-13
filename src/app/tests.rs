@@ -1763,6 +1763,30 @@ fn a_note_dragged_into_the_open_note_is_linked_where_it_lands() {
 }
 
 #[test]
+fn an_image_dragged_into_the_open_note_is_embedded_and_shown() {
+    let folder = notes();
+    fs::write(folder.path().join("shot.png"), png(4)).unwrap();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    // A press on an image's row starts watching for a drag, as on a note's.
+    let messages = click_row(&pothi, "shot.png");
+    assert!(
+        matches!(
+            &messages[..],
+            [Message::TreeDrag(TreeDrag::Pressed(pressed)), Message::EntryClicked(_)]
+                if pressed.as_str() == "shot.png"
+        ),
+        "{messages:?}"
+    );
+    drag(&mut pothi, "shot.png");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 4))),
+    );
+    assert_eq!(pothi.session.document().text(), "plan![[shot.png]]");
+    assert_eq!(embeds_shown(&pothi), ["4x1"]);
+}
+
+#[test]
 fn the_open_notes_editor_takes_the_drop_only_while_a_note_is_dragged() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().join("plan.md")));

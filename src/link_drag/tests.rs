@@ -30,6 +30,13 @@ fn a_dropped_note_is_linked_where_the_pointer_let_go_and_the_caret_follows() {
 }
 
 #[test]
+fn a_dropped_image_is_embedded_by_its_name_and_extension() {
+    let index = Index::new([(path("pics/shot.png"), ""), (path("daily/today.md"), "")]);
+    let document = dropped("a b", "pics/shot.png", Position::new(0, 2), &index);
+    assert_eq!(document.text(), "a ![[shot.png]]b");
+}
+
+#[test]
 fn notes_of_the_same_name_are_told_apart_by_their_folders() {
     let index = Index::new([
         (path("projects/plan.md"), ""),

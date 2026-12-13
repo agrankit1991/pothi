@@ -160,18 +160,19 @@ impl menu::Action for EntryAction {
     }
 }
 
-/// The steps of dragging a note from the file tree into the open note to
-/// link it (D46).
+/// The steps of dragging a note or image from the file tree into the open
+/// note to link or embed it (D46, D55).
 #[derive(Debug, Clone)]
 pub(crate) enum TreeDrag {
-    /// The user pressed a note in the file tree, which may become a drag.
+    /// The user pressed a note or image in the file tree, which may become
+    /// a drag.
     Pressed(VaultPath),
-    /// The pointer moved, to this point in the window, while a note was
+    /// The pointer moved, to this point in the window, while a file was
     /// pressed.
     Moved(f32, f32),
     /// The left button came up, ending any press or drag.
     Released,
-    /// The user let go of a dragged note over the open note, at this
+    /// The user let go of a dragged file over the open note, at this
     /// position.
     Dropped(Position),
 }
@@ -1319,7 +1320,7 @@ impl Pothi {
     /// that undoes in one step.
     fn follow_link_drag(&mut self, step: TreeDrag) {
         match step {
-            TreeDrag::Pressed(note) => self.link_drag = Some(LinkDrag::pressed(note)),
+            TreeDrag::Pressed(file) => self.link_drag = Some(LinkDrag::pressed(file)),
             TreeDrag::Moved(x, y) => {
                 if let Some(drag) = &mut self.link_drag {
                     drag.moved((x, y));
@@ -1374,7 +1375,7 @@ impl Pothi {
             .width(Length::Fill)
             .class(row_class(is_highlighted))
             .on_press(Message::EntryClicked(entry.clone()));
-        if entry.kind == EntryKind::Note {
+        if matches!(entry.kind, EntryKind::Note | EntryKind::Image) {
             row = row.on_press_down(Message::TreeDrag(TreeDrag::Pressed(entry.path.clone())));
         }
         let row = Element::from(row).map(cosmic::Action::App);
