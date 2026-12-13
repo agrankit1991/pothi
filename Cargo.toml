@@ -115,9 +115,6 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
     "std",
     "tracing-log",
 ] }
-# Reads the file:// addresses a drag of files carries (D40). Already in the
-# tree through libcosmic.
-url = "2.5"
 
 [dev-dependencies]
 # Checks that records from crates using the log facade reach the log.

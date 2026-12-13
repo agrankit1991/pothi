@@ -7,7 +7,7 @@
 //! so a session started from the app launcher leaves a record too. The
 //! `POTHI_LOG` environment variable chooses which records are kept, in
 //! `tracing-subscriber`'s filter syntax (`POTHI_LOG=debug`,
-//! `POTHI_LOG=warn,libcosmic::widget::dnd_destination=trace`); without it,
+//! `POTHI_LOG=warn,pothi::session=debug`); without it,
 //! warnings and errors are kept. Records from crates that use the `log`
 //! facade, libcosmic among them, are bridged in. Pothi never logs note
 //! contents.
