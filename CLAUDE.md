@@ -3,7 +3,7 @@
 > **Context**
 > - **What this is:** the standing instructions for every Claude Code session on Pothi, a pure-Rust markdown notes app in the spirit of Obsidian, built on libcosmic for the COSMIC desktop.
 > - **Why it exists:** so each session, on any machine, works to the same enterprise-grade bar and knows the project's shape without re-deriving it.
-> - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `markdown-dialect.md` (for `crates/pothi-markdown/`), `vault.md` (for `crates/pothi-vault/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
+> - **How the rules are organised:** this file holds what every session needs. Detailed standards live in `.claude/rules/` and load only when matching files are touched: `rust-code.md`, `design.md`, `libcosmic.md` (for `.rs`), `security.md` (for `.rs`, manifests, `Cargo.lock`, `deny.toml`), `editor.md` (for `crates/pothi-editor/`), `index.md` (for `crates/pothi-index/`), `markdown-dialect.md` (for `crates/pothi-markdown/`), `vault.md` (for `crates/pothi-vault/`), `markdown-docs.md` (for `.md`). Decisions and their reasons live in `docs/decisions.md`.
 > - **Status:** the live-preview editor spike passed (`docs/editor-spike.md`); vault basics are built (D16, D18): open a folder, a file tree in the navigation bar, open and switch notes, Ctrl+S, undo (D19), and an unsaved-changes guard, hardened after an independent review (D20); the editor (D21) and the quality gates (D22) were reviewed too. Notes as files (D23) is built: create, rename, move and trash from the header and the tree's menu (D26, all confirmed by the user in a real window on 2026-12-13), the vault opens in the background (D27), and a file watcher follows changes made by other programs (D28, not yet tried in a real window). Next: the index and links (D29). All quality gates run through `just check`. Every file is Pothi's own work; nothing from the unlicensed COSMIC template remains (D12).
 > - **Last updated:** 2026-12-13.
 
@@ -13,6 +13,7 @@
 |---|---|
 | `src/` | The app. Its functional core: `session.rs` (the open note, saving, the unsaved-changes guard, changes to files, as effects), `file_change.rs` (a change to the vault's files and where paths end up), `file_form.rs` (the file dialog's state and name checks), `explorer.rs` (the file tree's listing, open folders, the selected folder and scans). `app.rs` is the libcosmic shell (navigation bar and its menu, header buttons, dialogs, background work, the vault's watch) |
 | `crates/pothi-editor/` | The live-preview editor: `Document` model with its undo `History`, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
+| `crates/pothi-index/` | The index: every note's outline as a snapshot read from the vault, which note each link points to (`resolve`), and backlinks (D32); a timing probe in `benches/` |
 | `crates/pothi-markdown/` | Pothi's markdown dialect: the one parser setup (`parse`) the editor and the index share, with `pulldown-cmark` re-exported (no other crate may depend on the parser directly, D30), and `outline`: a note's headings, links and tags (D31) |
 | `crates/pothi-vault/` | The vault: a folder of notes, listed as a `Tree`, read, and written atomically with conflict checks; paths confined by `VaultPath`; watched for changes other programs make (`VaultWatch`) |
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
@@ -39,7 +40,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 | Tests | `just test`; with the coverage gate: `just coverage` |
 | Run | `just run`; `just run path/to/folder` opens it as the vault; `just run path/to/note.md` opens the note in its folder |
 | Turn on the pre-push hook (once per clone) | `just install-hooks` |
-| Timing probes | `cargo bench -p pothi-editor` (prints timings, asserts nothing) |
+| Timing probes | `cargo bench -p pothi-editor`, `cargo bench -p pothi-index` (print timings, assert nothing) |
 | Render the editor to PNGs | `cargo run -p pothi-editor --example snapshots` (to `target/snapshots/`) |
 
 `just` alone lists every recipe. Raw cargo commands always take `--workspace`, so libcosmic compiles once with one feature set. The main machine has no rustup (Arch's `rust` package), so `rust-toolchain.toml` would be ignored there, and `just coverage` points cargo-llvm-cov at the system LLVM, whose version matches rustc's.

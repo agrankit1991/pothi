@@ -3980,6 +3980,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pothi-index"
+version = "0.1.0"
+dependencies = [
+ "pothi-markdown",
+ "pothi-vault",
+ "tempfile",
+]
+
+[[package]]
 name = "pothi-markdown"
 version = "0.1.0"
 dependencies = [

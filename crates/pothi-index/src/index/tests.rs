@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Unit tests for `index.rs`. As its child module they reach its private
+//! items.
+
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+fn path(text: &str) -> VaultPath {
+    VaultPath::new(text).unwrap()
+}
+
+/// An index of notes given as (path, text).
+fn index(notes: &[(&str, &str)]) -> Index {
+    Index::new(notes.iter().map(|&(note, text)| (path(note), text)))
+}
+
+/// Which note `target` resolves to from `from`, as text.
+fn resolved<'a>(index: &'a Index, target: &str, from: &str) -> Option<&'a str> {
+    index.resolve(target, &path(from)).map(VaultPath::as_str)
+}
+
+#[test]
+fn a_name_finds_its_note_wherever_it_is_in_any_letter_case() {
+    let index = index(&[("projects/Plan.md", ""), ("Home.md", "")]);
+    assert_eq!(
+        resolved(&index, "Plan", "Home.md"),
+        Some("projects/Plan.md")
+    );
+    assert_eq!(
+        resolved(&index, "plan.MD", "Home.md"),
+        Some("projects/Plan.md")
+    );
+    assert_eq!(
+        resolved(&index, "projects/plan", "Home.md"),
+        Some("projects/Plan.md")
+    );
+    assert_eq!(resolved(&index, "Missing", "Home.md"), None);
+    assert_eq!(resolved(&index, "ojects/Plan", "Home.md"), None);
+    assert_eq!(resolved(&index, "Diagram.png", "Home.md"), None);
+}
+
+#[test]
+fn relative_and_top_level_paths_come_before_names() {
+    let index = index(&[
+        ("a/Plan.md", ""),
+        ("a/b/Plan.md", ""),
+        ("Plan.md", ""),
+        ("a/b/Note.md", ""),
+    ]);
+    // From a/b: the relative path wins over the top-level one.
+    assert_eq!(resolved(&index, "Plan", "a/b/Note.md"), Some("a/b/Plan.md"));
+    assert_eq!(
+        resolved(&index, "../Plan.md", "a/b/Note.md"),
+        Some("a/Plan.md")
+    );
+    // A path from the vault's top.
+    assert_eq!(resolved(&index, "a/Plan", "a/b/Note.md"), Some("a/Plan.md"));
+    // Climbing above the vault falls back to the name.
+    assert_eq!(
+        resolved(&index, "../../../Plan", "a/b/Note.md"),
+        Some("a/b/Plan.md")
+    );
+}
+
+#[test]
+fn among_notes_of_one_name_the_same_folder_then_the_shortest_path_wins() {
+    let index = index(&[
+        ("x/deep/Topic.md", ""),
+        ("y/Topic.md", ""),
+        ("z/Topic.md", ""),
+        ("x/deep/Here.md", ""),
+        ("Top.md", ""),
+    ]);
+    assert_eq!(
+        resolved(&index, "Topic", "x/deep/Here.md"),
+        Some("x/deep/Topic.md")
+    );
+    assert_eq!(resolved(&index, "Topic", "Top.md"), Some("y/Topic.md"));
+}
+
+#[test]
+fn the_letter_case_written_wins_over_another() {
+    let index = index(&[
+        ("plan.md", ""),
+        ("Plan.md", ""),
+        ("x/Idea.md", ""),
+        ("y/idea.md", ""),
+    ]);
+    assert_eq!(resolved(&index, "Plan", "plan.md"), Some("Plan.md"));
+    assert_eq!(resolved(&index, "plan", "Plan.md"), Some("plan.md"));
+    assert_eq!(resolved(&index, "idea", "plan.md"), Some("y/idea.md"));
+}
+
+#[test]
+fn an_empty_target_is_the_linking_note_itself() {
+    let index = index(&[("Plan.md", "")]);
+    assert_eq!(resolved(&index, "", "Plan.md"), Some("Plan.md"));
+    assert_eq!(resolved(&index, "", "Gone.md"), None);
+}
+
+#[test]
+fn backlinks_list_links_from_other_notes_in_path_order() {
+    let index = index(&[
+        ("b.md", "[[Plan]] and again [[plan#Steps]]"),
+        ("a.md", "see [plan](Plan.md) and [[Other]]"),
+        ("Plan.md", "[[#Steps]] [[Plan]]"),
+        ("Other.md", ""),
+    ]);
+    let backlinks = index.backlinks(&path("Plan.md"));
+    let found: Vec<(&str, &str)> = backlinks
+        .iter()
+        .map(|backlink| (backlink.from.as_str(), backlink.link.target.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [("a.md", "Plan.md"), ("b.md", "Plan"), ("b.md", "plan")]
+    );
+    assert_eq!(backlinks[2].link.heading.as_deref(), Some("Steps"));
+    assert_eq!(
+        index.backlinks(&path("Missing.md")),
+        [] as [Backlink<'_>; 0]
+    );
+}
+
+#[test]
+fn reading_a_vault_indexes_every_note_even_one_that_is_not_text() {
+    let folder = TempDir::new().unwrap();
+    fs::create_dir_all(folder.path().join("projects")).unwrap();
+    fs::write(folder.path().join("Home.md"), "[[Plan]] [[Binary]]").unwrap();
+    fs::write(folder.path().join("projects/Plan.md"), "# Plan").unwrap();
+    fs::write(folder.path().join("Binary.md"), [0xff, 0xfe]).unwrap();
+    let vault = Vault::open(folder.path()).unwrap();
+    let index = Index::read(&vault, &vault.scan().unwrap());
+    assert_eq!(index.backlinks(&path("projects/Plan.md")).len(), 1);
+    assert_eq!(index.backlinks(&path("Binary.md")).len(), 1);
+}

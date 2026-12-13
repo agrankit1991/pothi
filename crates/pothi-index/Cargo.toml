@@ -1,0 +1,24 @@
+[package]
+name = "pothi-index"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's index: what every note holds and how notes link to each other"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pothi-markdown = { workspace = true }
+pothi-vault = { workspace = true }
+
+# Timing probe: a plain program (no bench harness, so stable Rust runs it)
+# that prints measurements. `cargo bench -p pothi-index` builds it optimised.
+[[bench]]
+name = "reading"
+harness = false
+
+[dev-dependencies]
+tempfile = "3.27"
