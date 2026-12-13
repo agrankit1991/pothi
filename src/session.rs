@@ -30,11 +30,11 @@
 
 use crate::file_change::FileChange;
 use crate::fl;
-use crate::link_update::{LinkReport, LinkUpdate, notes_in, update_links};
+use crate::link_update::{LinkReport, LinkUpdate, files_in, update_links};
 use crate::navigation_history::{Direction, NavigationHistory};
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
-use pothi_index::NoteMoves;
+use pothi_index::FileMoves;
 use pothi_markdown::{Link, outline};
 use pothi_vault::{Fingerprint, Note, Vault, VaultError, VaultPath};
 use std::collections::VecDeque;
@@ -217,14 +217,14 @@ impl VaultWork {
                 open_note,
                 ticket,
             } => {
-                let notes = change.moves_notes().then(|| notes_in(vault)).flatten();
+                let files = change.moves_files().then(|| files_in(vault)).flatten();
                 let result = change.run(vault);
-                let links = match (&result, notes) {
-                    (Ok(()), Some(notes)) => {
-                        let moves = NoteMoves::new(notes.iter().cloned(), |note| {
-                            change.follow(note).unwrap_or_else(|| note.clone())
+                let links = match (&result, files) {
+                    (Ok(()), Some(files)) => {
+                        let moves = FileMoves::new(files.iter().cloned(), |file| {
+                            change.follow(file).unwrap_or_else(|| file.clone())
                         });
-                        Some(update_links(vault, &notes, moves, open_note.as_ref()))
+                        Some(update_links(vault, &files, moves, open_note.as_ref()))
                     }
                     _ => None,
                 };

@@ -42,9 +42,9 @@ impl FileChange {
         .map_err(|error| error.to_string())
     }
 
-    /// Whether the change moves notes, and so may turn links elsewhere
-    /// (D54): a rename.
-    pub(crate) fn moves_notes(&self) -> bool {
+    /// Whether the change moves files (notes, images, folders holding
+    /// them), and so may turn links elsewhere (D54): a rename.
+    pub(crate) fn moves_files(&self) -> bool {
         matches!(self, Self::Rename { .. })
     }
 

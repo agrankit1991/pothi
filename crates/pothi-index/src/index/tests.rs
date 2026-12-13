@@ -138,6 +138,64 @@ fn reading_a_vault_indexes_every_note_even_one_that_is_not_text() {
 }
 
 #[test]
+fn reading_a_vault_indexes_its_images_without_reading_them() {
+    let folder = TempDir::new().unwrap();
+    fs::create_dir_all(folder.path().join("pics")).unwrap();
+    fs::write(folder.path().join("Home.md"), "![[Shot.png]]").unwrap();
+    fs::write(folder.path().join("pics/Shot.png"), "[[Home]]").unwrap();
+    let vault = Vault::open(folder.path()).unwrap();
+    let index = Index::read(&vault, &vault.scan().unwrap());
+    assert_eq!(
+        resolved(&index, "Shot.png", "Home.md"),
+        Some("pics/Shot.png")
+    );
+    assert_eq!(index.backlinks(&path("pics/Shot.png")).len(), 1);
+    // An image holds no links, whatever its bytes say.
+    assert_eq!(index.backlinks(&path("Home.md")), []);
+}
+
+#[test]
+fn an_image_is_named_with_its_extension_before_a_note_is_tried() {
+    let index = index(&[
+        ("pics/Shot.png", ""),
+        ("Shot.md", ""),
+        ("Diagram.png.md", ""),
+        ("pics/Chart.PNG", ""),
+        ("Home.md", ""),
+    ]);
+    assert_eq!(
+        resolved(&index, "Shot.png", "Home.md"),
+        Some("pics/Shot.png")
+    );
+    assert_eq!(resolved(&index, "Shot", "Home.md"), Some("Shot.md"));
+    assert_eq!(
+        resolved(&index, "pics/Shot.png", "Home.md"),
+        Some("pics/Shot.png")
+    );
+    assert_eq!(
+        resolved(&index, "chart.png", "Home.md"),
+        Some("pics/Chart.PNG")
+    );
+    // With no image of that name, the note named with `.md` added is found.
+    assert_eq!(
+        resolved(&index, "Diagram.png", "Home.md"),
+        Some("Diagram.png.md")
+    );
+
+    let both = index_with_both();
+    assert_eq!(resolved(&both, "Shot.png", "Home.md"), Some("Shot.png"));
+    assert_eq!(
+        resolved(&both, "Shot.png.md", "Home.md"),
+        Some("Shot.png.md")
+    );
+}
+
+/// A vault where a note's name without `.md` is an image's name.
+fn index_with_both() -> Index {
+    index(&[("Shot.png", ""), ("Shot.png.md", ""), ("Home.md", "")])
+}
+
+#[test]
 fn a_backlink_shows_the_line_its_link_is_on() {
     let index = index(&[
         ("a.md", "# Title\n  Read [[Plan]] first.  \nlast"),
@@ -224,6 +282,26 @@ fn a_shared_name_takes_just_enough_folders() {
     for (note, from) in [("a/x/Plan.md", "Home.md"), ("c/Plan.md", "b/x/Plan.md")] {
         let written = target(&index, note, from);
         assert_eq!(resolved(&index, &written, from), Some(note), "{written}");
+    }
+}
+
+#[test]
+fn an_images_target_keeps_its_extension_and_a_note_keeps_md_when_it_must() {
+    let shared = index(&[("pics/Shot.png", ""), ("a/Shot.png", ""), ("Home.md", "")]);
+    assert_eq!(target(&shared, "pics/Shot.png", "Home.md"), "pics/Shot.png");
+    let alone = index(&[("pics/Chart.png", ""), ("Home.md", "")]);
+    assert_eq!(target(&alone, "pics/Chart.png", "Home.md"), "Chart.png");
+
+    let both = index_with_both();
+    assert_eq!(target(&both, "Shot.png", "Home.md"), "Shot.png");
+    assert_eq!(target(&both, "Shot.png.md", "Home.md"), "Shot.png.md");
+    for note in ["Shot.png", "Shot.png.md"] {
+        let written = target(&both, note, "Home.md");
+        assert_eq!(
+            resolved(&both, &written, "Home.md"),
+            Some(note),
+            "{written}"
+        );
     }
 }
 

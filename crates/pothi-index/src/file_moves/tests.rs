@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Unit tests for `note_moves.rs`. As its child module they reach its
+//! Unit tests for `file_moves.rs`. As its child module they reach its
 //! private items.
 
 use super::*;
@@ -11,16 +11,16 @@ fn path(text: &str) -> VaultPath {
 
 /// The moves of `notes` (paths before) when `from` goes to `to`, a note or
 /// a folder with everything in it.
-fn moves(notes: &[&str], from: &str, to: &str) -> NoteMoves {
+fn moves(notes: &[&str], from: &str, to: &str) -> FileMoves {
     let (from, to) = (path(from), path(to));
-    NoteMoves::new(notes.iter().map(|note| path(note)), |note| {
+    FileMoves::new(notes.iter().map(|note| path(note)), |note| {
         note.rebased(&from, &to).unwrap_or_else(|| note.clone())
     })
 }
 
 /// `text`, the note at `note` before the move, as the move rewrites it,
 /// and how many links it leaves pointing elsewhere.
-fn rewritten(moves: &NoteMoves, text: &str, note: &str) -> (String, usize) {
+fn rewritten(moves: &FileMoves, text: &str, note: &str) -> (String, usize) {
     let retargeted = moves.retarget(text, &path(note));
     (apply(text, &retargeted.edits), retargeted.left)
 }

@@ -8,9 +8,9 @@
 //! [`Index::resolve`] decides which note a link points to, the same way for
 //! every caller.
 
+mod file_moves;
 mod index;
-mod note_moves;
 mod resolution;
 
+pub use file_moves::{FileMoves, Retargeted, TargetEdit, apply};
 pub use index::{Backlink, Index};
-pub use note_moves::{NoteMoves, Retargeted, TargetEdit, apply};

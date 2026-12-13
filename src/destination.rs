@@ -25,7 +25,8 @@ pub(crate) enum Destination {
 }
 
 /// Where following `link`, written in the note `from`, leads; `None` for a
-/// link within `from` itself and for embeds.
+/// link within `from` itself, for embeds, and for a link to an image, which
+/// shows only where a note embeds it (D55).
 ///
 /// A link that resolves (D32) leads to its note; one that does not leads to
 /// the [`new_note`] it names, placed from `from`'s folder.
@@ -38,8 +39,8 @@ pub(crate) fn destination(
     if link.target.is_empty() || link.form == LinkForm::Embed {
         return None;
     }
-    if let Some(note) = index.resolve(&link.target, from) {
-        return (note != from).then(|| Destination::Note(note.clone()));
+    if let Some(file) = index.resolve(&link.target, from) {
+        return (file != from && file.is_note()).then(|| Destination::Note(file.clone()));
     }
     new_note(&link.target, from.parent(), tree)
 }

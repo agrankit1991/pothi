@@ -80,6 +80,14 @@ fn links_within_the_note_and_embeds_lead_nowhere() {
 }
 
 #[test]
+fn a_link_to_an_image_leads_nowhere_and_asks_for_no_note() {
+    let index = Index::new([(path("pics/Shot.png"), ""), (path("plan.md"), "")]);
+    let tree = Tree::from_entries(Vec::new());
+    let shot = link("Shot.png", LinkForm::Wikilink);
+    assert_eq!(destination(&shot, &path("plan.md"), &index, &tree), None);
+}
+
+#[test]
 fn a_missing_note_goes_beside_the_linking_note() {
     assert_eq!(
         leads("New idea", "projects/old.md"),

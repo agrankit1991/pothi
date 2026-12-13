@@ -6,7 +6,7 @@
 //! session points its links in the editor, so typing not yet saved is never
 //! overwritten.
 
-use pothi_index::{NoteMoves, apply};
+use pothi_index::{FileMoves, apply};
 use pothi_vault::{EntryKind, Vault, VaultPath};
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub(crate) struct LinkUpdate {
     /// Where links point before and after the move, for the open note's
     /// links, which the session points in the editor.
-    pub(crate) moves: Arc<NoteMoves>,
+    pub(crate) moves: Arc<FileMoves>,
     /// Notes rewritten on disk, at their paths after the move.
     pub(crate) updated: Vec<VaultPath>,
     /// Notes whose links still point elsewhere, at their paths after the
@@ -49,14 +49,15 @@ impl LinkReport {
     }
 }
 
-/// Every note in `vault`, for the paths before a move; `None` when the
-/// vault can't be listed, and then no link is updated.
-pub(crate) fn notes_in(vault: &Vault) -> Option<Vec<VaultPath>> {
+/// Every file a link can name in `vault` (notes and images, D55), for the
+/// paths before a move; `None` when the vault can't be listed, and then no
+/// link is updated.
+pub(crate) fn files_in(vault: &Vault) -> Option<Vec<VaultPath>> {
     match vault.scan() {
         Ok(tree) => Some(
             tree.entries()
                 .iter()
-                .filter(|entry| entry.kind == EntryKind::Note)
+                .filter(|entry| entry.kind != EntryKind::Folder)
                 .map(|entry| entry.path.clone())
                 .collect(),
         ),
@@ -67,20 +68,23 @@ pub(crate) fn notes_in(vault: &Vault) -> Option<Vec<VaultPath>> {
     }
 }
 
-/// Rewrites the links of every note in `notes` (their paths before the
-/// move) that `moves` would turn elsewhere, except `open_note` (its path
-/// before the move). It reads and may write the whole vault, so run it off
+/// Rewrites the links of every note among `files` (their paths before the
+/// move; images hold no links and are passed over) that `moves` would turn
+/// elsewhere, except `open_note` (its path before the move). It reads and may write the whole vault, so run it off
 /// the UI thread. Each note is rewritten only if it is still as read, with
 /// the text it replaces kept as a version (`Vault::rewrite`). A note that
 /// can't be read has no links Pothi can see, and is passed over.
 pub(crate) fn update_links(
     vault: &Vault,
-    notes: &[VaultPath],
-    moves: NoteMoves,
+    files: &[VaultPath],
+    moves: FileMoves,
     open_note: Option<&VaultPath>,
 ) -> LinkUpdate {
     let (mut updated, mut missed) = (Vec::new(), Vec::new());
-    for before in notes.iter().filter(|note| Some(*note) != open_note) {
+    for before in files
+        .iter()
+        .filter(|file| file.is_note() && Some(*file) != open_note)
+    {
         let path = moves.path_after(before);
         let Ok(note) = vault.read(path) else {
             continue;

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Keeping links on their notes when notes move (D54). A rename must not
-//! change which note any link points to: a link that named a moved note is
-//! pointed at its new path, and a link that a moved note's new name would
-//! capture is pointed back at the note it named.
+//! Keeping links on their files when files move (D54): notes, and the
+//! images notes embed (D55). A rename must not change which file any link
+//! points to: a link that named a moved file is pointed at its new path,
+//! and a link that a moved file's new name would capture is pointed back at
+//! the file it named.
 
 use crate::Index;
 use pothi_markdown::{Link, outline, spell};
@@ -11,16 +12,17 @@ use pothi_vault::VaultPath;
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// The vault's notes before and after some of them move, as links see them:
-/// which note a link points to before, and which after.
+/// The vault's files (notes and images) before and after some of them
+/// move, as links see them: which file a link points to before, and which
+/// after.
 #[derive(Debug)]
-pub struct NoteMoves {
-    /// Every note at its path before the move. Holds paths only: where a
-    /// link points depends on which notes exist, never on what they say.
+pub struct FileMoves {
+    /// Every file at its path before the move. Holds paths only: where a
+    /// link points depends on which files exist, never on what they say.
     before: Index,
-    /// Every note at its path after the move.
+    /// Every file at its path after the move.
     after: Index,
-    /// Each note that moves, from its path before to its path after.
+    /// Each file that moves, from its path before to its path after.
     moved: HashMap<VaultPath, VaultPath>,
 }
 
@@ -46,14 +48,15 @@ pub struct Retargeted {
     pub left: usize,
 }
 
-impl NoteMoves {
-    /// Where links point before and after a move: `notes` are every note's
-    /// path before it, and `follow` says where a note is after it.
+impl FileMoves {
+    /// Where links point before and after a move: `files` are every note's
+    /// and image's path before it, and `follow` says where a file is after
+    /// it.
     pub fn new(
-        notes: impl IntoIterator<Item = VaultPath>,
+        files: impl IntoIterator<Item = VaultPath>,
         follow: impl Fn(&VaultPath) -> VaultPath,
     ) -> Self {
-        let notes: Vec<VaultPath> = notes.into_iter().collect();
+        let notes: Vec<VaultPath> = files.into_iter().collect();
         let moved: HashMap<VaultPath, VaultPath> = notes
             .iter()
             .filter_map(|note| {
@@ -74,7 +77,7 @@ impl NoteMoves {
         }
     }
 
-    /// Where the note that was at `note` is after the move.
+    /// Where the file that was at `note` is after the move.
     #[must_use]
     pub fn path_after<'a>(&'a self, note: &'a VaultPath) -> &'a VaultPath {
         self.moved.get(note).unwrap_or(note)
@@ -151,7 +154,7 @@ impl NoteMoves {
 }
 
 /// `text` with `edits` made. The edits are in order and apart, as
-/// [`NoteMoves::retarget`] gives them.
+/// [`FileMoves::retarget`] gives them.
 #[must_use]
 pub fn apply(text: &str, edits: &[TargetEdit]) -> String {
     let mut rewritten = String::with_capacity(text.len());

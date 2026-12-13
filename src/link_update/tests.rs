@@ -27,17 +27,39 @@ fn vault(notes: &[(&str, &str)]) -> (TempDir, Vault) {
 /// Renames `from` to `to` in `vault` and updates the links, leaving out
 /// `open_note`.
 fn rename(vault: &Vault, from: &str, to: &str, open_note: Option<&str>) -> LinkUpdate {
-    let notes = notes_in(vault).unwrap();
+    let files = files_in(vault).unwrap();
     vault.rename(&path(from), &path(to)).unwrap();
     let (from, to) = (path(from), path(to));
-    let moves = NoteMoves::new(notes.iter().cloned(), |note| {
-        note.rebased(&from, &to).unwrap_or_else(|| note.clone())
+    let moves = FileMoves::new(files.iter().cloned(), |file| {
+        file.rebased(&from, &to).unwrap_or_else(|| file.clone())
     });
-    update_links(vault, &notes, moves, open_note.map(path).as_ref())
+    update_links(vault, &files, moves, open_note.map(path).as_ref())
 }
 
 fn text(folder: &TempDir, note: &str) -> String {
     fs::read_to_string(folder.path().join(note)).unwrap()
+}
+
+#[test]
+fn embeds_follow_a_moved_image_and_images_are_never_rewritten() {
+    let (folder, vault) = vault(&[
+        ("pics/Shot.png", "[[Plan]] in an image's bytes"),
+        ("Plan.md", "![[Shot.png]] and ![s](pics/Shot.png)"),
+    ]);
+    let update = rename(&vault, "pics/Shot.png", "pics/Screen.png", None);
+    assert_eq!(update.updated, [path("Plan.md")]);
+    assert_eq!(
+        text(&folder, "Plan.md"),
+        "![[Screen.png]] and ![s](Screen.png)"
+    );
+
+    let update = rename(&vault, "Plan.md", "Roadmap.md", None);
+    assert_eq!(update.updated, []);
+    assert_eq!(update.missed, []);
+    assert_eq!(
+        text(&folder, "pics/Screen.png"),
+        "[[Plan]] in an image's bytes"
+    );
 }
 
 #[test]
@@ -94,7 +116,7 @@ fn a_vault_that_cant_be_listed_has_no_notes() {
     let root = folder.path().to_path_buf();
     drop(folder);
     assert!(!root.exists());
-    assert_eq!(notes_in(&vault), None);
+    assert_eq!(files_in(&vault), None);
 }
 
 #[test]

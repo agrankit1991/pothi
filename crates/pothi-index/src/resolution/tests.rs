@@ -10,45 +10,48 @@ fn folder(text: &str) -> VaultPath {
 }
 
 #[test]
-fn a_target_read_from_a_folder_applies_dots_and_adds_md() {
+fn a_target_read_from_a_folder_applies_dots_and_tries_md_second() {
     let projects = folder("projects/2026");
     assert_eq!(
-        note_path(Some(&projects), "Plan").as_deref(),
-        Some("projects/2026/Plan.md")
+        file_paths(Some(&projects), "Plan"),
+        ["projects/2026/Plan", "projects/2026/Plan.md"]
     );
     assert_eq!(
-        note_path(Some(&projects), "./Plan.MD").as_deref(),
-        Some("projects/2026/Plan.MD")
+        file_paths(Some(&projects), "./Plan.MD"),
+        ["projects/2026/Plan.MD"]
     );
     assert_eq!(
-        note_path(Some(&projects), "../Old Plan.md").as_deref(),
-        Some("projects/Old Plan.md")
+        file_paths(Some(&projects), "../Old Plan.md"),
+        ["projects/Old Plan.md"]
     );
     assert_eq!(
-        note_path(None, "/projects//Plan").as_deref(),
-        Some("projects/Plan.md")
+        file_paths(None, "/projects//Plan"),
+        ["projects/Plan", "projects/Plan.md"]
     );
     assert_eq!(
-        note_path(None, "Diagram.png").as_deref(),
-        Some("Diagram.png.md")
+        file_paths(None, "Diagram.png"),
+        ["Diagram.png", "Diagram.png.md"]
     );
 }
 
 #[test]
 fn a_target_that_climbs_out_or_names_nothing_has_no_path() {
-    assert_eq!(note_path(None, "../Plan"), None);
-    assert_eq!(note_path(Some(&folder("a")), "../../Plan"), None);
-    assert_eq!(note_path(None, "./"), None);
-    assert_eq!(note_suffix("../.."), None);
+    assert_eq!(file_paths(None, "../Plan"), Vec::<String>::new());
+    assert_eq!(
+        file_paths(Some(&folder("a")), "../../Plan"),
+        Vec::<String>::new()
+    );
+    assert_eq!(file_paths(None, "./"), Vec::<String>::new());
+    assert_eq!(file_suffixes("../.."), Vec::<String>::new());
 }
 
 #[test]
 fn a_suffix_keeps_only_named_parts() {
     assert_eq!(
-        note_suffix("../projects/./Old").as_deref(),
-        Some("projects/Old.md")
+        file_suffixes("../projects/./Old"),
+        ["projects/Old", "projects/Old.md"]
     );
-    assert_eq!(note_suffix("Plan.md").as_deref(), Some("Plan.md"));
+    assert_eq!(file_suffixes("Plan.md"), ["Plan.md"]);
     assert_eq!(last_part("projects/Old.md"), "Old.md");
     assert_eq!(last_part("Old.md"), "Old.md");
 }
