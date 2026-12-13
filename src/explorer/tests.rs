@@ -206,3 +206,18 @@ fn the_selection_follows_renames_and_goes_with_the_trash_or_a_new_vault() {
     explorer.reset(Tree::default());
     assert_eq!(explorer.working_folder(None), None);
 }
+
+#[test]
+fn a_selected_folder_gone_from_a_scan_is_no_longer_selected() {
+    let mut explorer = explorer();
+    let listing = || tree(&[("projects", EntryKind::Folder)]);
+    explorer.select(&folder("projects"), None);
+    let ticket = explorer.start_scan();
+    assert_eq!(explorer.scanned(ticket, Ok(listing())), Ok(true));
+    assert_eq!(explorer.working_folder(None), Some(path("projects")));
+
+    explorer.select(&folder("projects/archive"), None);
+    let ticket = explorer.start_scan();
+    assert_eq!(explorer.scanned(ticket, Ok(listing())), Ok(true));
+    assert_eq!(explorer.working_folder(None), None);
+}

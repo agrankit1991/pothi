@@ -1037,3 +1037,124 @@ fn closing_while_a_vault_opens_asks_nothing() {
     assert!(session.answer(Answer::Discard).is_some());
     assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
 }
+
+#[test]
+fn a_clean_note_changed_elsewhere_reloads() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    assert_eq!(session.document().text(), "theirs");
+    assert!(!session.is_dirty());
+    // Saving after more edits writes over the version just read.
+    type_text(&mut session, "!");
+    let save = session.save();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "theirs!");
+}
+
+#[test]
+fn an_unchanged_note_is_left_as_it_is() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    let shown = session.document().text_id();
+    // Pothi's own save is a change on disk too.
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    assert_eq!(session.document().text_id(), shown);
+}
+
+#[test]
+fn a_clean_note_deleted_elsewhere_closes() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    fs::remove_file(vault.root().join("plan.md")).unwrap();
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    assert_eq!(session.note(), None);
+    assert_eq!(session.document().text(), "welcome");
+}
+
+#[test]
+fn unsaved_changes_are_never_replaced_from_disk() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    assert_eq!(session.files_changed(), None);
+    assert_eq!(session.document().text(), "plan!");
+    // Saving meets the change on disk, as always.
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    assert_eq!(session.prompt(), Some(Prompt::ChangedOnDisk));
+}
+
+#[test]
+fn a_read_overtaken_by_an_edit_or_a_save_changes_nothing() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let check = work(session.files_changed());
+    type_text(&mut session, "!");
+    assert_eq!(session.finish(check.run(&vault)), None);
+    assert_eq!(session.document().text(), "plan!");
+
+    // Overwritten by the user's save before the read lands.
+    let (_folder, vault) = self::vault();
+    let mut session = with_plan(&vault);
+    let check = work(session.files_changed());
+    let read_then = check.run(&vault);
+    type_text(&mut session, "!");
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    assert_eq!(session.finish(read_then), None);
+    assert_eq!(session.document().text(), "plan!");
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn only_the_newest_read_applies_and_failures_leave_the_note() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let older = work(session.files_changed());
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let newer = session.files_changed();
+    assert_eq!(session.finish(older.run(&vault)), None);
+    assert_eq!(session.document().text(), "plan");
+    assert_eq!(settle(&mut session, &vault, newer), None);
+    assert_eq!(session.document().text(), "theirs");
+
+    fs::write(vault.root().join("plan.md"), [0xff, 0xfe]).unwrap();
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    assert_eq!(session.document().text(), "theirs");
+    assert_eq!(session.error(), None);
+}
+
+#[test]
+fn nothing_is_read_without_a_note_or_while_other_text_is_due() {
+    let (_folder, vault) = vault();
+    let mut session = Session::new("welcome");
+    assert_eq!(session.files_changed(), None);
+    let open = session.request(Intent::Open(path("plan.md")));
+    assert_eq!(session.files_changed(), None);
+    settle(&mut session, &vault, open);
+    start_opening(&mut session);
+    assert_eq!(session.files_changed(), None);
+
+    let mut session = with_plan(&vault);
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let check = work(session.files_changed());
+    // A question showing when the read lands leaves the note alone.
+    type_text(&mut session, "!");
+    session.request(Intent::Exit);
+    assert_eq!(session.files_changed(), None);
+    session.answer(Answer::Cancel);
+    session.edit(Action::Undo);
+    assert!(!session.is_dirty());
+    session.request(Intent::Open(path("other.md")));
+    assert_eq!(session.finish(check.run(&vault)), None);
+    assert_eq!(session.document().text(), "plan");
+}

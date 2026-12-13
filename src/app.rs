@@ -3,22 +3,30 @@
 //! Pothi's window: the COSMIC application around the [`Session`]. It turns
 //! input into session calls, carries out the session's effects (note and
 //! file work on a background thread, opening a vault, exiting), lists the
-//! vault's folders and notes in the navigation bar, and shows the dialogs
-//! that create, rename, move and trash them.
+//! vault's folders and notes in the navigation bar, shows the dialogs that
+//! create, rename, move and trash them, and watches the vault for changes
+//! made by other programs.
 
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session, Ticket};
 use cosmic::app::{Core, Task};
+use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
-use cosmic::iced::{Subscription, window};
+use cosmic::iced::{Subscription, stream, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, button, icon, menu, nav_bar, text_input, tooltip};
 use pothi_editor::{Action, live_preview};
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long a burst of changes on disk gathers before the tree and the open
+/// note follow it: long enough that a save or a sync lands as one update,
+/// short enough to feel immediate.
+const WATCH_WINDOW: Duration = Duration::from_millis(250);
 
 /// The note Pothi shows when no note is open.
 const WELCOME: &str = include_str!("../resources/welcome.md");
@@ -116,6 +124,10 @@ pub(crate) enum Message {
     CloseRequested,
     /// The user has read the reported failure.
     DismissError,
+    /// Another program changed files in the vault.
+    FilesChanged,
+    /// The vault could not be watched for changes, and why.
+    WatchFailed(String),
 }
 
 impl cosmic::Application for Pothi {
@@ -260,10 +272,18 @@ impl cosmic::Application for Pothi {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            keyboard::listen().map(Message::Key),
-            window::close_requests().map(|_| Message::CloseRequested),
-        ])
+        let watch = self
+            .vault
+            .clone()
+            .map(|vault| Subscription::run_with(vault, watch_changes));
+        Subscription::batch(
+            [
+                keyboard::listen().map(Message::Key),
+                window::close_requests().map(|_| Message::CloseRequested),
+            ]
+            .into_iter()
+            .chain(watch),
+        )
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -350,6 +370,15 @@ impl cosmic::Application for Pothi {
             Message::ChooseFolder => return choose_folder(),
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
             Message::Done(outcome) => return self.work_done(outcome),
+            Message::FilesChanged => {
+                let scan = self.rescan();
+                let effect = self.session.files_changed();
+                return Task::batch([scan, self.finish(effect)]);
+            }
+            Message::WatchFailed(error) => {
+                self.session.fail(error);
+                None
+            }
             Message::VaultOpened(ticket, opened) => return self.vault_opened(ticket, opened),
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
@@ -636,6 +665,34 @@ fn choose_folder() -> Task<Message> {
             .ok()
             .and_then(|response| response.url().to_file_path().ok());
         Message::FolderChosen(folder)
+    })
+}
+
+/// Watches `vault` for changes other programs make, as messages: one
+/// [`Message::FilesChanged`] per burst, or one [`Message::WatchFailed`] when
+/// the watch cannot start. The watch lasts as long as the stream, so it
+/// ends when the subscription for this vault does.
+fn watch_changes(vault: &Vault) -> impl Stream<Item = Message> + use<> {
+    let vault = vault.clone();
+    stream::channel(1, async move |mut output: mpsc::Sender<Message>| {
+        // A full channel already holds a signal for the next update, so a
+        // signal that finds it full is dropped: bursts coalesce.
+        let (mut signal, mut signals) = mpsc::channel(1);
+        let watch = vault.watch(WATCH_WINDOW, move || {
+            let _ = signal.try_send(());
+        });
+        match watch {
+            Ok(_watch) => {
+                while signals.next().await.is_some() {
+                    if output.send(Message::FilesChanged).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = output.send(Message::WatchFailed(error.to_string())).await;
+            }
+        }
     })
 }
 

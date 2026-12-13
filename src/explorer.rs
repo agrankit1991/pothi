@@ -135,7 +135,8 @@ impl Explorer {
 
     /// Takes in a scan's `listing` if it answers the newest scan. A listing
     /// overtaken by a later scan is dropped, failed or not, since it may
-    /// miss a change made since.
+    /// miss a change made since. A selected folder missing from the listing
+    /// is no longer selected.
     ///
     /// # Errors
     ///
@@ -149,12 +150,14 @@ impl Explorer {
             return Ok(false);
         }
         self.tree = listing?;
+        // A folder deleted outside Pothi can no longer take new entries.
+        self.selection
+            .take_if(|selection| self.tree.kind_of(&selection.folder).is_none());
         Ok(true)
     }
 
     /// Starts over with another vault's `tree`, every folder closed and none
-    /// selected. Scans
-    /// of the previous vault still on their way are dropped.
+    /// selected. Scans of the previous vault still on their way are dropped.
     pub(crate) fn reset(&mut self, tree: Tree) {
         self.tree = tree;
         self.expanded.clear();

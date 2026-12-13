@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-13 (file dialogs and the tree's menu).
+> - **Last updated:** 2026-12-13 (the vault watch's subscription).
 
 ## Dependency
 
@@ -63,6 +63,7 @@ paths:
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.
 - Folder picker (the `xdg-portal` feature): `cosmic::dialog::file_chooser::open::Dialog::new().title(..).open_folder().await`, then `response.url().to_file_path()`.
 - Shortcuts: `keyboard::listen()` yields only key events no widget captured.
+- **Long-running sources** (a file watch): `Subscription::run_with(data, builder)`, where `data: Hash` is the subscription's key and `builder` is a plain `fn(&D) -> impl Stream` (no captures; clone what it needs out of `data`). The runtime's tracker keeps a stream running while its key stays in `subscription()`'s result and cancels it when the key goes, which drops the stream. Build the stream with `cosmic::iced::stream::channel(size, async move |output| ..)`: values its future holds (a watcher) live exactly as long as the subscription. `cosmic::iced::futures` re-exports `futures` (`SinkExt`, `StreamExt`, `channel::mpsc`). In tests, `futures::executor::block_on(stream.next())` runs such a stream without the app.
 - **Named icons come only from the COSMIC icon theme.** `icon::from_name(..)` looks in the theme from the COSMIC config (`Cosmic` when there is none, as on Hyprland), then in `Cosmic`; it never tries the desktop's own theme (Adwaita, Papirus). Without the `cosmic-icon-theme` package the lookup returns `None` and icon-only buttons draw blank. Headless tests see the same; `icon::from_name(name).path()` shows what resolved. Checked 2026-12-13.
 - Fluent (`i18n-embed`) wraps each argument in Unicode isolation marks (U+2068 to U+2069), so a right-to-left value cannot reorder the surrounding text. Tests expect them.
 

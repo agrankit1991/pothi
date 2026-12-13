@@ -790,3 +790,73 @@ fn new_entries_go_where_the_user_is_working() {
     send(&mut pothi, Message::NewNote);
     assert_eq!(form_folder(&pothi), "");
 }
+
+#[test]
+fn changes_made_elsewhere_show_in_the_tree_and_the_open_note() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    fs::write(folder.path().join("plan.md"), "theirs").unwrap();
+    fs::write(folder.path().join("added.md"), "").unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    assert_eq!(pothi.session.document().text(), "theirs");
+    assert_eq!(
+        listed(&pothi),
+        [
+            ("projects".into(), 0),
+            ("added".into(), 0),
+            ("plan".into(), 0)
+        ]
+    );
+
+    // A selected folder deleted elsewhere no longer takes new entries.
+    select(&mut pothi, "projects");
+    fs::remove_dir_all(folder.path().join("projects")).unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    send(&mut pothi, Message::NewNote);
+    assert_eq!(form_folder(&pothi), "");
+}
+
+#[test]
+fn a_watch_that_cannot_start_is_reported() {
+    let folder = TempDir::new().unwrap();
+    let vault = Vault::open(folder.path()).unwrap();
+    drop(folder);
+    let mut changes = Box::pin(watch_changes(&vault));
+    let Some(Message::WatchFailed(error)) = executor::block_on(changes.next()) else {
+        panic!("expected the watch to fail");
+    };
+    let mut pothi = start(None);
+    send(&mut pothi, Message::WatchFailed(error.clone()));
+    assert_eq!(pothi.session.error(), Some(error.as_str()));
+}
+
+#[test]
+fn the_watch_reports_a_note_written_by_another_program() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let folder = notes();
+    let vault = Vault::open(folder.path()).unwrap();
+    let mut changes = Box::pin(watch_changes(&vault));
+    // The watch starts on the stream's first poll, so the other program
+    // keeps writing until the stream has seen a change.
+    let seen = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let seen = Arc::clone(&seen);
+        let root = folder.path().to_path_buf();
+        std::thread::spawn(move || {
+            for index in 0..100 {
+                if seen.load(Ordering::Relaxed) {
+                    break;
+                }
+                fs::write(root.join(format!("new {index}.md")), "").unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+    let first = executor::block_on(changes.next());
+    seen.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(matches!(first, Some(Message::FilesChanged)));
+}

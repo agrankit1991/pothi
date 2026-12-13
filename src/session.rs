@@ -106,6 +106,14 @@ pub(crate) enum VaultWork {
         /// The request this answers.
         ticket: Ticket,
     },
+    /// Read the open note again, to see whether another program changed or
+    /// deleted it.
+    Check {
+        /// The note.
+        path: VaultPath,
+        /// The request this answers.
+        ticket: Ticket,
+    },
     /// Make a change to the vault's files.
     Change {
         /// The change.
@@ -147,6 +155,14 @@ impl VaultWork {
                 text_id,
                 result: vault.overwrite(&path, &text).map_err(failure),
             },
+            Self::Check { path, ticket } => Outcome::Checked {
+                ticket,
+                result: match vault.read(&path) {
+                    Ok(note) => Ok(Some(note)),
+                    Err(error) if error.is_not_found() => Ok(None),
+                    Err(error) => Err(error.to_string()),
+                },
+            },
             Self::Change { change, ticket } => Outcome::Changed {
                 result: change.run(vault),
                 change,
@@ -176,6 +192,14 @@ pub(crate) enum Outcome {
         text_id: TextId,
         /// The new version on disk, or the failure.
         result: Result<Version, SaveFailure>,
+    },
+    /// The open note was read again: as it is on disk, `None` when it is
+    /// gone, or why it could not be read.
+    Checked {
+        /// The request this answers.
+        ticket: Ticket,
+        /// The note on disk, `None` when deleted, or the failure.
+        result: Result<Option<Note>, String>,
     },
     /// A change to the vault's files was made, or why it could not be.
     Changed {
@@ -238,11 +262,20 @@ impl From<&VaultError> for SaveFailure {
 }
 
 /// The note the editor shows, as it is on disk.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenNote {
     path: VaultPath,
     /// The version on disk, as last read or saved.
     version: Version,
+}
+
+/// A fresh read of the open note on its way, and the note as it was when
+/// the read began. Its result applies only if that note is still open,
+/// unchanged and unedited.
+#[derive(Debug)]
+struct NoteCheck {
+    ticket: Ticket,
+    note: OpenNote,
 }
 
 /// The write on its way to disk: a save, or a change to the vault's files.
@@ -272,6 +305,8 @@ pub(crate) struct Session {
     error: Option<String>,
     /// The load whose note will replace the document; edits wait meanwhile.
     loading: Option<Ticket>,
+    /// The fresh read of the open note on its way, if any.
+    checking: Option<NoteCheck>,
     /// The vault opening in the background, if any. Like a load, it is about
     /// to replace the editor's text, so edits and saves wait.
     opening: Option<Ticket>,
@@ -308,6 +343,7 @@ impl Session {
             error: None,
             loading: None,
             opening: None,
+            checking: None,
             load_after_change: None,
             writing: None,
             save_queued: false,
@@ -450,6 +486,23 @@ impl Session {
         self.next_change(effect)
     }
 
+    /// Reads the open note again after files changed on disk, so a note
+    /// the user has not edited shows what is on disk: it reloads when
+    /// another program changed it and closes when one deleted it. A note
+    /// with unsaved changes keeps them, and saving it later meets the change
+    /// on disk as usual. Nothing is read while a question waits or other
+    /// text is on its way in.
+    pub(crate) fn files_changed(&mut self) -> Option<Effect> {
+        if self.is_dirty() || self.prompt.is_some() || self.is_replacing_text() || self.exiting {
+            return None;
+        }
+        let note = self.note.clone()?;
+        let ticket = self.next_ticket();
+        let path = note.path.clone();
+        self.checking = Some(NoteCheck { ticket, note });
+        Some(Effect::Work(VaultWork::Check { path, ticket }))
+    }
+
     /// The change to files made since the last call, if any, so the shell
     /// can bring what refers to paths (the file tree) in line with it. A
     /// change that failed, or that was meant for a vault no longer open, is
@@ -517,6 +570,10 @@ impl Session {
             } => {
                 let effect = self.saved(ticket, text_id, result);
                 self.next_change(effect)
+            }
+            Outcome::Checked { ticket, result } => {
+                self.checked(ticket, result);
+                None
             }
             Outcome::Changed {
                 ticket,
@@ -689,18 +746,48 @@ impl Session {
         self.loading = None;
         match result {
             Ok(note) => {
-                self.document = Document::new(&note.text);
-                self.clean_text = self.document.text_id();
-                self.note = Some(OpenNote {
-                    path,
-                    version: note.version,
-                });
+                self.show(path, &note);
                 self.error = None;
                 self.prompt = None;
                 self.pending = None;
             }
             Err(error) => self.error = Some(error),
         }
+    }
+
+    /// Takes in a fresh read of the open note, when nothing happened to the
+    /// note since the read began: the same note at the same version is
+    /// open, unedited, with no question waiting and no other text on its
+    /// way. A changed note reloads and a deleted one closes; a note that
+    /// could not be read stays, since saving it reports the failure.
+    fn checked(&mut self, ticket: Ticket, result: Result<Option<Note>, String>) {
+        let Some(check) = self.checking.take_if(|check| check.ticket == ticket) else {
+            return;
+        };
+        let untouched = self.note.as_ref() == Some(&check.note)
+            && !self.is_dirty()
+            && self.prompt.is_none()
+            && !self.is_replacing_text();
+        if !untouched {
+            return;
+        }
+        match result {
+            Ok(Some(note)) if note.version != check.note.version => {
+                self.show(check.note.path, &note);
+            }
+            Ok(None) => self.close_note(),
+            Ok(Some(_)) | Err(_) => {}
+        }
+    }
+
+    /// Shows `note`, read from `path`, as the open note with nothing unsaved.
+    fn show(&mut self, path: VaultPath, note: &Note) {
+        self.document = Document::new(&note.text);
+        self.clean_text = self.document.text_id();
+        self.note = Some(OpenNote {
+            path,
+            version: note.version,
+        });
     }
 
     fn saved(
