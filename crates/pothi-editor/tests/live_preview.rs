@@ -76,6 +76,17 @@ fn moved_to(line: usize, byte: usize, select: bool) -> Action {
 /// every round of events, with its state kept between rounds. The
 /// simulator starts from fresh state each time, so it can't show what
 /// carries over from one edit or one document to the next.
+/// A renderer for laying the editor out without a window.
+fn headless_renderer() -> cosmic::Renderer {
+    let settings = cosmic::iced::Settings::default();
+    block_on(<cosmic::Renderer as Headless>::new(
+        cosmic::iced::Font::with_name("Fira Sans"),
+        settings.default_text_size,
+        None,
+    ))
+    .expect("a headless renderer")
+}
+
 struct Window {
     document: Document,
     /// Whether the editor is built covered, as under a dialog.
@@ -86,18 +97,11 @@ struct Window {
 
 impl Window {
     fn new(document: Document) -> Self {
-        let settings = cosmic::iced::Settings::default();
-        let renderer = block_on(<cosmic::Renderer as Headless>::new(
-            cosmic::iced::Font::with_name("Fira Sans"),
-            settings.default_text_size,
-            None,
-        ))
-        .expect("a headless renderer");
         Self {
             document,
             is_covered: false,
             cache: user_interface::Cache::default(),
-            renderer,
+            renderer: headless_renderer(),
         }
     }
 
@@ -1114,4 +1118,93 @@ fn shown_suggestions_are_drawn_over_the_note() {
         .matches_image(&plain)
         .expect("the snapshot is compared");
     assert!(!matches, "the list shows over the note");
+}
+
+/// The pointer's shape over `point` in an editor that follows links, with
+/// `modifiers` held. The caret starts at the top of the document.
+fn pointer_over(document: &Document, point: Point, modifiers: Modifiers) -> mouse::Interaction {
+    let mut renderer = headless_renderer();
+    let element: Element<'_, Published> = live_preview(document)
+        .on_action(Published::Edit)
+        .on_follow(Published::Follow)
+        .into();
+    let mut ui = UserInterface::build(
+        element,
+        SIZE,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let (state, _) = ui.update(
+        &[
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+            Event::Mouse(mouse::Event::CursorMoved { position: point }),
+        ],
+        mouse::Cursor::Available(point),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    match state {
+        user_interface::State::Updated {
+            mouse_interaction, ..
+        } => mouse_interaction,
+        user_interface::State::Outdated => panic!("the editor publishes nothing on a move"),
+    }
+}
+
+#[test]
+fn the_pointer_is_a_hand_exactly_where_a_click_follows_a_link() {
+    // Line 1 is away from the caret, so its link renders as "Plan".
+    let document = Document::new("[[Plan]] here\n[[Plan]] there");
+    let on_rendered_link = Point::new(20.0, row(1));
+    let on_carets_link = Point::new(20.0, row(0));
+    assert_eq!(
+        pointer_over(&document, on_rendered_link, Modifiers::empty()),
+        mouse::Interaction::Pointer
+    );
+    assert_eq!(
+        pointer_over(&document, on_carets_link, Modifiers::empty()),
+        mouse::Interaction::Text
+    );
+    assert_eq!(
+        pointer_over(&document, on_carets_link, Modifiers::CTRL),
+        mouse::Interaction::Pointer
+    );
+    assert_eq!(
+        pointer_over(&document, Point::new(700.0, row(1)), Modifiers::empty()),
+        mouse::Interaction::Text
+    );
+    assert_eq!(
+        pointer_over(&document, Point::new(20.0, row(10)), Modifiers::empty()),
+        mouse::Interaction::Text
+    );
+}
+
+#[test]
+fn an_editor_that_does_not_follow_links_keeps_the_text_pointer_on_them() {
+    let document = Document::new("first\n[[Plan]] here");
+    let mut renderer = headless_renderer();
+    let element: Element<'_, Action> = live_preview(&document).on_action(|action| action).into();
+    let mut ui = UserInterface::build(
+        element,
+        SIZE,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let point = Point::new(20.0, row(1));
+    let (state, _) = ui.update(
+        &[Event::Mouse(mouse::Event::CursorMoved { position: point })],
+        mouse::Cursor::Available(point),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    assert!(matches!(
+        state,
+        user_interface::State::Updated {
+            mouse_interaction: mouse::Interaction::Text,
+            ..
+        }
+    ));
 }

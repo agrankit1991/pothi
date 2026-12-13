@@ -540,8 +540,7 @@ impl<'a, Message> LivePreview<'a, Message> {
         let (index, local) = self.line_at(state, point - (origin - Point::ORIGIN));
         if let Some(on_follow) = &self.on_follow
             && click.kind() == mouse::click::Kind::Single
-            && (self.view_of(index) == LineView::Rendered || state.modifiers.command())
-            && let Some(link) = link_under(state, index, local)
+            && let Some(link) = self.followable_link(state, index, local)
         {
             state.is_dragging = false;
             shell.publish(on_follow(link));
@@ -561,6 +560,20 @@ impl<'a, Message> LivePreview<'a, Message> {
             self.publish(shell, action);
         }
         shell.capture_event();
+    }
+
+    /// The link a click at `local` in line `index` follows (D33): one under
+    /// the pointer in a rendered line, or in any line while Ctrl is held.
+    /// `None` when the editor follows no links. The click handler and the
+    /// pointer's shape both ask this, so the pointer turns to a hand exactly
+    /// where a click would follow.
+    fn followable_link(&self, state: &State, index: usize, local: Point) -> Option<Position> {
+        if self.on_follow.is_none()
+            || !(self.view_of(index) == LineView::Rendered || state.modifiers.command())
+        {
+            return None;
+        }
+        link_under(state, index, local)
     }
 
     /// Handles a key press: undo and redo first, then the standard text-editor
@@ -919,16 +932,25 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
 
     fn mouse_interaction(
         &self,
-        _tree: &tree::Tree,
+        tree: &tree::Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &cosmic::Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Text
+        let bounds = layout.bounds();
+        let Some(point) = cursor.position_over(bounds) else {
+            return mouse::Interaction::default();
+        };
+        let state = tree.state.downcast_ref::<State>();
+        let origin = self.text_origin(bounds);
+        let over_link = laid_line_at(state, point - (origin - Point::ORIGIN))
+            .and_then(|(index, local)| self.followable_link(state, index, local))
+            .is_some();
+        if over_link {
+            mouse::Interaction::Pointer
         } else {
-            mouse::Interaction::default()
+            mouse::Interaction::Text
         }
     }
 }
@@ -1119,6 +1141,23 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
         .hit_test(local)
         .map_or(laid.display.text().len(), text::Hit::cursor);
     Position::new(index, laid.display.to_source(shown))
+}
+
+/// The laid-out line under `point` (relative to the text area's corner)
+/// and the point within that line; `None` below the last laid-out line or
+/// above the view. Lines in view are always laid out, so this reads what
+/// is shown without laying anything out.
+fn laid_line_at(state: &State, point: Point) -> Option<(usize, Point)> {
+    let mut top = -state.top.offset;
+    let mut index = state.top.line;
+    loop {
+        let laid = state.lines.get(index)?.as_ref()?;
+        if point.y < top + laid.height {
+            return (point.y >= top).then(|| (index, Point::new(point.x, point.y - top)));
+        }
+        top += laid.height;
+        index += 1;
+    }
 }
 
 /// The link under `local`, given relative to line `index`'s top-left
