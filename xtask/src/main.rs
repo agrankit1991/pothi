@@ -51,7 +51,7 @@ fn coverage() -> Result<bool, Box<dyn Error>> {
     run(cargo_llvm_cov(&lcov_path)?)?;
     let root_text = root.to_str().ok_or("the workspace path is not UTF-8")?;
     let report = CoverageReport::from_lcov(&fs::read_to_string(&lcov_path)?, root_text)
-        .without_test_modules(|path| fs::read_to_string(root.join(path)).ok());
+        .without_tests(|path| fs::read_to_string(root.join(path)).ok());
     let given = env::var("COVERAGE_BASE").ok();
     let change = Change::find(&root, given.as_deref());
     let added = change.added_lines()?;

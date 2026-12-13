@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Unit tests for `display.rs`. As its child module they reach its
+//! private items.
+
+use super::*;
+use crate::markdown::style_lines;
+
+fn display(source: &str, view: LineView) -> DisplayLine {
+    let styles = style_lines(&[source.to_owned()]);
+    DisplayLine::new(source, &styles[0], view)
+}
+
+#[test]
+fn rendered_view_drops_syntax_and_source_view_keeps_it() {
+    assert_eq!(display("a **b** c", LineView::Rendered).text(), "a b c");
+    assert_eq!(display("a **b** c", LineView::Source).text(), "a **b** c");
+}
+
+#[test]
+fn maps_round_trip_on_visible_text() {
+    let line = display("a **b** c", LineView::Rendered);
+    // 'b' is shown at 2 and sits at 4 in the source.
+    assert_eq!(line.to_source(2), 4);
+    assert_eq!(line.to_display(4), 2);
+    // Hidden bytes land on the next shown byte: the opening "**" maps to 'b'.
+    assert_eq!(line.to_display(2), 2);
+    assert_eq!(line.to_display(3), 2);
+    // The ends map to the ends.
+    assert_eq!(line.to_source(line.text().len()), "a **b** c".len());
+    assert_eq!(line.to_display(999), line.text().len());
+}
+
+#[test]
+fn runs_cover_the_text_and_split_on_style() {
+    let line = display("a **b** c", LineView::Rendered);
+    let covered: usize = line.runs().iter().map(|r| r.range.len()).sum();
+    assert_eq!(covered, line.text().len());
+    assert_eq!(line.runs().len(), 3);
+    assert!(line.runs()[1].style.strong);
+}
+
+#[test]
+fn paragraph_separators_show_as_stand_ins_of_the_same_length() {
+    for separator in ['\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+        let stand_in = shown_as(separator);
+        assert_ne!(stand_in, separator);
+        assert_eq!(stand_in.len_utf8(), separator.len_utf8(), "{separator:?}");
+    }
+    let source = "क\u{2029}hi\r";
+    for view in [LineView::Rendered, LineView::Source] {
+        let line = display(source, view);
+        assert_eq!(line.text(), "क\u{21b5}hi ");
+        assert_eq!(line.to_source(6), 6);
+    }
+}
+
+#[test]
+fn multibyte_characters_map_by_byte() {
+    let source = "*क*";
+    let line = display(source, LineView::Rendered);
+    assert_eq!(line.text(), "क");
+    assert_eq!(line.to_source(0), 1);
+    assert_eq!(line.to_source("क".len()), source.len());
+}
+
+#[test]
+fn style_before_follows_the_caret_side() {
+    let line = display("# Title", LineView::Source);
+    assert_eq!(line.style_before(0).heading, 1);
+    assert_eq!(line.style_before(4).heading, 1);
+}
+
+/// Lines a hostile or broken note could hold: deep nesting and long runs
+/// of markup characters, which some parsers handle in quadratic time or
+/// with unbounded recursion.
+fn pathological_notes() -> Vec<String> {
+    let mut notes = vec![
+        "[".repeat(20_000),
+        "*".repeat(20_000),
+        "_a".repeat(10_000),
+        "`".repeat(20_000),
+        "> ".repeat(5_000) + "deep",
+        "- ".repeat(5_000) + "deep",
+        "[[".repeat(10_000),
+        "**a ".repeat(5_000),
+        "![x](".repeat(5_000),
+        "<".repeat(20_000),
+    ];
+    notes.push((0..5_000).fold(String::new(), |mut note, depth| {
+        note.push_str(&"  ".repeat(depth % 200));
+        note.push_str(
+            "- item
+",
+        );
+        note
+    }));
+    notes
+}
+
+fn check_line(source: &str, styles: &[TextStyle]) {
+    assert_eq!(styles.len(), source.len(), "one style per byte");
+    for view in [LineView::Rendered, LineView::Source] {
+        let line = DisplayLine::new(source, styles, view);
+        let text = line.text();
+        if view == LineView::Source {
+            let shown: String = source.chars().map(shown_as).collect();
+            assert_eq!(text, shown);
+        }
+        // The runs tile the shown text exactly.
+        let mut covered = 0;
+        for run in line.runs() {
+            assert_eq!(run.range.start, covered);
+            assert!(run.range.end > run.range.start);
+            covered = run.range.end;
+        }
+        assert_eq!(covered, text.len());
+        // Every shown character maps back to the same source character,
+        // and the maps never run backwards.
+        let mut previous = 0;
+        for (display, character) in text.char_indices() {
+            let source_byte = line.to_source(display);
+            assert!(source_byte >= previous);
+            assert!(source.is_char_boundary(source_byte));
+            assert_eq!(
+                source[source_byte..].chars().next().map(shown_as),
+                Some(character)
+            );
+            assert_eq!(line.to_display(source_byte), display);
+            previous = source_byte;
+        }
+        for byte in 0..=source.len() {
+            assert!(text.is_char_boundary(line.to_display(byte)));
+        }
+    }
+}
+
+#[test]
+fn pathological_notes_style_and_display_without_breaking() {
+    for note in pathological_notes() {
+        let lines: Vec<String> = note.split('\n').map(str::to_owned).collect();
+        let styles = crate::markdown::style_lines(&lines);
+        assert_eq!(styles.len(), lines.len());
+        for (line, styles) in lines.iter().zip(&styles) {
+            check_line(line, styles);
+        }
+    }
+}
+
+/// Random notes built from markdown's special characters, scripts with
+/// combining marks and emoji, and both kinds of line break: whatever a
+/// note holds, styling and display keep their contracts.
+#[test]
+fn random_notes_keep_every_display_invariant() {
+    const TOKENS: [&str; 26] = [
+        "*",
+        "**",
+        "_",
+        "~~",
+        "`",
+        "```",
+        "[",
+        "]",
+        "(",
+        ")",
+        "[[",
+        "]]",
+        "!",
+        "#",
+        "# ",
+        "> ",
+        "- ",
+        "1. ",
+        "\\",
+        "<",
+        " ",
+        "\n",
+        "\r\n",
+        "word",
+        "स्ते",
+        "e\u{301}👍🏽",
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
+    };
+    for _ in 0..300 {
+        let note: String = (0..next(120)).map(|_| TOKENS[next(TOKENS.len())]).collect();
+        let lines: Vec<String> = note
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+            .collect();
+        let styles = crate::markdown::style_lines(&lines);
+        assert_eq!(styles.len(), lines.len(), "{note:?}");
+        for (line, styles) in lines.iter().zip(&styles) {
+            check_line(line, styles);
+        }
+    }
+}

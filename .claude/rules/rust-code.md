@@ -58,7 +58,7 @@ pub fn line(&self, index: usize) -> &str
 
 ## Tests
 
-- Unit tests sit next to the code, in one `#[cfg(test)] mod tests` at the end of each file, test helpers included. The coverage gate leaves those lines out of the measure (D22), so test code elsewhere in a file would count as code under test. Test names read as sentences about behaviour: `enter_splits_and_backspace_joins`.
+- **Unit tests live in a sibling file** (D25): `vault.rs` ends with `#[cfg(test)] mod tests;`, and the tests, helpers included, are in `vault/tests.rs`. As a child module they reach `vault.rs`'s private items. The coverage gate leaves every `tests.rs` out of the measure and fails on a test module written inline, whose lines would count as code. Tests that need only a crate's public API go in its `tests/` folder (integration tests, each its own crate). Test names read as sentences about behaviour: `enter_splits_and_backspace_joins`.
 - Every logic change comes with tests; every bug fix starts with a failing test that reproduces it.
 - Models are tested without UI. UI is tested headless with `iced_test` (simulated input in, published messages out); see `.claude/rules/libcosmic.md`. Only what the simulator cannot reach is listed for manual checks in the relevant `docs/` file.
 - Coverage (D14): core code stays near 98% line coverage; a change's new lines reach at least 80%. `just coverage` enforces both and names the uncovered core lines.

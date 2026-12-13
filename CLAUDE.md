@@ -48,7 +48,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 - **Core floor:** core code (everything outside `shell-paths`) is held near 98%.
 - **New code:** the coverable lines a change adds must be at least 80% covered; changes adding under 20 such lines are exempt.
 
-Coverage counts code, not tests: each file's `#[cfg(test)] mod tests` is left out (D22). The two floors are ratchets: the gate raises them as coverage improves, and a raised floor is committed with the change that raised it. Loosening the policy (a lower floor or target, a new shell or untested path) fails unless the same change records why in `docs/decisions.md`. Shell files (UI and I/O glue) hold no logic of their own: logic in one moves to a core module, where it is tested.
+Coverage counts code, not tests: unit tests live in each module's sibling `tests.rs` (D25), which the gate leaves out, and a test module written inline fails the gate. The two floors are ratchets: the gate raises them as coverage improves, and a raised floor is committed with the change that raised it. Loosening the policy (a lower floor or target, a new shell or untested path) fails unless the same change records why in `docs/decisions.md`. Shell files (UI and I/O glue) hold no logic of their own: logic in one moves to a core module, where it is tested.
 
 ## Non-negotiables
 
