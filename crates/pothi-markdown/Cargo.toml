@@ -14,3 +14,7 @@ workspace = true
 # The CommonMark parser, with Obsidian-style wikilinks built in. Parser
 # only: the HTML renderer and the CLI's option parser aren't needed.
 pulldown-cmark = { version = "0.13", default-features = false }
+# Markdown link destinations are percent-encoded (`My%20Note.md`). MIT; the
+# decoder has no unsafe code, and the crate is already in the build through
+# pothi-vault's trash, so it adds no crate.
+urlencoding = "2.1"

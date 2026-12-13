@@ -8,8 +8,15 @@
 //! Obsidian's wikilinks (`[[Note]]`, `[[Note|label]]`, `![[Note]]`), parsed
 //! by pulldown-cmark. The parser is re-exported as [`pulldown_cmark`], so every
 //! crate reads the events with the same version.
+//!
+//! [`outline()`] collects what a note holds for the rest of the vault: its
+//! headings, its links to other notes and files, and its `#tags`, a syntax
+//! the parser does not know that is recognised here.
 
 mod dialect;
+mod outline;
+mod tag;
 
 pub use dialect::parse;
+pub use outline::{Heading, Link, LinkForm, Outline, outline};
 pub use pulldown_cmark;

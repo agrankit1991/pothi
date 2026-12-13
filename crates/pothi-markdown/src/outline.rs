@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What a note holds that the rest of the vault cares about: its headings,
+//! its links to other notes and its tags, for the index, link following and
+//! backlinks.
+
+use crate::parse;
+use crate::tag::tag_names;
+use pulldown_cmark::{CowStr, Event, LinkType, Tag, TagEnd};
+use std::ops::Range;
+
+/// A note's headings, links and tags, each in the order they appear.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outline {
+    /// Every heading.
+    pub headings: Vec<Heading>,
+    /// Every link to a note or a file in the vault; web and mail links are
+    /// left out.
+    pub links: Vec<Link>,
+    /// Every tag's name, without the `#`, as written.
+    pub tags: Vec<String>,
+}
+
+/// A heading, for jumping to it and for links that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// 1 for `#` to 6 for `######`.
+    pub level: u8,
+    /// The heading's text without its markdown syntax.
+    pub text: String,
+    /// Where the heading's line is in the note, in bytes.
+    pub range: Range<usize>,
+}
+
+/// A link from the note to a note or file in the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// The note or file the link names, as written: `Note`, `folder/Note`
+    /// or `../Note.md`, percent-decoded for markdown links. Empty for a link
+    /// to a heading of the same note.
+    pub target: String,
+    /// The part after `#`: a heading, or a block reference (`^id`).
+    pub heading: Option<String>,
+    /// How the link is written.
+    pub form: LinkForm,
+    /// Where the whole link is in the note, in bytes.
+    pub range: Range<usize>,
+}
+
+/// How a link is written, which decides how it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkForm {
+    /// `[[Note]]` or `[[Note|label]]`.
+    Wikilink,
+    /// `![[Note]]` or `![alt](file.png)`: shown in place.
+    Embed,
+    /// `[label](Note.md)`.
+    Markdown,
+}
+
+/// Reads `text` in Pothi's dialect and collects its outline. Code blocks and
+/// inline code hold no links or tags, and a link's own text holds no tags.
+#[must_use]
+pub fn outline(text: &str) -> Outline {
+    let mut outline = Outline::default();
+    let mut heading: Option<Heading> = None;
+    let mut links_open = 0_usize;
+    let mut in_code_block = false;
+    for (event, range) in parse(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                heading = Some(Heading {
+                    level: level as u8,
+                    text: String::new(),
+                    range,
+                });
+            }
+            Event::End(TagEnd::Heading(_)) => outline.headings.extend(heading.take()),
+            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
+            Event::End(TagEnd::CodeBlock) => in_code_block = false,
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                links_open += 1;
+                let form = match link_type {
+                    LinkType::WikiLink { .. } => LinkForm::Wikilink,
+                    _ => LinkForm::Markdown,
+                };
+                outline
+                    .links
+                    .extend(link(form, link_type, &dest_url, range));
+            }
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                links_open += 1;
+                outline
+                    .links
+                    .extend(link(LinkForm::Embed, link_type, &dest_url, range));
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                links_open = links_open.saturating_sub(1);
+            }
+            Event::Text(words) => {
+                if let Some(heading) = &mut heading {
+                    heading.text.push_str(&words);
+                }
+                if !in_code_block && links_open == 0 {
+                    outline.tags.extend(
+                        tag_names(text, range)
+                            .into_iter()
+                            .map(|name| text[name].to_owned()),
+                    );
+                }
+            }
+            Event::Code(code) => {
+                if let Some(heading) = &mut heading {
+                    heading.text.push_str(&code);
+                }
+            }
+            _ => {}
+        }
+    }
+    outline
+}
+
+/// The link a parsed destination makes, or `None` for a web or mail link,
+/// an empty one, or one whose percent-encoding is not UTF-8.
+fn link(
+    form: LinkForm,
+    link_type: LinkType,
+    destination: &CowStr<'_>,
+    range: Range<usize>,
+) -> Option<Link> {
+    let written = match link_type {
+        LinkType::WikiLink { .. } => std::borrow::Cow::Borrowed(destination.as_ref()),
+        LinkType::Autolink | LinkType::Email => return None,
+        _ if has_scheme(destination) => return None,
+        _ => urlencoding::decode(destination).ok()?,
+    };
+    let (target, heading) = match written.split_once('#') {
+        Some((target, heading)) => (target.trim(), Some(heading.trim())),
+        None => (written.trim(), None),
+    };
+    let heading = heading.filter(|heading| !heading.is_empty());
+    if target.is_empty() && heading.is_none() {
+        return None;
+    }
+    Some(Link {
+        target: target.to_owned(),
+        heading: heading.map(str::to_owned),
+        form,
+        range,
+    })
+}
+
+/// Whether `destination` starts with a URL scheme (`https:`, `mailto:`,
+/// `obsidian:`), which marks a link that leaves the vault.
+fn has_scheme(destination: &str) -> bool {
+    let Some((scheme, _)) = destination.split_once(':') else {
+        return false;
+    };
+    let mut characters = scheme.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|rest| rest.is_ascii_alphanumeric() || matches!(rest, '+' | '-' | '.'))
+}
+
+#[cfg(test)]
+mod tests;

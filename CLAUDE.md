@@ -13,7 +13,7 @@
 |---|---|
 | `src/` | The app. Its functional core: `session.rs` (the open note, saving, the unsaved-changes guard, changes to files, as effects), `file_change.rs` (a change to the vault's files and where paths end up), `file_form.rs` (the file dialog's state and name checks), `explorer.rs` (the file tree's listing, open folders, the selected folder and scans). `app.rs` is the libcosmic shell (navigation bar and its menu, header buttons, dialogs, background work, the vault's watch) |
 | `crates/pothi-editor/` | The live-preview editor: `Document` model with its undo `History`, markdown styling, `LivePreview` widget; headless widget tests in `tests/`, timing benches in `benches/`, a render-to-PNG tool in `examples/` |
-| `crates/pothi-markdown/` | Pothi's markdown dialect: the one parser setup (`parse`) the editor and the index share, with `pulldown-cmark` re-exported; no other crate may depend on the parser directly (D30) |
+| `crates/pothi-markdown/` | Pothi's markdown dialect: the one parser setup (`parse`) the editor and the index share, with `pulldown-cmark` re-exported (no other crate may depend on the parser directly, D30), and `outline`: a note's headings, links and tags (D31) |
 | `crates/pothi-vault/` | The vault: a folder of notes, listed as a `Tree`, read, and written atomically with conflict checks; paths confined by `VaultPath`; watched for changes other programs make (`VaultWatch`) |
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
 | `docs/project-analysis.md` | Assessment, gaps against Obsidian, risks, a proposed roadmap and recommendations on the open questions (proposal only, 2026-12-13) |
