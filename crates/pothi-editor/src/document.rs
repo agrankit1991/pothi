@@ -7,6 +7,7 @@ use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, TextStyle};
 use pothi_highlight::CodeHighlights;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -128,6 +129,13 @@ pub enum Action {
     /// start: a restored version of the note (D53). `\n` and `\r\n` start
     /// new lines. One undo step, which puts the caret back where it was.
     ReplaceAll(String),
+    /// Replaces byte ranges of [`Document::text`] with new text, as one undo
+    /// step: the note's links pointed at a moved note's new path (D54).
+    /// The ranges come in order and apart; the caret and the selection keep
+    /// their place in the text around them, and one inside a replaced range
+    /// moves to its end. Ranges out of order, overlapping, past the end or
+    /// inside a character change nothing.
+    ReplaceRanges(Vec<(Range<usize>, String)>),
     /// Takes back the last change: a word typed, a run of deletions, a
     /// paste. Does nothing when there is nothing to undo.
     Undo,
@@ -389,6 +397,7 @@ impl Document {
                     selection: (start, start),
                 });
             }
+            Action::ReplaceRanges(edits) => self.replace_ranges(&edits),
             Action::Undo => {
                 if let Some(step) = self.history.undo() {
                     self.swap(step.start, &step.inserted, &step.removed);
@@ -622,6 +631,41 @@ impl Document {
         self.after_text_change();
     }
 
+    /// Carries out [`Action::ReplaceRanges`]: one replacement from the first
+    /// range's start to the last range's end.
+    fn replace_ranges(&mut self, edits: &[(Range<usize>, String)]) {
+        let text = self.text();
+        let is_valid = edits
+            .windows(2)
+            .all(|pair| pair[0].0.end <= pair[1].0.start)
+            && edits
+                .iter()
+                .all(|(range, _)| text.get(range.clone()).is_some());
+        let (Some((first, _)), Some((last, _)), true) = (edits.first(), edits.last(), is_valid)
+        else {
+            return;
+        };
+        let (start, end) = (first.start, last.end);
+        let mut replaced = String::new();
+        let mut at = start;
+        for (range, new) in edits {
+            replaced.push_str(&text[at..range.start]);
+            replaced.push_str(new);
+            at = range.end;
+        }
+        let rewritten = format!("{}{replaced}{}", &text[..start], &text[end..]);
+        let place = |position: Position| {
+            position_at(&rewritten, offset_after(edits, offset_of(&text, position)))
+        };
+        let selection = (place(self.anchor), place(self.head));
+        self.apply(Replacement {
+            start: position_at(&text, start),
+            end: position_at(&text, end),
+            text: replaced,
+            selection,
+        });
+    }
+
     /// Makes `replacement` as one undo step and restyles once; a
     /// replacement that changes nothing records nothing.
     fn apply(&mut self, replacement: Replacement) {
@@ -752,6 +796,41 @@ fn word_ends(line: &str) -> impl Iterator<Item = usize> + '_ {
 fn words(line: &str) -> impl Iterator<Item = (usize, &str)> + '_ {
     line.split_word_bound_indices()
         .filter(|(_, segment)| segment.chars().any(char::is_alphanumeric))
+}
+
+/// The byte offset of `position` in `text`, whose lines are joined by `\n`.
+fn offset_of(text: &str, position: Position) -> usize {
+    text.split('\n')
+        .take(position.line)
+        .map(|line| line.len() + 1)
+        .sum::<usize>()
+        + position.byte
+}
+
+/// The position of the byte offset `offset` in `text`, whose lines are
+/// joined by `\n`.
+fn position_at(text: &str, offset: usize) -> Position {
+    let before = &text[..offset];
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    Position::new(before.matches('\n').count(), offset - line_start)
+}
+
+/// Where the byte at `offset` lands once `edits` (in order and apart) are
+/// made: shifted by the edits before it, or at the end of the one it sits
+/// inside.
+fn offset_after(edits: &[(Range<usize>, String)], offset: usize) -> usize {
+    let (mut removed, mut added) = (0, 0);
+    for (range, new) in edits {
+        if range.end <= offset {
+            removed += range.len();
+            added += new.len();
+        } else if range.start < offset {
+            return range.start - removed + added + new.len();
+        } else {
+            break;
+        }
+    }
+    offset - removed + added
 }
 
 #[cfg(test)]

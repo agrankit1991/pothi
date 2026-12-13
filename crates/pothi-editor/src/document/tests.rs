@@ -102,6 +102,69 @@ fn replacing_everything_is_one_step_that_undo_takes_back_with_the_caret() {
 }
 
 #[test]
+fn replacing_ranges_is_one_step_and_the_caret_keeps_its_place() {
+    let text = "see [[Plan]] here\nand [[Plan#Steps]] there";
+    let edits = vec![
+        (6..10, "Roadmap".to_owned()),
+        (24..28, "Roadmap".to_owned()),
+    ];
+    // A caret after both ranges shifts with them.
+    let mut document = Document::new(text);
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 20),
+        select: false,
+    });
+    document.perform(Action::ReplaceRanges(edits.clone()));
+    assert_eq!(
+        document.text(),
+        "see [[Roadmap]] here\nand [[Roadmap#Steps]] there"
+    );
+    assert_eq!(at(&document), (1, 23));
+    document.perform(Action::Undo);
+    assert_eq!((document.text().as_str(), at(&document)), (text, (1, 20)));
+    document.perform(Action::Redo);
+    assert_eq!(at(&document), (1, 23));
+
+    // A selection from inside the first range to before the second: the
+    // end inside moves to the range's end, the other shifts by the first.
+    let mut document = Document::new(text);
+    document.perform(Action::MoveTo {
+        position: Position::new(0, 8),
+        select: false,
+    });
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 2),
+        select: true,
+    });
+    document.perform(Action::ReplaceRanges(edits));
+    assert_eq!(
+        document.selection(),
+        Some((Position::new(0, 13), Position::new(1, 2)))
+    );
+}
+
+#[test]
+fn ranges_out_of_order_overlapping_or_off_the_text_change_nothing() {
+    let text = "नोट [[Plan]]";
+    for edits in [
+        vec![],
+        vec![(12..14, "a".to_owned()), (2..4, "b".to_owned())],
+        vec![(10..14, "a".to_owned()), (12..16, "b".to_owned())],
+        vec![(14..99, "a".to_owned())],
+        vec![(1..2, "a".to_owned())],
+    ] {
+        let mut document = Document::new(text);
+        let id = document.text_id();
+        document.perform(Action::ReplaceRanges(edits.clone()));
+        assert_eq!(
+            (document.text().as_str(), document.text_id()),
+            (text, id),
+            "{edits:?}"
+        );
+    }
+}
+
+#[test]
 fn typed_and_pasted_line_breaks_all_become_new_lines() {
     let mut document = Document::new("");
     document.perform(Action::Insert("a\r\r\nb".into()));
@@ -516,7 +579,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
             usize::try_from(state >> 33).unwrap() % bound
         };
         for _ in 0..150 {
-            let action = match next(13) {
+            let action = match next(14) {
                 0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
                 2 => Action::Enter,
                 3 => Action::Backspace,
@@ -539,6 +602,17 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                 9 => Action::Redo,
                 10 => Action::Indent,
                 11 => Action::Outdent,
+                12 => {
+                    let text = document.text();
+                    let mut cuts: Vec<usize> = (0..4)
+                        .map(|_| text.floor_char_boundary(next(text.len() + 1)))
+                        .collect();
+                    cuts.sort_unstable();
+                    Action::ReplaceRanges(vec![
+                        (cuts[0]..cuts[1], inserts[next(inserts.len())].into()),
+                        (cuts[2]..cuts[3], inserts[next(inserts.len())].into()),
+                    ])
+                }
                 _ => Action::ToggleTask { line: next(9) },
             };
             document.perform(action);

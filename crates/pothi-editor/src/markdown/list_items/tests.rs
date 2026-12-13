@@ -126,3 +126,28 @@ fn a_bare_marker_under_an_items_text_counts_as_an_empty_item() {
     assert_eq!(items[3], None);
     assert_eq!(items[5], None);
 }
+
+#[test]
+fn an_empty_checkbox_markdown_reads_as_text_is_an_empty_task() {
+    // An ordered marker other than 1 can't interrupt a paragraph, so these
+    // lines are the item's text to markdown, and empty tasks to Pothi.
+    let text = "- a\n  2. [ ]\n  3. [x]";
+    let items = items_of(text);
+    let open = items[1].clone().unwrap();
+    assert_eq!(
+        open.task,
+        Some(Task {
+            range: 5..8,
+            is_done: false
+        })
+    );
+    assert_eq!((open.marker, open.content), (2..4, 8));
+    let done = items[2].clone().unwrap();
+    assert_eq!(
+        done.task,
+        Some(Task {
+            range: 5..8,
+            is_done: true
+        })
+    );
+}
