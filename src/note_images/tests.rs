@@ -32,7 +32,7 @@ fn vault(files: &[(&str, &[u8])]) -> (TempDir, Vault, Index) {
         fs::write(file, bytes).unwrap();
     }
     let vault = Vault::open(folder.path()).unwrap();
-    let index = Index::read(&vault, &vault.scan().unwrap());
+    let index = Index::read(&vault, &vault.scan().unwrap(), &Index::default());
     (folder, vault, index)
 }
 

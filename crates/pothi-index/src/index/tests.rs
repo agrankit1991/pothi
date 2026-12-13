@@ -5,6 +5,7 @@
 
 use super::*;
 use std::fs;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 fn path(text: &str) -> VaultPath {
@@ -132,9 +133,150 @@ fn reading_a_vault_indexes_every_note_even_one_that_is_not_text() {
     fs::write(folder.path().join("projects/Plan.md"), "# Plan").unwrap();
     fs::write(folder.path().join("Binary.md"), [0xff, 0xfe]).unwrap();
     let vault = Vault::open(folder.path()).unwrap();
-    let index = Index::read(&vault, &vault.scan().unwrap());
+    let index = Index::read(&vault, &vault.scan().unwrap(), &Index::default());
     assert_eq!(index.backlinks(&path("projects/Plan.md")).len(), 1);
     assert_eq!(index.backlinks(&path("Binary.md")).len(), 1);
+}
+
+/// A vault in a temporary folder holding `notes`, each a path and its text.
+fn vault_of(notes: &[(&str, &str)]) -> (TempDir, Vault) {
+    let folder = TempDir::new().unwrap();
+    for (note, text) in notes {
+        let file = folder.path().join(note);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let vault = Vault::open(folder.path()).unwrap();
+    (folder, vault)
+}
+
+/// The vault read after `previous`, checked to be what a first read gives.
+fn read_again(vault: &Vault, previous: &Index) -> Index {
+    let tree = vault.scan().unwrap();
+    let again = Index::read(vault, &tree, previous);
+    assert_eq!(again, Index::read(vault, &tree, &Index::default()));
+    again
+}
+
+/// Whether the two indexes share the record of what `note` holds, and
+/// whether they share where its links point.
+fn shared(one: &Index, other: &Index, note: &str) -> (bool, bool) {
+    let one = &one.files[one.number_of(&path(note)).unwrap()];
+    let other = &other.files[other.number_of(&path(note)).unwrap()];
+    (
+        Arc::ptr_eq(&one.contents, &other.contents),
+        Arc::ptr_eq(&one.targets, &other.targets),
+    )
+}
+
+/// The notes linking to `note`, as text.
+fn linking<'a>(index: &'a Index, note: &str) -> Vec<&'a str> {
+    index
+        .backlinks(&path(note))
+        .iter()
+        .map(|backlink| backlink.from.as_str())
+        .collect()
+}
+
+#[test]
+fn reading_an_unchanged_vault_again_parses_and_resolves_nothing() {
+    let (_folder, vault) = vault_of(&[
+        ("Home.md", "[[Plan]] and [[Missing]]"),
+        ("projects/Plan.md", "# Plan\n\nBack [[Home]]"),
+        ("pics/Shot.png", "bytes"),
+    ]);
+    let first = read_again(&vault, &Index::default());
+    let again = read_again(&vault, &first);
+    assert_eq!(shared(&first, &again, "Home.md"), (true, true));
+    assert_eq!(shared(&first, &again, "projects/Plan.md"), (true, true));
+    assert_eq!(linking(&again, "projects/Plan.md"), ["Home.md"]);
+}
+
+#[test]
+fn a_changed_note_alone_is_read_again() {
+    let (folder, vault) = vault_of(&[
+        ("Home.md", "[[Plan]]"),
+        ("Plan.md", "# Plan"),
+        ("Ideas.md", "[[Plan]]"),
+    ]);
+    let first = read_again(&vault, &Index::default());
+    fs::write(
+        folder.path().join("Plan.md"),
+        "# Plan\n\n[[Ideas]] [[Home]]",
+    )
+    .unwrap();
+    fs::write(folder.path().join("Home.md"), "No links now").unwrap();
+    let again = read_again(&vault, &first);
+    assert_eq!(shared(&first, &again, "Ideas.md"), (true, true));
+    assert_eq!(shared(&first, &again, "Plan.md"), (false, false));
+    assert_eq!(shared(&first, &again, "Home.md"), (false, false));
+    assert_eq!(linking(&again, "Plan.md"), ["Ideas.md"]);
+    assert_eq!(linking(&again, "Ideas.md"), ["Plan.md"]);
+    assert_eq!(linking(&again, "Home.md"), ["Plan.md"]);
+    // The index read before still says what it said.
+    assert_eq!(linking(&first, "Plan.md"), ["Home.md", "Ideas.md"]);
+    assert_eq!(linking(&first, "Home.md"), [""; 0]);
+}
+
+#[test]
+fn a_file_that_comes_goes_or_moves_resolves_every_link_again() {
+    let (folder, vault) = vault_of(&[
+        ("Home.md", "[[Plan]] [[Later]]"),
+        ("Plan.md", ""),
+        ("old/Plan.md", ""),
+    ]);
+    let first = read_again(&vault, &Index::default());
+    assert_eq!(resolved(&first, "Later", "Home.md"), None);
+
+    // A file comes: the link that pointed nowhere points to it.
+    fs::write(folder.path().join("Later.md"), "").unwrap();
+    let came = read_again(&vault, &first);
+    assert_eq!(shared(&first, &came, "Home.md"), (true, false));
+    assert_eq!(linking(&came, "Later.md"), ["Home.md"]);
+
+    // A file goes: the link that pointed to it points to its namesake.
+    fs::remove_file(folder.path().join("Plan.md")).unwrap();
+    let went = read_again(&vault, &came);
+    assert_eq!(shared(&came, &went, "Home.md"), (true, false));
+    assert_eq!(linking(&went, "old/Plan.md"), ["Home.md"]);
+
+    // A file moves, leaving as many files as before under other paths.
+    fs::rename(
+        folder.path().join("Later.md"),
+        folder.path().join("Sooner.md"),
+    )
+    .unwrap();
+    let moved = read_again(&vault, &went);
+    assert_eq!(shared(&went, &moved, "Home.md"), (true, false));
+    assert_eq!(resolved(&moved, "Later", "Home.md"), None);
+    assert_eq!(linking(&moved, "Sooner.md"), [""; 0]);
+}
+
+#[test]
+fn a_note_that_stops_being_text_is_read_as_empty_and_read_again_once_it_is() {
+    let (folder, vault) = vault_of(&[("Home.md", "[[Plan]]"), ("Plan.md", "[[Home]]")]);
+    let first = read_again(&vault, &Index::default());
+    fs::write(folder.path().join("Plan.md"), [0xff, 0xfe]).unwrap();
+    let unreadable = read_again(&vault, &first);
+    assert_eq!(linking(&unreadable, "Home.md"), [""; 0]);
+    assert_eq!(linking(&unreadable, "Plan.md"), ["Home.md"]);
+    fs::write(folder.path().join("Plan.md"), "[[Home]]").unwrap();
+    let readable = read_again(&vault, &unreadable);
+    assert_eq!(linking(&readable, "Home.md"), ["Plan.md"]);
+    // The same text as two reads ago is told by its fingerprint, yet the
+    // index in between no longer held it.
+    assert_eq!(shared(&first, &readable, "Plan.md"), (false, false));
+}
+
+#[test]
+fn an_index_of_another_vault_saves_nothing_and_changes_nothing() {
+    let (_one, vault) = vault_of(&[("Home.md", "[[Plan]]"), ("Plan.md", "one")]);
+    let (_other, other) = vault_of(&[("Home.md", "[[Plan]]"), ("Plan.md", "two")]);
+    let first = read_again(&vault, &Index::default());
+    let second = read_again(&other, &first);
+    // The same path and text shares its record; the other note does not.
+    assert_eq!(shared(&first, &second, "Home.md"), (true, true));
+    assert_eq!(shared(&first, &second, "Plan.md"), (false, false));
 }
 
 #[test]
@@ -144,7 +286,7 @@ fn reading_a_vault_indexes_its_images_without_reading_them() {
     fs::write(folder.path().join("Home.md"), "![[Shot.png]]").unwrap();
     fs::write(folder.path().join("pics/Shot.png"), "[[Home]]").unwrap();
     let vault = Vault::open(folder.path()).unwrap();
-    let index = Index::read(&vault, &vault.scan().unwrap());
+    let index = Index::read(&vault, &vault.scan().unwrap(), &Index::default());
     assert_eq!(
         resolved(&index, "Shot.png", "Home.md"),
         Some("pics/Shot.png")

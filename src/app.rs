@@ -1739,10 +1739,11 @@ impl Pothi {
                 Message::Scanned(ticket, listed(&vault).map_err(|error| error.to_string()))
             })
         };
+        let previous = Arc::clone(&self.index);
         let index = in_background(move || {
             let index = vault.scan().ok().map(|tree| {
                 let started = Instant::now();
-                let index = Arc::new(Index::read(&vault, &tree));
+                let index = Arc::new(Index::read(&vault, &tree, &previous));
                 tracing::debug!(
                     target: "pothi::app",
                     entries = tree.entries().len(),

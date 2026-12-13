@@ -4,13 +4,15 @@
 //! with lookups by path and by name so resolving a link costs the same in a
 //! vault of ten notes or ten thousand.
 
+use crate::parallel_map::mapped;
 use crate::resolution::{
     ends_with_parts, file_paths, file_suffixes, last_part, relative_path, without_md,
 };
 use pothi_markdown::{Link, Outline, outline};
-use pothi_vault::{EntryKind, Tree, Vault, VaultPath};
+use pothi_vault::{Entry, EntryKind, Fingerprint, Tree, Vault, VaultPath};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// How much of a link's line a backlink shows, in bytes on each side of the
 /// link: enough to read the sentence it sits in.
@@ -19,29 +21,78 @@ const CONTEXT_AFTER: usize = 120;
 
 /// Every note's outline at one moment, and which file (a note or an image)
 /// each link points to.
-#[derive(Debug, Default)]
+///
+/// An index is never edited. One read after another
+/// ([`read`](Self::read)) shares with it whatever the change left as it
+/// was, so indexing a large vault again costs little more than reading its
+/// files.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Index {
-    /// Every file a link can name, with its outline; an image's is empty.
-    notes: BTreeMap<VaultPath, Outline>,
-    /// Files by their whole path, lowercased.
-    by_path: HashMap<String, Vec<VaultPath>>,
-    /// Files by their file name (`plan.md`, `shot.png`), lowercased.
-    by_name: HashMap<String, Vec<VaultPath>>,
-    /// For each note, the links in other notes that point to it. Resolved
-    /// once when the index is built, since listing backlinks would otherwise
-    /// resolve every link in the vault each time.
-    linked_from: HashMap<VaultPath, Vec<Linked>>,
+    /// Every file a link can name, in path order. A file's place in this
+    /// list is its number, which the rest of the index names it by.
+    files: Vec<Indexed>,
+    /// File numbers by whole path, lowercased.
+    by_path: HashMap<String, Vec<usize>>,
+    /// File numbers by file name (`plan.md`, `shot.png`), lowercased.
+    by_name: HashMap<String, Vec<usize>>,
+    /// For each file, by number, the links in other notes that point to it,
+    /// by the linking note's path and then by place in it. Collected when
+    /// the index is built, since listing backlinks would otherwise look at
+    /// every link in the vault each time.
+    linked_from: Vec<Vec<LinkPlace>>,
 }
 
-/// A link that points to another note, as the index keeps it.
-#[derive(Debug)]
-struct Linked {
-    /// The note the link is in.
-    from: VaultPath,
+/// One file as the index holds it.
+#[derive(Debug, PartialEq, Eq)]
+struct Indexed {
+    /// Where the file is in the vault.
+    path: VaultPath,
+    /// What its text holds.
+    contents: Arc<Contents>,
+    /// The number of the file each of its links points to, by the link's
+    /// position in the outline; `None` for a link to no file. It follows
+    /// from the note's text and the vault's set of paths alone.
+    targets: Arc<[Option<usize>]>,
+}
+
+/// What a file's text holds, which follows from the text alone: an image's
+/// is empty.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Contents {
+    /// The text on disk these were read from; `None` when the text did not
+    /// come from disk or could not be read.
+    fingerprint: Option<Fingerprint>,
+    /// The note's headings, links and tags.
+    outline: Outline,
+    /// Each link's line, by the link's position in the outline, for showing
+    /// a backlink without reading the note again.
+    contexts: Vec<String>,
+}
+
+impl Contents {
+    /// Reads `text`, which is on disk as `fingerprint` says.
+    fn of(text: &str, fingerprint: Option<Fingerprint>) -> Self {
+        let outline = outline(text);
+        let contexts = outline
+            .links
+            .iter()
+            .map(|link| context(text, &link.range))
+            .collect();
+        Self {
+            fingerprint,
+            outline,
+            contexts,
+        }
+    }
+}
+
+/// Where a link is: a note and the link's position in that note's outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LinkPlace {
+    /// The number of the note the link is in.
+    from: usize,
     /// The link's position in that note's outline.
     position: usize,
-    /// The link's line, for showing it without reading the note again.
-    context: String,
 }
 
 /// A link in one note that points to another, for a backlinks list.
@@ -63,55 +114,131 @@ impl Index {
     pub fn new<T: AsRef<str>>(notes: impl IntoIterator<Item = (VaultPath, T)>) -> Self {
         // In path order, a path given twice keeping its last text.
         let texts: BTreeMap<VaultPath, T> = notes.into_iter().collect();
-        let mut index = Self::default();
-        for (path, text) in &texts {
-            let lower = path.as_str().to_lowercase();
-            index
-                .by_name
-                .entry(last_part(&lower).to_owned())
-                .or_default()
-                .push(path.clone());
-            index.by_path.entry(lower).or_default().push(path.clone());
-            index.notes.insert(path.clone(), outline(text.as_ref()));
-        }
-        // Links are resolved once every note is known, since a note listed
-        // later can change where an earlier note's link points. Walking the
-        // notes in path order lists each note's backlinks in that order.
-        let mut linked_from: HashMap<VaultPath, Vec<Linked>> = HashMap::new();
-        for (from, text) in &texts {
-            let Some(outline) = index.notes.get(from) else {
-                continue;
-            };
-            for (position, link) in outline.links.iter().enumerate() {
-                if let Some(to) = index.resolve(&link.target, from).filter(|to| *to != from) {
-                    linked_from.entry(to.clone()).or_default().push(Linked {
-                        from: from.clone(),
-                        position,
-                        context: context(text.as_ref(), &link.range),
-                    });
-                }
-            }
-        }
-        index.linked_from = linked_from;
-        index
+        let files = texts
+            .into_iter()
+            .map(|(path, text)| (path, Arc::new(Contents::of(text.as_ref(), None))))
+            .collect();
+        Self::built(files, &Self::default())
     }
 
     /// Reads every note `tree` lists from `vault` and indexes it, with every
     /// image it lists (D55). Run it off the UI thread: it reads the whole
     /// vault. A note that cannot be read (not UTF-8, or gone since the
     /// listing) is indexed with nothing in it, so links to it still resolve.
+    /// Notes are read and their links resolved on all of the machine's cores.
+    ///
+    /// `previous` is the index read before, or an empty one. The result is
+    /// what a first read gives; the previous index only saves work (D63): a
+    /// note whose text on disk is the one it was read from is not parsed
+    /// again, and when no file came, went or moved either, its links are not
+    /// resolved again.
     #[must_use]
-    pub fn read(vault: &Vault, tree: &Tree) -> Self {
-        Self::new(tree.entries().iter().filter_map(|entry| {
-            let text = match entry.kind {
-                EntryKind::Note => vault
-                    .read(&entry.path)
-                    .map_or_else(|_| String::new(), |note| note.text),
-                EntryKind::Image => String::new(),
-                EntryKind::Folder => return None,
-            };
-            Some((entry.path.clone(), text))
-        }))
+    pub fn read(vault: &Vault, tree: &Tree, previous: &Self) -> Self {
+        let files: Vec<&Entry> = tree
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind != EntryKind::Folder)
+            .collect();
+        let contents = mapped(&files, |entry| match entry.kind {
+            EntryKind::Note => vault.read(&entry.path).map_or_else(
+                |_| Arc::default(),
+                |note| previous.contents_of(&entry.path, &note.text, note.fingerprint),
+            ),
+            EntryKind::Image | EntryKind::Folder => Arc::default(),
+        });
+        let files = files
+            .into_iter()
+            .map(|entry| entry.path.clone())
+            .zip(contents)
+            .collect();
+        Self::built(files, previous)
+    }
+
+    /// What the note at `path` holds, given its `text` as on disk now: this
+    /// index's own record when it was read from the same text, a new one
+    /// otherwise.
+    fn contents_of(&self, path: &VaultPath, text: &str, fingerprint: Fingerprint) -> Arc<Contents> {
+        self.number_of(path)
+            .map(|number| &self.files[number].contents)
+            .filter(|contents| contents.fingerprint == Some(fingerprint))
+            .map_or_else(
+                || Arc::new(Contents::of(text, Some(fingerprint))),
+                Arc::clone,
+            )
+    }
+
+    /// The index of `files`, each a path and what its text holds, sharing
+    /// with `previous` the link targets of every note it holds unchanged
+    /// when both list the same paths.
+    fn built(files: BTreeMap<VaultPath, Arc<Contents>>, previous: &Self) -> Self {
+        let mut index = Self::default();
+        for (number, (path, contents)) in files.into_iter().enumerate() {
+            let lower = path.as_str().to_lowercase();
+            index
+                .by_name
+                .entry(last_part(&lower).to_owned())
+                .or_default()
+                .push(number);
+            index.by_path.entry(lower).or_default().push(number);
+            index.files.push(Indexed {
+                path,
+                contents,
+                targets: Arc::default(),
+            });
+        }
+        // Links are resolved once every file is known, since a file listed
+        // later can change where an earlier note's link points. For the same
+        // reason a note's targets are taken from `previous` only when the
+        // two list the very same paths, which also gives every file the
+        // number it had.
+        let same_paths = index.files.len() == previous.files.len()
+            && index
+                .files
+                .iter()
+                .zip(&previous.files)
+                .all(|(file, before)| file.path == before.path);
+        let numbered: Vec<(usize, &Indexed)> = index.files.iter().enumerate().collect();
+        let targets = mapped(&numbered, |&(number, file)| {
+            previous
+                .files
+                .get(number)
+                .filter(|before| same_paths && Arc::ptr_eq(&before.contents, &file.contents))
+                .map_or_else(
+                    || index.targets_of(file),
+                    |before| Arc::clone(&before.targets),
+                )
+        });
+        // Walking the notes in path order lists each file's backlinks in
+        // that order.
+        let mut linked_from = vec![Vec::new(); index.files.len()];
+        for (from, targets) in targets.iter().enumerate() {
+            for (position, to) in targets.iter().enumerate() {
+                if let Some(to) = to.filter(|to| *to != from) {
+                    linked_from[to].push(LinkPlace { from, position });
+                }
+            }
+        }
+        for (file, targets) in index.files.iter_mut().zip(targets) {
+            file.targets = targets;
+        }
+        index.linked_from = linked_from;
+        index
+    }
+
+    /// The number of the file each link in `file` points to, resolved
+    /// against the files this index lists.
+    fn targets_of(&self, file: &Indexed) -> Arc<[Option<usize>]> {
+        file.contents
+            .outline
+            .links
+            .iter()
+            .map(|link| self.resolved(&link.target, &file.path))
+            .collect()
+    }
+
+    /// The number of the file at `path`, when the index lists it.
+    fn number_of(&self, path: &VaultPath) -> Option<usize> {
+        self.files.binary_search_by(|file| file.path.cmp(path)).ok()
     }
 
     /// The file (a note or an image) a link in `from` points to, given its
@@ -127,8 +254,14 @@ impl Index {
     /// path.
     #[must_use]
     pub fn resolve(&self, target: &str, from: &VaultPath) -> Option<&VaultPath> {
+        self.resolved(target, from)
+            .map(|number| &self.files[number].path)
+    }
+
+    /// [`resolve`](Self::resolve), giving the file's number.
+    fn resolved(&self, target: &str, from: &VaultPath) -> Option<usize> {
         if target.is_empty() {
-            return self.notes.get_key_value(from).map(|(path, _)| path);
+            return self.number_of(from);
         }
         let folder = from.parent();
         for exact in file_paths(folder.as_ref(), target)
@@ -136,7 +269,7 @@ impl Index {
             .chain(file_paths(None, target))
         {
             if let Some(found) = self.by_path.get(&exact.to_lowercase()) {
-                return best(found, &exact, folder.as_ref());
+                return self.best(found.iter().copied(), &exact, folder.as_ref());
             }
         }
         file_suffixes(target).into_iter().find_map(|suffix| {
@@ -145,8 +278,31 @@ impl Index {
                 .by_name
                 .get(last_part(&lower))?
                 .iter()
-                .filter(|path| ends_with_parts(&path.as_str().to_lowercase(), &lower));
-            best(matching, &suffix, folder.as_ref())
+                .copied()
+                .filter(|&number| {
+                    ends_with_parts(&self.files[number].path.as_str().to_lowercase(), &lower)
+                });
+            self.best(matching, &suffix, folder.as_ref())
+        })
+    }
+
+    /// The best of several files a target matches, by number: written in
+    /// `written`'s letter case, then in `folder`, then the shortest, then
+    /// the first by path (numbers are in path order).
+    fn best(
+        &self,
+        candidates: impl IntoIterator<Item = usize>,
+        written: &str,
+        folder: Option<&VaultPath>,
+    ) -> Option<usize> {
+        candidates.into_iter().min_by_key(|&number| {
+            let path = &self.files[number].path;
+            (
+                !ends_with_parts(path.as_str(), written),
+                path.parent().as_ref() != folder,
+                path.depth(),
+                number,
+            )
         })
     }
 
@@ -171,7 +327,8 @@ impl Index {
         let lower_parts: Vec<&str> = lower.split('/').collect();
         for count in 1..=parts.len() {
             let suffix = lower_parts[lower_parts.len() - count..].join("/");
-            let is_unique = same_name.iter().all(|other| {
+            let is_unique = same_name.iter().all(|&other| {
+                let other = &self.files[other].path;
                 other == note || !ends_with_parts(&other.as_str().to_lowercase(), &suffix)
             });
             let target = parts[parts.len() - count..].join("/");
@@ -192,16 +349,16 @@ impl Index {
     /// note's path and then by place in it.
     #[must_use]
     pub fn backlinks(&self, note: &VaultPath) -> Vec<Backlink<'_>> {
-        self.linked_from
-            .get(note)
+        self.number_of(note)
+            .and_then(|number| self.linked_from.get(number))
             .into_iter()
             .flatten()
-            .filter_map(|linked| {
-                let (from, outline) = self.notes.get_key_value(&linked.from)?;
+            .filter_map(|place| {
+                let from = self.files.get(place.from)?;
                 Some(Backlink {
-                    from,
-                    link: outline.links.get(linked.position)?,
-                    context: &linked.context,
+                    from: &from.path,
+                    link: from.contents.outline.links.get(place.position)?,
+                    context: from.contents.contexts.get(place.position)?,
                 })
             })
             .collect()
@@ -230,23 +387,6 @@ fn context(text: &str, link: &Range<usize>) -> String {
         shown.push_str("...");
     }
     shown.trim().to_owned()
-}
-
-/// The best of several notes a target matches: written in `written`'s
-/// letter case, then in `folder`, then the shortest, then the first by path.
-fn best<'a>(
-    candidates: impl IntoIterator<Item = &'a VaultPath>,
-    written: &str,
-    folder: Option<&VaultPath>,
-) -> Option<&'a VaultPath> {
-    candidates.into_iter().min_by_key(|path| {
-        (
-            !ends_with_parts(path.as_str(), written),
-            path.parent().as_ref() != folder,
-            path.depth(),
-            path.as_str(),
-        )
-    })
 }
 
 #[cfg(test)]

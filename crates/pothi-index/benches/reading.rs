@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Measures what the index costs on large vaults: listing the vault,
-//! reading and indexing every note, which Pothi does again whenever files
-//! change, and listing one note's backlinks, which resolves every link in
-//! the vault.
+//! reading and indexing every note, reading it again after a change (which
+//! Pothi does whenever files change, sharing what stayed the same with the
+//! index before), and listing one note's backlinks.
 //!
 //! Run with `cargo bench -p pothi-index`. It prints timings and asserts
 //! nothing, because timings vary by machine. Each vault is written to a
@@ -11,7 +11,8 @@
 //! as it is for a vault in use.
 //!
 //! `POTHI_BENCH_VAULT=<folder>` also measures a real folder. It is only
-//! listed and read: the probe writes nothing there.
+//! listed and read: the probe writes nothing there, so the readings after a
+//! changed note and a new note are taken on the generated vaults alone.
 
 use pothi_index::Index;
 use pothi_vault::{EntryKind, Vault, VaultPath};
@@ -43,6 +44,7 @@ fn main() {
         }
         println!("{notes} notes of 40 lines, 40 links each:");
         measure(folder.path(), Some("area 0/Note 0.md"));
+        measure_changes(folder.path(), "area 0/Note 0.md");
     }
     if let Some(folder) = std::env::var_os("POTHI_BENCH_VAULT") {
         println!("the folder in POTHI_BENCH_VAULT:");
@@ -63,8 +65,12 @@ fn measure(folder: &Path, note: Option<&str>) {
         .filter(|entry| entry.kind == EntryKind::Note)
         .count();
     let started = Instant::now();
-    let index = Index::read(&vault, &tree);
+    let index = Index::read(&vault, &tree, &Index::default());
     let read = started.elapsed();
+    let started = Instant::now();
+    let again = Index::read(&vault, &tree, &index);
+    let read_again = started.elapsed();
+    drop(again);
     // The same work in its parts, to show where the time goes.
     let started = Instant::now();
     let texts: Vec<(VaultPath, String)> = tree
@@ -108,10 +114,41 @@ fn measure(folder: &Path, note: Option<&str>) {
     );
     println!("    outlining ({links} links)  {outlined:>10.2?}");
     println!("    indexing from text (outlining again, resolving links)  {indexed:>10.2?}");
+    println!("  read and index again, nothing changed  {read_again:>10.2?}");
     if let Some(note) = note {
         let started = Instant::now();
         let backlinks = index.backlinks(&note).len();
         let listed = started.elapsed();
         println!("  backlinks ({backlinks:>3})  {listed:>10.2?}");
     }
+}
+
+/// Reads the generated vault in `folder` again after one note's text
+/// changed, and again after a note was added, each time handing over the
+/// index read before.
+fn measure_changes(folder: &Path, note: &str) {
+    let vault = Vault::open(folder).expect("the vault opens");
+    let index = Index::read(
+        &vault,
+        &vault.scan().expect("the vault lists"),
+        &Index::default(),
+    );
+    let mut text = fs::read_to_string(folder.join(note)).expect("the note reads");
+    text.push_str("\nOne more line with a [[Note 1]].\n");
+    fs::write(folder.join(note), text).expect("the note writes");
+    let started = Instant::now();
+    let tree = vault.scan().expect("the vault lists");
+    let changed = Index::read(&vault, &tree, &index);
+    println!(
+        "  list, read and index again, one note changed  {:>10.2?}",
+        started.elapsed()
+    );
+    fs::write(folder.join("A new note.md"), "[[Note 2]]").expect("a new note writes");
+    let started = Instant::now();
+    let tree = vault.scan().expect("the vault lists");
+    drop(Index::read(&vault, &tree, &changed));
+    println!(
+        "  list, read and index again, one note added    {:>10.2?}",
+        started.elapsed()
+    );
 }

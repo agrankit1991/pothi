@@ -8,12 +8,16 @@ paths:
 > **Context**
 > - **What this is:** the rules for `crates/pothi-index`, which knows what every note holds and which note each link points to. Loads when a file in that crate is read or edited.
 > - **Why:** following links, backlinks, the quick switcher and renames that update links all ask the index, so it must give one answer for every caller and never drift from the notes on disk (D32).
-> - **Last updated:** 2026-12-13 (backlink lines).
+> - **Last updated:** 2026-12-13 (shared re-reads and parallel indexing, D63).
 
 ## A snapshot
 
-- An `Index` is built in one pass and never edited: when files change, Pothi reads a new one in the background. Incremental updates come only when a measurement shows a rebuild is too slow; `cargo bench -p pothi-index` measures it (5,000 notes, 200,000 links: about 0.43 s to read and index, 2026-12-13).
-- Work that every query would repeat is done once while building: links are resolved then, so backlinks are a lookup, and each backlink keeps the line its link sits on (D35), so showing backlinks never reads a note. Queries run on the UI thread and stay well under a frame.
+- An `Index` is never edited: when files change, Pothi reads a new one in the background, handing `Index::read` the one before (D63).
+- **A read after another gives exactly what a first read gives.** The index before only saves work: a note's `Contents` (outline, each link's line) are shared when its text on disk has the fingerprint they were read from, and its link targets are shared when, in addition, both indexes list the very same paths (a file that comes, goes or moves can change where any link points). Every file is read each time; nothing trusts a timestamp. Tests that read a vault again compare the result with a first read (`read_again` in `index/tests.rs`).
+- **Files are named by number:** a file's place in `files`, which is in path order. Numbers mean nothing in another index unless it lists the same paths, which is the one case targets are shared in.
+- Reading notes and resolving links run on every core through `parallel_map::mapped`, which keeps the order of its input; work passed to it only reads shared state.
+- `cargo bench -p pothi-index` measures all of it (20,000 notes, 800,000 links, 2026-12-13: 0.34 s for a first read, 0.08 s after one note changed, 0.21 s after a file was added).
+- Work that every query would repeat is done once while building: links are resolved then, so backlinks are a lookup, and each link's line is kept with its note (D35), so showing backlinks never reads a note. Queries run on the UI thread and stay well under a frame.
 - `Index::new` takes notes in any order and holds them in path order; a path given twice keeps its last text. Links are resolved only once every note is known, since a note listed later can change where an earlier note's link points.
 - Notes are read only through `pothi_vault::Vault::read`, which keeps every read inside the vault.
 

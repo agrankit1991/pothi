@@ -1,11 +1,11 @@
 # Performance on large vaults
 
 > **Context**
-> - **What this is:** measurements of Pothi on vaults of 5,000 to 50,000 notes, where the time and memory go, and what is proposed to do about it.
+> - **What this is:** measurements of Pothi on vaults of 5,000 to 50,000 notes, where the time and memory go, what was done about it (D63) and what is still proposed.
 > - **Why it exists:** the user asked on 2026-12-13 for a test on a vault with a large number of files. Until then Pothi had been tried on a few dozen notes.
 > - **Environment:** Arch Linux, Hyprland, a 12-thread laptop with 15 GB of memory, Rust 1.100.1, optimised builds. Generated vaults live on an in-memory disk (`/tmp` is tmpfs), so reads are as fast as a warm file cache and syncing a write costs nothing; a real disk adds sync time to every save.
 > - **How it was measured:** `cargo bench -p pothi-index` (plain vaults), `cargo bench -p pothi-vault` (encrypted folders), and the real app on a generated 20,000-note vault with `POTHI_LOG=pothi=debug`, which records how long listing and indexing take. The user's research folder (513 notes) was timed with `POTHI_BENCH_VAULT`, which only lists and reads.
-> - **Status:** measured 2026-12-13. Nothing here is fixed yet; the proposals at the end are proposals.
+> - **Status:** measured 2026-12-13. The two largest costs were fixed the same day (D63: a vault read again shares what did not change, and indexing uses every core); "After D63" has the new timings. The sections before it record what was measured first and are kept as the baseline. The remaining proposals at the end are proposals.
 > - **Working notes:** the generated notes have 40 lines and 40 links each, far more links than real notes, so link costs are an upper bound. Timings vary by a few percent between runs.
 > - **Last updated:** 2026-12-13.
 
@@ -61,9 +61,28 @@ Not measured: how long a redraw takes with thousands of rows open in the file tr
 | Seal and write every note | 0.65 s | 2.64 s |
 | Read and save one note | 0.3 ms | 0.3 ms |
 
+## After D63
+
+The same probe and the same app, after `Index::read` was given the index read before and made to use every core (12 threads here):
+
+| Step | 5,000 notes | 20,000 notes | 50,000 notes |
+|---|---|---|---|
+| Read and index every note, first time | 0.09 s (was 0.54) | 0.34 s (was 2.26) | 0.87 s (was 5.64) |
+| Read again, nothing changed | 0.015 s | 0.05 s | 0.14 s |
+| List and read again, one note changed | 0.02 s | 0.08 s | 0.20 s |
+| List and read again, one file added | 0.05 s | 0.21 s | 0.55 s |
+
+The research folder: 0.04 s for a first read (was 0.12 to 0.19), 0.006 s to read it again unchanged.
+
+The app on the 20,000-note vault, from its log: index ready 0.39 s after opening (was 2.7 s); after another program changed one note, listed in 71 ms and indexed in 86 ms (was 2.6 s). Memory held: 478 MB (was 544 MB).
+
+What a read after a change still costs is reading every file (told apart by fingerprint, never by timestamp) and, when a file came, went or moved, resolving every link again.
+
 ## Proposed, in order of effect
 
-1. **Index only what changed.** Keep each note's outline and re-read only the notes whose file changed since the last index; a save then costs one note's parse plus link resolution. This removes the 2.6 s after every save.
-2. **Use every core.** Parsing notes and resolving their links are independent per note; spread over 12 threads with the standard library's scoped threads (no new crate), the first index of 20,000 notes should drop from 2.3 s to well under a second (estimate, not measured). Opening an encrypted vault's files spreads the same way.
+Proposals 1 and 2 are built (D63); 3 and 4 are open.
+
+1. **Index only what changed.** Each note's parsed contents are kept and shared with the next index when its text is the same, and its resolved links too when no file came, went or moved; a save then costs reading the files and one note's parse.
+2. **Use every core.** Parsing notes and resolving their links are independent per note, so they are spread over the machine's threads with the standard library's scoped threads (no new crate). Opening an encrypted vault's files can be spread the same way and is not yet.
 3. **Hold less per link.** Each backlink keeps a copy of its line of context and of the linking note's path; reading the context when the panel shows it, and sharing paths, would cut memory several times (estimate, not measured).
 4. **Draw only the rows in view** in the file tree, once a folder with thousands of notes is opened and felt to be slow.
