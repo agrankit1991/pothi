@@ -509,19 +509,19 @@ fn a_new_note_from_the_header_is_created_listed_and_opened() {
     send(&mut pothi, Message::FormSubmit);
     assert!(pothi.form.is_none());
     assert_eq!(
-        fs::read_to_string(folder.path().join("projects/ideas.md")).unwrap(),
+        fs::read_to_string(folder.path().join("ideas.md")).unwrap(),
         ""
     );
     assert_eq!(
         pothi.session.note(),
-        Some(&VaultPath::new("projects/ideas.md").unwrap())
+        Some(&VaultPath::new("ideas.md").unwrap())
     );
     assert_eq!(
         listed(&pothi),
         [
             ("projects".into(), 0),
-            ("ideas".into(), 1),
             ("old".into(), 1),
+            ("ideas".into(), 0),
             ("plan".into(), 0)
         ]
     );

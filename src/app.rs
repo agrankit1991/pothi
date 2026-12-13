@@ -96,9 +96,9 @@ pub(crate) enum Message {
     VaultOpened(Ticket, Result<OpenedVault, String>),
     /// A listing of the vault arrived, or why it failed.
     Scanned(ScanTicket, Result<Tree, String>),
-    /// Ask for a new note, in the open note's folder.
+    /// Ask for a new note, at the vault's top level.
     NewNote,
-    /// Ask for a new folder, in the open note's folder.
+    /// Ask for a new folder, at the vault's top level.
     NewFolder,
     /// A choice from a navigation entry's menu.
     Entry(EntryAction),
@@ -296,10 +296,10 @@ impl cosmic::Application for Pothi {
             }
             Message::Key(_) | Message::FolderChosen(None) => None,
             Message::NewNote => {
-                return self.open_form(FileForm::new_note(self.open_note_folder()));
+                return self.open_form(FileForm::new_note(None));
             }
             Message::NewFolder => {
-                return self.open_form(FileForm::new_folder(self.open_note_folder()));
+                return self.open_form(FileForm::new_folder(None));
             }
             Message::Entry(action) => return self.picked_from_menu(action),
             Message::FormName(name) => {
@@ -605,12 +605,6 @@ impl Pothi {
             text_input::focus(name_field()),
             text_input::select_all(name_field()),
         ])
-    }
-
-    /// The folder holding the open note, where new entries from the header
-    /// go; `None`, the vault's top level, when no note is open.
-    fn open_note_folder(&self) -> Option<VaultPath> {
-        self.session.note().and_then(VaultPath::parent)
     }
 
     /// Sets the window title when the session's title changed.
