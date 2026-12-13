@@ -885,3 +885,66 @@ fn links_and_strikethrough_draw_their_lines() {
         );
     }
 }
+
+/// What an editor that follows links publishes.
+#[derive(Debug, Clone, PartialEq)]
+enum Published {
+    Edit(Action),
+    Follow(Position),
+}
+
+/// What one click at `point` publishes, with `modifiers` held, in an editor
+/// that follows links. The caret starts at the top of the document.
+fn click_with(document: &Document, point: Point, modifiers: Modifiers) -> Vec<Published> {
+    let element: Element<'_, Published> = live_preview(document)
+        .on_action(Published::Edit)
+        .on_follow(Published::Follow)
+        .into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    ui.simulate([Event::Keyboard(keyboard::Event::ModifiersChanged(
+        modifiers,
+    ))]);
+    ui.point_at(point);
+    ui.simulate(simulator::click());
+    ui.into_messages().collect()
+}
+
+#[test]
+fn a_click_on_a_rendered_link_follows_it() {
+    // Line 1 is away from the caret, so it shows "Plan here".
+    let document = Document::new("first\n[[Plan]] here");
+    assert_eq!(
+        click_with(&document, Point::new(20.0, row(1)), Modifiers::empty()),
+        [Published::Follow(Position::new(1, 2))]
+    );
+    // Past the link's end the click places the caret.
+    assert!(matches!(
+        click_with(&document, Point::new(700.0, row(1)), Modifiers::empty())[..],
+        [Published::Edit(Action::MoveTo { .. })]
+    ));
+}
+
+#[test]
+fn on_the_carets_line_a_click_edits_and_a_ctrl_click_follows() {
+    let document = Document::new("[[Plan]] here");
+    assert!(matches!(
+        click_with(&document, Point::new(20.0, row(0)), Modifiers::empty())[..],
+        [Published::Edit(Action::MoveTo { .. })]
+    ));
+    assert_eq!(
+        click_with(&document, Point::new(20.0, row(0)), Modifiers::CTRL),
+        [Published::Follow(Position::new(0, 0))]
+    );
+}
+
+#[test]
+fn an_editor_that_does_not_follow_links_places_the_caret_on_them() {
+    let document = Document::new("first\n[[Plan]] here");
+    let mut ui = editor(&document);
+    ui.point_at(Point::new(20.0, row(1)));
+    ui.simulate(simulator::click());
+    assert!(matches!(
+        ui.into_messages().collect::<Vec<_>>()[..],
+        [Action::MoveTo { .. }]
+    ));
+}

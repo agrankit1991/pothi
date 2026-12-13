@@ -60,9 +60,14 @@ pub fn live_preview<Message>(document: &Document) -> LivePreview<'_, Message> {
 /// through [`on_action`](Self::on_action), and the application applies them
 /// with [`Document::perform`]. With no `on_action` set the editor is
 /// read-only. It starts focused, so typing works from the first key press.
+///
+/// Links are followed as in Obsidian, through
+/// [`on_follow`](Self::on_follow): a click on a link in a rendered line, or a
+/// Ctrl+click on a link in any line.
 pub struct LivePreview<'a, Message> {
     document: &'a Document,
     on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
+    on_follow: Option<Box<dyn Fn(Position) -> Message + 'a>>,
     text_size: f32,
     padding: Padding,
 }
@@ -75,6 +80,7 @@ impl<'a, Message> LivePreview<'a, Message> {
         Self {
             document,
             on_action: None,
+            on_follow: None,
             text_size: 16.0,
             padding: Padding::from(16.0),
         }
@@ -85,6 +91,16 @@ impl<'a, Message> LivePreview<'a, Message> {
     #[must_use]
     pub fn on_action(mut self, on_action: impl Fn(Action) -> Message + 'a) -> Self {
         self.on_action = Some(Box::new(on_action));
+        self
+    }
+
+    /// Makes links followable: `on_follow` turns a click on a link into the
+    /// message the application handles. The position given lies inside the
+    /// link, at the start of its shown text, for the application to find the
+    /// link in the document. Without it, a click on a link places the caret.
+    #[must_use]
+    pub fn on_follow(mut self, on_follow: impl Fn(Position) -> Message + 'a) -> Self {
+        self.on_follow = Some(Box::new(on_follow));
         self
     }
 
@@ -243,6 +259,14 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Finds the document position under `point`, given relative to the text
     /// area's top-left corner. Points below the text map into the last line.
     fn position_at(&self, state: &mut State, point: Point) -> Position {
+        let (index, local) = self.line_at(state, point);
+        position_in_line(state, index, local)
+    }
+
+    /// Finds the line under `point`, given relative to the text area's
+    /// top-left corner, and the point relative to that line's top-left
+    /// corner. Points below the text map into the last line.
+    fn line_at(&self, state: &mut State, point: Point) -> (usize, Point) {
         let last = self.document.line_count() - 1;
         let mut top = -state.top.offset;
         let mut index = state.top.line;
@@ -254,7 +278,7 @@ impl<'a, Message> LivePreview<'a, Message> {
                     point.x.max(0.0),
                     (point.y - top).clamp(0.0, (height - 1.0).max(0.0)),
                 );
-                return position_in_line(state, index, local);
+                return (index, local);
             }
             top += height;
             index += 1;
@@ -452,8 +476,10 @@ impl<'a, Message> LivePreview<'a, Message> {
         Point::new(bounds.x + self.padding.left, bounds.y + self.padding.top)
     }
 
-    /// Handles a left click at `point` (window coordinates): places the caret,
-    /// or selects a word or line on a double or triple click.
+    /// Handles a left click at `point` (window coordinates): follows a link
+    /// when the editor follows links and the click calls for it, otherwise
+    /// places the caret, or selects a word or line on a double or triple
+    /// click.
     fn on_left_press(
         &self,
         state: &mut State,
@@ -464,7 +490,18 @@ impl<'a, Message> LivePreview<'a, Message> {
         state.is_focused = true;
         let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
         state.last_click = Some(click);
-        let position = self.position_at(state, point - (origin - Point::ORIGIN));
+        let (index, local) = self.line_at(state, point - (origin - Point::ORIGIN));
+        if let Some(on_follow) = &self.on_follow
+            && click.kind() == mouse::click::Kind::Single
+            && (self.view_of(index) == LineView::Rendered || state.modifiers.command())
+            && let Some(link) = link_under(state, index, local)
+        {
+            state.is_dragging = false;
+            shell.publish(on_follow(link));
+            shell.capture_event();
+            return;
+        }
+        let position = position_in_line(state, index, local);
         let (select, then) = match click.kind() {
             mouse::click::Kind::Single => (state.modifiers.shift(), None),
             mouse::click::Kind::Double => (false, Some(Action::SelectWord)),
@@ -988,6 +1025,28 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
         .hit_test(local)
         .map_or(laid.display.text().len(), text::Hit::cursor);
     Position::new(index, laid.display.to_source(shown))
+}
+
+/// The link under `local`, given relative to line `index`'s top-left
+/// corner, as the source position where its shown text starts; `None` when
+/// the point is over no link or the line is not laid out. The point is
+/// tested against the rectangles each link run covers, so a click beside a
+/// link, or on a wrapped row's other end, is not on it.
+fn link_under(state: &State, index: usize, local: Point) -> Option<Position> {
+    let laid = state.lines.get(index)?.as_ref()?;
+    laid.display
+        .runs()
+        .iter()
+        .enumerate()
+        .find(|(span, run)| {
+            run.style.link
+                && laid
+                    .paragraph
+                    .span_bounds(*span)
+                    .iter()
+                    .any(|rect| rect.contains(local))
+        })
+        .map(|(_, run)| Position::new(index, laid.display.to_source(run.range.start)))
 }
 
 /// How many body rows Page Up/Down moves: a view's worth less one row of
