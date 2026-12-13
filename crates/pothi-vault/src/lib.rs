@@ -13,15 +13,19 @@
 //!   since it was read, so another program's edits are never silently lost.
 //! - Creating, renaming and moving never replace an existing file, and
 //!   deleting moves to the desktop's trash, from which the user can restore.
-//! - Symbolic links are never followed when listing and never written
-//!   through.
+//! - Symbolic links are never followed when listing, watching or writing.
+//!
+//! A [`VaultWatch`] reports changes other programs make to the vault, so
+//! what Pothi shows can follow them.
 
 mod error;
 mod tree;
 mod vault;
 mod vault_path;
+mod watch;
 
 pub use error::{PathError, VaultError};
 pub use tree::{Entry, EntryKind, Tree};
 pub use vault::{Note, Vault, Version};
 pub use vault_path::VaultPath;
+pub use watch::VaultWatch;

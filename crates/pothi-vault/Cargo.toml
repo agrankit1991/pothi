@@ -25,6 +25,14 @@ rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 # (2026-12-13: it moves the entry itself, never a link's target, and never
 # replaces anything in the trash).
 trash = { version = "5.4", default-features = false, features = ["freedesktop", "jiff"] }
+# Change notifications from the operating system (inotify on Linux), so the
+# tree and an open note follow edits made by other programs. CC0-1.0, from
+# the notify-rs organisation; already in the build through libcosmic's
+# cosmic-config, so it adds no crate. Its inotify loop was read before use
+# (2026-12-13): dropping the watcher shuts the loop down, and following
+# links is turned off in `Vault::watch`. Default features only add macOS
+# backends.
+notify = { version = "8.2", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27"

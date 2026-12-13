@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Every path it takes is a [`VaultPath`], and every file it reads or writes
 /// is checked to lie inside the folder after symbolic links are resolved.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Vault {
     /// The vault folder, canonical: absolute, with links resolved.
     root: PathBuf,

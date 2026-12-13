@@ -65,6 +65,9 @@ pub enum VaultError {
     /// The note's bytes are not UTF-8 text.
     #[error("{0} is not UTF-8 text")]
     NotText(String),
+    /// The operating system refused to watch the vault for changes.
+    #[error("changes made outside Pothi won't show: {0}")]
+    Watch(String),
     /// The file system refused an operation.
     #[error("{path}: {source}")]
     Io {
@@ -77,6 +80,13 @@ pub enum VaultError {
 }
 
 impl VaultError {
+    /// Whether the failure is a missing file or folder, so a caller can tell
+    /// an entry deleted on disk from one it could not read.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Io { source, .. } if source.kind() == io::ErrorKind::NotFound)
+    }
+
     /// Wraps an I/O failure on `path` with the path for the message.
     pub(crate) fn io(path: impl Into<String>, source: io::Error) -> Self {
         Self::Io {

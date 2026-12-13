@@ -38,6 +38,13 @@ paths:
 - **Deleting is moving to the desktop's trash** (the `trash` crate, freedesktop.org Trash specification), so it can be undone. A trash failure is `Trash`; nothing ever falls back to deleting for good.
 - The entry itself is renamed or trashed, never what a link points to, and every folder involved is resolved and checked when used, as for writes.
 
+## Watching
+
+- `watch` never follows symbolic links (`with_follow_symlinks(false)`), so a link cannot extend the watch past the vault.
+- Only changes that can alter the listing or a note's text count. Reads (`Access`) and metadata changes are left out, because Pothi's own reads and scans arrive as accesses and would set off endless checks; hidden paths and paths outside the root are left out too. A watch error or overflow (`need_rescan`) counts, since changes may have been missed.
+- The watch only signals; it never reads or writes a note. What to do with a signal (rescan, read the open note again) is the app's.
+- Dropping `VaultWatch` ends notify's loop, which drops the channel and ends the batching thread; no thread outlives the watch.
+
 ## Tests
 
 - Tests use real files in `tempfile::TempDir` folders, never the user's notes. Unix-only behaviour (symlinks, modes) is tested with `std::os::unix`.

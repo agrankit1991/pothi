@@ -644,3 +644,14 @@ fn a_folder_that_cannot_be_listed_still_takes_a_new_note() {
     assert_eq!(created.unwrap(), Version::of(b""));
     assert_eq!(on_disk(&vault, "drop/new.md"), "");
 }
+
+#[test]
+fn a_missing_note_is_told_apart_from_other_failures() {
+    let folder = TempDir::new().unwrap();
+    fs::write(folder.path().join("plan.md"), [0xff, 0xfe]).unwrap();
+    let vault = Vault::open(folder.path()).unwrap();
+    let missing = vault.read(&VaultPath::new("missing.md").unwrap());
+    assert!(missing.is_err_and(|error| error.is_not_found()));
+    let binary = vault.read(&VaultPath::new("plan.md").unwrap());
+    assert!(binary.is_err_and(|error| !error.is_not_found()));
+}
