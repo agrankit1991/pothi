@@ -52,9 +52,14 @@ pub(crate) enum Effect {
     /// Read or write a note, or change the vault's files, away from the UI,
     /// then report its [`Outcome`] to [`Session::finish`].
     Work(VaultWork),
-    /// Open this folder as the vault, then [`Session::reset`] on success or
-    /// [`Session::fail`] on failure.
-    OpenVault(PathBuf),
+    /// Open and list this folder as the vault away from the UI, then report
+    /// how it went to [`Session::vault_opened`].
+    OpenVault {
+        /// The folder.
+        folder: PathBuf,
+        /// The request this answers.
+        ticket: Ticket,
+    },
     /// Close Pothi.
     Exit,
 }
@@ -267,6 +272,9 @@ pub(crate) struct Session {
     error: Option<String>,
     /// The load whose note will replace the document; edits wait meanwhile.
     loading: Option<Ticket>,
+    /// The vault opening in the background, if any. Like a load, it is about
+    /// to replace the editor's text, so edits and saves wait.
+    opening: Option<Ticket>,
     /// The note to load once the change on its way is made: the change may
     /// move or trash it, so the load reads it where the change leaves it.
     /// The load's ticket is `loading`.
@@ -299,6 +307,7 @@ impl Session {
             pending: None,
             error: None,
             loading: None,
+            opening: None,
             load_after_change: None,
             writing: None,
             save_queued: false,
@@ -380,7 +389,7 @@ impl Session {
     /// Applies an edit from the editor, unless a note is loading to replace
     /// the text.
     pub(crate) fn edit(&mut self, action: Action) {
-        if self.loading.is_none() {
+        if !self.is_replacing_text() {
             self.document.perform(action);
         }
     }
@@ -401,7 +410,7 @@ impl Session {
             self.pending = Some(intent);
             return None;
         }
-        if self.has_unsaved_text() && self.loading.is_none() {
+        if self.has_unsaved_text() && !self.is_replacing_text() {
             self.prompt = Some(if self.note.is_some() {
                 Prompt::UnsavedChanges
             } else {
@@ -417,7 +426,7 @@ impl Session {
     /// a prompt waits for an answer or a note loads; while a write is on its
     /// way, this save follows it.
     pub(crate) fn save(&mut self) -> Option<Effect> {
-        if !self.is_dirty() || self.prompt.is_some() || self.loading.is_some() {
+        if !self.is_dirty() || self.prompt.is_some() || self.is_replacing_text() {
             return None;
         }
         if self.writing.is_some() {
@@ -536,6 +545,29 @@ impl Session {
         };
     }
 
+    /// Takes in how opening a vault went, and returns whether the app
+    /// switches to it: only the newest opening counts, so a slow folder
+    /// never replaces one the user chose after it. On success the session
+    /// starts over with no note open, as with [`Session::reset`]; on failure
+    /// the failure is reported and the open note stays.
+    pub(crate) fn vault_opened(&mut self, ticket: Ticket, result: Result<(), String>) -> bool {
+        if self.opening != Some(ticket) {
+            return false;
+        }
+        self.opening = None;
+        match result {
+            Ok(()) => {
+                let start_text = std::mem::take(&mut self.start_text);
+                self.reset(&start_text);
+                true
+            }
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
+    }
+
     /// Reports a failure the session did not cause, such as a vault that
     /// would not open.
     pub(crate) fn fail(&mut self, error: String) {
@@ -614,13 +646,24 @@ impl Session {
                 self.load_after_change = None;
                 Some(Effect::Work(VaultWork::Load { path, ticket }))
             }
-            Intent::OpenVault(folder) => Some(Effect::OpenVault(folder)),
+            Intent::OpenVault(folder) => {
+                let ticket = self.next_ticket();
+                self.opening = Some(ticket);
+                Some(Effect::OpenVault { folder, ticket })
+            }
             Intent::Exit if self.writing.is_some() || !self.queued_changes.is_empty() => {
                 self.exiting = true;
                 self.next_change(None)
             }
             Intent::Exit => Some(Effect::Exit),
         }
+    }
+
+    /// Whether the editor's text is about to be replaced, by a note loading
+    /// or a vault opening: edits and saves wait, and replacing it needs no
+    /// question.
+    fn is_replacing_text(&self) -> bool {
+        self.loading.is_some() || self.opening.is_some()
     }
 
     fn go_ahead(&mut self) -> Option<Effect> {

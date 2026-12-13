@@ -9,7 +9,7 @@
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
-use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session};
+use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session, Ticket};
 use cosmic::app::{Core, Task};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
 use cosmic::iced::{Subscription, window};
@@ -28,6 +28,15 @@ pub(crate) struct Flags {
     /// A folder to open as the vault, or a note to open with its folder as
     /// the vault; `None` shows the welcome note.
     pub(crate) path: Option<PathBuf>,
+}
+
+/// A vault opened and listed in the background.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenedVault {
+    vault: Vault,
+    tree: Tree,
+    /// The note the command line named, found in the vault, to open next.
+    note: Option<VaultPath>,
 }
 
 /// Pothi's state.
@@ -83,6 +92,8 @@ pub(crate) enum Message {
     FolderChosen(Option<PathBuf>),
     /// Note or file work finished.
     Done(Outcome),
+    /// A vault opened in the background, or why it would not.
+    VaultOpened(Ticket, Result<OpenedVault, String>),
     /// A listing of the vault arrived, or why it failed.
     Scanned(ScanTicket, Result<Tree, String>),
     /// Ask for a new note, in the open note's folder.
@@ -336,6 +347,7 @@ impl cosmic::Application for Pothi {
             Message::ChooseFolder => return choose_folder(),
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
             Message::Done(outcome) => return self.work_done(outcome),
+            Message::VaultOpened(ticket, opened) => return self.vault_opened(ticket, opened),
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
                 self.session.dismiss_error();
@@ -355,8 +367,8 @@ impl Pothi {
         // whole home folder as a vault.
         match std::fs::metadata(path) {
             Ok(found) if found.is_dir() => {
-                self.open_vault(path);
-                return Task::none();
+                let effect = self.session.request(Intent::OpenVault(path.to_path_buf()));
+                return self.finish(effect);
             }
             Ok(found) if found.is_file() => {}
             Ok(_) => {
@@ -373,14 +385,15 @@ impl Pothi {
         let Some(folder) = path.parent() else {
             return Task::none();
         };
-        self.open_vault(folder);
-        let note = self.vault.as_ref().and_then(|vault| vault.locate(&path));
-        match note {
-            Some(note) => {
-                let effect = self.session.request(Intent::Open(note));
-                self.finish(effect)
-            }
-            None => Task::none(),
+        match self
+            .session
+            .request(Intent::OpenVault(folder.to_path_buf()))
+        {
+            Some(Effect::OpenVault { folder, ticket }) => Task::batch([
+                open_in_background(folder, ticket, Some(path)),
+                self.refresh_title(),
+            ]),
+            effect => self.finish(effect),
         }
     }
 
@@ -391,30 +404,38 @@ impl Pothi {
                 Some(vault) => in_background(move || Message::Done(work.run(&vault))),
                 None => Task::none(),
             },
-            Some(Effect::OpenVault(folder)) => {
-                self.open_vault(&folder);
-                Task::none()
-            }
+            Some(Effect::OpenVault { folder, ticket }) => open_in_background(folder, ticket, None),
             Some(Effect::Exit) => cosmic::iced::exit(),
             None => Task::none(),
         };
         Task::batch([work, self.refresh_title()])
     }
 
-    /// Opens `folder` as the vault and lists it; a failure is reported and
-    /// the current vault stays.
-    fn open_vault(&mut self, folder: &Path) {
-        match Vault::open(folder).and_then(|vault| vault.scan().map(|tree| (vault, tree))) {
-            Ok((vault, tree)) => {
-                self.session.reset(WELCOME);
+    /// Switches to a vault opened in the background, if the session still
+    /// wants it, and opens the note the command line named in it. A failure
+    /// is reported and the current vault stays.
+    fn vault_opened(
+        &mut self,
+        ticket: Ticket,
+        opened: Result<OpenedVault, String>,
+    ) -> Task<Message> {
+        let (opened, result) = match opened {
+            Ok(opened) => (Some(opened), Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        let switches = self.session.vault_opened(ticket, result);
+        let effect = match opened {
+            Some(OpenedVault { vault, tree, note }) if switches => {
                 self.vault = Some(vault);
                 self.explorer.reset(tree);
                 self.form = None;
                 self.menu_entry = None;
-                self.rebuild_nav();
+                note.and_then(|note| self.session.request(Intent::Open(note)))
             }
-            Err(error) => self.session.fail(error.to_string()),
-        }
+            _ => None,
+        };
+        self.rebuild_nav();
+        self.finish(effect)
     }
 
     /// Lists the visible part of the vault in the navigation bar, with the
@@ -617,6 +638,22 @@ fn choose_folder() -> Task<Message> {
             .ok()
             .and_then(|response| response.url().to_file_path().ok());
         Message::FolderChosen(folder)
+    })
+}
+
+/// Opens and lists `folder` as the vault off the UI thread, so a large
+/// vault never freezes the window, and finds `note` (a file the command line
+/// named) in it. The result arrives as [`Message::VaultOpened`].
+fn open_in_background(folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) -> Task<Message> {
+    in_background(move || {
+        let opened = Vault::open(&folder)
+            .and_then(|vault| vault.scan().map(|tree| (vault, tree)))
+            .map(|(vault, tree)| {
+                let note = note.and_then(|path| vault.locate(&path));
+                OpenedVault { vault, tree, note }
+            })
+            .map_err(|error| error.to_string());
+        Message::VaultOpened(ticket, opened)
     })
 }
 

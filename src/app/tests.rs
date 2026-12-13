@@ -721,3 +721,34 @@ fn opening_another_vault_closes_the_file_dialog() {
     send(&mut pothi, Message::Entry(EntryAction::Rename));
     assert!(pothi.form.is_none());
 }
+
+#[test]
+fn a_slow_vault_never_replaces_one_chosen_after_it() {
+    let first = notes();
+    let slow = notes();
+    let chosen = notes();
+    fs::write(chosen.path().join("chosen.md"), "").unwrap();
+    let mut pothi = start(Some(first.path().to_path_buf()));
+    let Some(Effect::OpenVault { ticket: late, .. }) = pothi
+        .session
+        .request(Intent::OpenVault(slow.path().to_path_buf()))
+    else {
+        panic!("the slow vault starts opening")
+    };
+    send(
+        &mut pothi,
+        Message::FolderChosen(Some(chosen.path().to_path_buf())),
+    );
+    assert_eq!(listed(&pothi).len(), 3);
+    let vault = Vault::open(slow.path()).unwrap();
+    let tree = vault.scan().unwrap();
+    let opened = OpenedVault {
+        vault,
+        tree,
+        note: None,
+    };
+    send(&mut pothi, Message::VaultOpened(late, Ok(opened)));
+    assert!(listed(&pothi).iter().any(|(name, _)| name == "chosen"));
+    send(&mut pothi, Message::VaultOpened(late, Err("late".into())));
+    assert_eq!(pothi.session.error(), None);
+}

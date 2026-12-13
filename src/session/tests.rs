@@ -106,10 +106,10 @@ fn text_typed_with_no_note_open_is_not_dropped_unasked() {
     assert_eq!(session.answer(Answer::Keep), None);
     assert_eq!(session.document().text(), "welcome and my idea");
     session.request(Intent::OpenVault("/notes".into()));
-    assert_eq!(
-        session.answer(Answer::Discard),
-        Some(Effect::OpenVault("/notes".into()))
-    );
+    assert!(opens_vault(
+        session.answer(Answer::Discard).as_ref(),
+        "/notes"
+    ));
 }
 
 #[test]
@@ -135,10 +135,10 @@ fn a_clean_note_lets_every_request_through() {
     let (_folder, vault) = vault();
     let mut session = with_plan(&vault);
     assert_eq!(session.save(), None);
-    assert_eq!(
-        session.request(Intent::OpenVault("/notes".into())),
-        Some(Effect::OpenVault("/notes".into()))
-    );
+    assert!(opens_vault(
+        session.request(Intent::OpenVault("/notes".into())).as_ref(),
+        "/notes"
+    ));
     assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
     let open = session.request(Intent::Open(path("other.md")));
     assert!(
@@ -248,7 +248,9 @@ fn unsaved_changes_stop_a_request_until_the_user_answers() {
         let effect = session.answer(Answer::Discard);
         match intent {
             Intent::Open(_) => assert!(matches!(effect, Some(Effect::Work(_)))),
-            Intent::OpenVault(folder) => assert_eq!(effect, Some(Effect::OpenVault(folder))),
+            Intent::OpenVault(folder) => {
+                assert!(opens_vault(effect.as_ref(), folder.to_str().unwrap()));
+            }
             Intent::Exit => assert_eq!(effect, Some(Effect::Exit)),
         }
         assert_eq!(session.prompt(), None);
@@ -964,4 +966,74 @@ fn only_a_change_made_in_this_vault_is_reported_once() {
     session.reset("welcome");
     session.finish(stale.run(&vault));
     assert_eq!(session.take_made_change(), None);
+}
+
+/// Whether `effect` opens `folder` as the vault.
+fn opens_vault(effect: Option<&Effect>, folder: &str) -> bool {
+    matches!(effect, Some(Effect::OpenVault { folder: f, .. }) if f.as_os_str() == folder)
+}
+
+/// Asks to open a vault and returns the opening's ticket.
+fn start_opening(session: &mut Session) -> Ticket {
+    match session.request(Intent::OpenVault("/notes".into())) {
+        Some(Effect::OpenVault { ticket, .. }) => ticket,
+        effect => panic!("expected a vault to open, got {effect:?}"),
+    }
+}
+
+#[test]
+fn an_opened_vault_starts_over_and_edits_wait_meanwhile() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let ticket = start_opening(&mut session);
+    type_text(&mut session, "lost?");
+    assert_eq!(session.document().text(), "plan");
+    assert!(session.vault_opened(ticket, Ok(())));
+    assert_eq!(session.note(), None);
+    assert_eq!(session.document().text(), "welcome");
+    assert_eq!(session.title(), "Welcome - Pothi");
+    type_text(&mut session, "!");
+    assert_eq!(session.document().text(), "welcome!");
+}
+
+#[test]
+fn a_vault_that_fails_to_open_leaves_the_note_and_reports_why() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    session.request(Intent::OpenVault("/notes".into()));
+    let Some(Effect::OpenVault { ticket, .. }) = session.answer(Answer::Discard) else {
+        panic!("the vault opens once the changes are let go")
+    };
+    // Nothing is saved while the vault opens: the user let the text go.
+    assert_eq!(session.save(), None);
+    assert!(!session.vault_opened(ticket, Err("/notes: denied".into())));
+    assert_eq!(session.error(), Some("/notes: denied"));
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert_eq!(session.document().text(), "plan!");
+    let save = session.save();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!");
+}
+
+#[test]
+fn only_the_newest_vault_opening_counts() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let first = start_opening(&mut session);
+    let second = start_opening(&mut session);
+    assert!(!session.vault_opened(first, Ok(())));
+    assert!(!session.vault_opened(first, Err("late".into())));
+    assert_eq!(session.error(), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert!(session.vault_opened(second, Ok(())));
+    assert!(!session.vault_opened(second, Ok(())));
+}
+
+#[test]
+fn closing_while_a_vault_opens_asks_nothing() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    session.request(Intent::OpenVault("/notes".into()));
+    assert!(session.answer(Answer::Discard).is_some());
+    assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
 }
