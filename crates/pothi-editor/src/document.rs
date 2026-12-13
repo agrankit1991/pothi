@@ -72,6 +72,14 @@ pub enum Action {
     Backspace,
     /// Deletes the selection, or the grapheme cluster after the caret.
     Delete,
+    /// Deletes the selection, or from the caret back to where
+    /// [`Motion::WordLeft`] would take it: the rest of the word before the
+    /// caret, as Ctrl+Backspace does in most editors. One undo step each.
+    DeleteWordBackward,
+    /// Deletes the selection, or from the caret to where
+    /// [`Motion::WordRight`] would take it: the rest of the word after the
+    /// caret. One undo step each.
+    DeleteWordForward,
     /// Moves the caret. With `select` the selection grows to the new caret;
     /// otherwise it collapses there.
     Move {
@@ -277,6 +285,18 @@ impl Document {
                     .selection()
                     .unwrap_or((self.head, self.step_right(self.head)));
                 self.delete(range, EditKind::Delete);
+            }
+            Action::DeleteWordBackward => {
+                let range = self
+                    .selection()
+                    .unwrap_or((self.motion_target(Motion::WordLeft), self.head));
+                self.delete(range, EditKind::Other);
+            }
+            Action::DeleteWordForward => {
+                let range = self
+                    .selection()
+                    .unwrap_or((self.head, self.motion_target(Motion::WordRight)));
+                self.delete(range, EditKind::Other);
             }
             Action::Move { motion, select } => {
                 let target = match (motion, self.selection(), select) {

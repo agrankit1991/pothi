@@ -534,3 +534,48 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
         assert_eq!(document.text(), end, "seed {seed}: redo all");
     }
 }
+
+#[test]
+fn deleting_by_word_takes_the_rest_of_a_word_each_way_as_one_step() {
+    let mut document = Document::new("one two three");
+    document.perform(Action::MoveTo {
+        position: Position::new(0, 6),
+        select: false,
+    });
+    document.perform(Action::DeleteWordBackward);
+    assert_eq!(document.text(), "one o three");
+    assert_eq!(at(&document), (0, 4));
+    document.perform(Action::DeleteWordForward);
+    assert_eq!(document.text(), "one  three");
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "one o three");
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "one two three");
+}
+
+#[test]
+fn deleting_by_word_takes_a_selection_alone_and_crosses_line_ends() {
+    let mut document = Document::new("ab cd\nef");
+    document.perform(Action::MoveTo {
+        position: Position::new(0, 1),
+        select: false,
+    });
+    document.perform(Action::MoveTo {
+        position: Position::new(0, 4),
+        select: true,
+    });
+    document.perform(Action::DeleteWordBackward);
+    assert_eq!(document.text(), "ad\nef");
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 0),
+        select: false,
+    });
+    document.perform(Action::DeleteWordBackward);
+    assert_eq!(document.text(), "adef");
+    document.perform(Action::MoveTo {
+        position: Position::new(0, 4),
+        select: false,
+    });
+    document.perform(Action::DeleteWordForward);
+    assert_eq!(document.text(), "adef", "nothing after the end");
+}
