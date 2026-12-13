@@ -37,6 +37,7 @@ paths:
 
 - No network access without an explicit user action, and no telemetry. Remote images in notes are not fetched by default, because fetching reveals what is being read.
 - Note contents never go into logs or error messages.
+- **Drops onto Pothi accept Copy only** (D40). A drag source that honours Move deletes its file once dropped, so a Move drop would remove the note the user dragged in.
 - Note writes are atomic (write to a temporary file in the same directory, then rename) and never follow a symlink out of the vault.
 - No secrets in the repository. Personal and machine-specific files stay git-ignored (`CLAUDE.local.md`, `.claude/settings.local.json`).
 

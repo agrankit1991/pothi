@@ -9,6 +9,7 @@
 
 use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
+use crate::file_drop::{DroppedFiles, links_for};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
 use crate::link_suggestions::{LinkSuggestions, completion};
@@ -19,6 +20,7 @@ use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
+use cosmic::iced::clipboard::dnd::DndAction;
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
 use cosmic::iced::{Alignment, Length, Subscription, clipboard, stream, window};
@@ -116,6 +118,9 @@ pub(crate) enum Message {
     Edit(Action),
     /// The user picked or dismissed a note offered while typing a link.
     Suggestion(SuggestionEvent),
+    /// Files were dropped on the editor; `None` when their list was
+    /// unreadable.
+    Dropped(Option<DroppedFiles>),
     /// Save the open note.
     Save,
     /// The user answered the current prompt.
@@ -416,6 +421,14 @@ impl cosmic::Application for Pothi {
                 Message::Suggestion,
             )
             .covered(self.dialog().is_some());
+        let editor = widget::dnd_destination::dnd_destination_for_data(
+            editor,
+            |files: Option<DroppedFiles>, _| Message::Dropped(files),
+        )
+        // Copy only: a drag source that honours Move deletes its file once
+        // dropped, and dragging a note in must never remove it.
+        .action(DndAction::Copy)
+        .preferred_action(DndAction::Copy);
         match self.session.error() {
             Some(error) => cosmic::iced::widget::column![
                 widget::warning(error).on_close(Message::DismissError),
@@ -434,6 +447,10 @@ impl cosmic::Application for Pothi {
             }
             Message::Suggestion(event) => {
                 self.suggestion(event);
+                None
+            }
+            Message::Dropped(files) => {
+                self.dropped(files.as_ref());
                 None
             }
             Message::Save => self.session.save(),
@@ -867,6 +884,23 @@ impl Pothi {
                     self.edit(action);
                 }
             }
+        }
+    }
+
+    /// Writes a link at the caret to each note of the vault among dropped
+    /// `files` (D40). Other files, and drops with no note open, change
+    /// nothing.
+    fn dropped(&mut self, files: Option<&DroppedFiles>) {
+        let links = self
+            .vault
+            .as_ref()
+            .zip(self.session.note())
+            .zip(files)
+            .and_then(|((vault, from), files)| {
+                links_for(files, vault.root(), self.explorer.tree(), &self.index, from)
+            });
+        if let Some(links) = links {
+            self.edit(Action::Insert(links));
         }
     }
 

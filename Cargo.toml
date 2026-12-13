@@ -95,6 +95,9 @@ rust-embed = "8.8.0"
 # portal (OpenURI's OpenDirectory). Already in the tree through libcosmic's
 # xdg-portal feature; this adds only its open_uri portal.
 ashpd = { version = "0.14", default-features = false, features = ["open_uri"] }
+# Reads the file:// addresses a drag of files carries (D40). Already in the
+# tree through libcosmic.
+url = "2.5"
 
 [dev-dependencies]
 # Headless UI tests; see crates/pothi-editor/Cargo.toml.

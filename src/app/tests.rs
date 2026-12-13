@@ -1384,3 +1384,37 @@ fn without_a_vault_the_menu_copies_and_shows_nothing() {
         assert_eq!(clipboard_writes(task), Vec::<String>::new());
     }
 }
+
+#[test]
+fn a_note_dropped_on_the_editor_becomes_a_link_at_the_caret() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    let root = pothi.vault.as_ref().unwrap().root().to_path_buf();
+    let files = DroppedFiles(vec![
+        root.join("projects/old.md"),
+        PathBuf::from("/elsewhere.md"),
+    ]);
+    send(&mut pothi, Message::Dropped(Some(files)));
+    assert_eq!(pothi.session.document().text(), "[[old]]plan");
+    // An unreadable list, or one with no note of the vault, changes nothing.
+    send(&mut pothi, Message::Dropped(None));
+    send(
+        &mut pothi,
+        Message::Dropped(Some(DroppedFiles(vec![PathBuf::from("/elsewhere.md")]))),
+    );
+    assert_eq!(pothi.session.document().text(), "[[old]]plan");
+}
+
+#[test]
+fn with_no_note_open_a_drop_changes_nothing() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let root = pothi.vault.as_ref().unwrap().root().to_path_buf();
+    let before = pothi.session.document().text();
+    send(
+        &mut pothi,
+        Message::Dropped(Some(DroppedFiles(vec![root.join("plan.md")]))),
+    );
+    assert_eq!(pothi.session.document().text(), before);
+}

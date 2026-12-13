@@ -10,6 +10,7 @@ mod app;
 mod destination;
 mod explorer;
 mod file_change;
+mod file_drop;
 mod file_form;
 mod fuzzy_match;
 mod i18n;

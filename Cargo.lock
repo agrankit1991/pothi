@@ -3970,6 +3970,7 @@ dependencies = [
  "pothi-vault",
  "rust-embed",
  "tempfile",
+ "url",
 ]
 
 [[package]]
