@@ -91,7 +91,7 @@ These are recommendations only; each question stays open until the user answers 
 |---|---|---|
 | O1: wasmtime with WIT, or extism | wasmtime with the component model and WIT | Typed, versioned interfaces suit "Pothi's features use the same extension points" (D7); extism's untyped byte calls push validation into every plugin call |
 | O2: "plugin" or "extension" | "plugin" | It is what Obsidian users already say, and Pothi is in Obsidian's spirit |
-| O3: what next (answered: D23, notes as files) | The roadmap above, starting with notes as files | Each step lays the foundation the next needs |
+| O3: what next (answered: D23, notes as files; then D29, the index and links) | The roadmap above, starting with notes as files | Each step lays the foundation the next needs |
 | O4: editor approach | Settled in practice by the spike (a custom widget on cosmic-text); worth closing formally | The spike passed C1 to C7 (`docs/editor-spike.md`) |
 | O5: other platforms | Linux only until the core features exist | libcosmic support elsewhere is unverified, and every platform multiplies manual checks |
 | O8: autosave | Autosave after a short pause (about 1 s), keeping the conflict check | Obsidian users expect it, and the conflict check already protects outside edits |
