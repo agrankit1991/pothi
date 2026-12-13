@@ -124,6 +124,10 @@ pub enum Action {
     SelectLine,
     /// Selects the whole document.
     SelectAll,
+    /// Replaces the whole text with this one and puts the caret at the
+    /// start: a restored version of the note (D53). `\n` and `\r\n` start
+    /// new lines. One undo step, which puts the caret back where it was.
+    ReplaceAll(String),
     /// Takes back the last change: a word typed, a run of deletions, a
     /// paste. Does nothing when there is nothing to undo.
     Undo,
@@ -375,6 +379,15 @@ impl Document {
                 self.history.close_group();
                 self.anchor = Position::default();
                 self.head = self.end();
+            }
+            Action::ReplaceAll(text) => {
+                let start = Position::default();
+                self.apply(Replacement {
+                    start,
+                    end: self.end(),
+                    text: text.replace("\r\n", "\n").replace('\r', "\n"),
+                    selection: (start, start),
+                });
             }
             Action::Undo => {
                 if let Some(step) = self.history.undo() {

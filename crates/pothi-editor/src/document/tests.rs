@@ -74,6 +74,34 @@ fn a_lone_carriage_return_in_a_note_survives_undo_and_redo() {
 }
 
 #[test]
+fn replacing_everything_is_one_step_that_undo_takes_back_with_the_caret() {
+    let mut document = Document::new("one\ntwo");
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 1),
+        select: false,
+    });
+    document.perform(Action::Insert("w".into()));
+    document.perform(Action::ReplaceAll("x".into()));
+    assert_eq!((document.text().as_str(), at(&document)), ("x", (0, 0)));
+    // Typing and the one-character text stay separate steps.
+    document.perform(Action::Undo);
+    assert_eq!(
+        (document.text().as_str(), at(&document)),
+        ("one\ntwwo", (1, 2))
+    );
+    document.perform(Action::Redo);
+    assert_eq!(document.text(), "x");
+
+    document.perform(Action::ReplaceAll("a\r\nb".into()));
+    assert_eq!(document.text(), "a\nb");
+    let id = document.text_id();
+    document.perform(Action::ReplaceAll("a\nb".into()));
+    assert_eq!(document.text_id(), id);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "x");
+}
+
+#[test]
 fn typed_and_pasted_line_breaks_all_become_new_lines() {
     let mut document = Document::new("");
     document.perform(Action::Insert("a\r\r\nb".into()));
