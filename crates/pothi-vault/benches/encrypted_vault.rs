@@ -25,6 +25,7 @@ fn main() {
     for line in 0..40 {
         let _ = writeln!(text, "Some **text** on line {line} with a [[Note {line}]].");
     }
+    large_files(&password);
     for notes in SIZES {
         let home = tempfile::TempDir::new().expect("a temporary folder");
 
@@ -66,6 +67,33 @@ fn main() {
             println!("  {row:<32} {sealed:>10.2?}  {plain:>10.2?}");
         }
     }
+}
+
+/// Times the first listing of an encrypted vault of a few large files,
+/// which must cost no more than as many small ones.
+fn large_files(password: &Password) {
+    const FILES: usize = 100;
+    const BYTES: usize = 2 * 1024 * 1024;
+    let home = tempfile::TempDir::new().expect("a temporary folder");
+    let folder = home.path().join("large");
+    let (vault, _) =
+        Vault::create_encrypted(&folder, password, Stretching::Minimal).expect("a new vault");
+    let text = "x".repeat(BYTES);
+    for number in 0..FILES {
+        let path = VaultPath::new(&format!("Large {number}.md")).expect("a path");
+        vault.create_note(&path).expect("a new note");
+        vault.overwrite(&path, &text).expect("a saved note");
+    }
+    drop(vault);
+    let vault = Vault::unlock(&folder, password).expect("the vault unlocks");
+    let started = Instant::now();
+    let tree = vault.scan().expect("the vault lists");
+    let listed = started.elapsed();
+    println!(
+        "{} files of {} MiB, encrypted: first listing {listed:.2?}",
+        tree.entries().len(),
+        BYTES / (1024 * 1024)
+    );
 }
 
 /// Fills `vault` with `notes` notes holding `text`, and tells how long it

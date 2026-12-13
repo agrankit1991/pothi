@@ -71,3 +71,23 @@ fn a_sealed_file_prints_its_size_only() {
     };
     assert_eq!(format!("{file:?}"), "SealedFile(11 bytes)");
 }
+
+#[test]
+fn a_name_is_read_from_the_start_when_all_of_it_is_there() {
+    let plaintext = SealedFile::plaintext("projects/Plan.md", b"# Plan\ntext");
+    let name_end = "pothi-file 1 16\nprojects/Plan.md\n".len();
+    for length in name_end..=plaintext.len() {
+        assert_eq!(
+            SealedFile::name_at_start(&plaintext[..length]).as_deref(),
+            Ok("projects/Plan.md"),
+            "{length}"
+        );
+    }
+    for length in 0..name_end {
+        assert_eq!(
+            SealedFile::name_at_start(&plaintext[..length]),
+            Err(EncryptionError::Damaged),
+            "{length}"
+        );
+    }
+}

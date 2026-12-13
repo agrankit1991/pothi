@@ -38,9 +38,6 @@ const NAME_LENGTH: usize = 24;
 /// every file system, whatever its letter case rules.
 const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
-/// The largest folder-name file read: a name and what sealing adds.
-const MAX_NAME_FILE_BYTES: u64 = 64 * 1024;
-
 /// Every entry sits under a random name and every file holds sealed bytes.
 pub(crate) struct Sealed {
     /// The vault's key, which seals and opens every name and file.
@@ -127,20 +124,23 @@ impl Sealed {
         self.folders().remove(folder);
     }
 
-    /// The name sealed in the file at `file`, read within `limit` bytes.
-    fn name_in(&self, file: &Path, limit: u64) -> io::Result<String> {
-        Ok(self.opened(file, limit)?.0)
+    /// The name sealed in the file at `file`, told from the file's start,
+    /// so a large file costs no more than a small one.
+    fn name_in(&self, file: &Path) -> io::Result<String> {
+        self.key.name_of(File::open(file)?).map_err(invalid)
     }
 
-    /// The name and contents sealed in the file at `file`.
-    fn opened(&self, file: &Path, limit: u64) -> io::Result<(String, Vec<u8>)> {
+    /// What the file at `file` holds, when it is within the size of any
+    /// file a vault reads.
+    fn contents_at(&self, file: &Path) -> io::Result<Vec<u8>> {
         let mut stored = Vec::new();
-        File::open(file)?.take(limit + 1).read_to_end(&mut stored)?;
-        if stored.len() as u64 > limit {
+        File::open(file)?
+            .take(MAX_STORED_BYTES + 1)
+            .read_to_end(&mut stored)?;
+        if stored.len() as u64 > MAX_STORED_BYTES {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        let opened = self.key.open(&stored).map_err(invalid)?;
-        Ok((opened.name, opened.contents))
+        Ok(self.key.open(&stored).map_err(invalid)?.contents)
     }
 
     /// Writes `name` and `contents`, sealed, to a temporary file in
@@ -182,10 +182,10 @@ impl Layout for Sealed {
         let mut listed = Vec::new();
         for (disk, kind) in on_disk {
             let path = folder.join(&disk);
-            let (named_in, limit) = if kind.is_dir() {
-                (path.join(FOLDER_NAME_FILE), MAX_NAME_FILE_BYTES)
+            let named_in = if kind.is_dir() {
+                path.join(FOLDER_NAME_FILE)
             } else if kind.is_file() {
-                (path.clone(), MAX_STORED_BYTES)
+                path.clone()
             } else {
                 continue;
             };
@@ -198,7 +198,7 @@ impl Layout for Sealed {
             };
             let name = match before.told.get(&disk) {
                 Some(told) if told.stamp == stamp => told.name.clone(),
-                _ => match self.name_in(&named_in, limit) {
+                _ => match self.name_in(&named_in) {
                     Ok(name) => name,
                     Err(error) => {
                         tracing::debug!(
@@ -299,7 +299,7 @@ impl Layout for Sealed {
             self.written(&target, name, b"")?
                 .persist(target.join(FOLDER_NAME_FILE))
         } else {
-            let (_, contents) = self.opened(&target, MAX_STORED_BYTES)?;
+            let contents = self.contents_at(&target)?;
             let temporary = self.written(folder, name, &contents)?;
             temporary
                 .as_file()
@@ -319,7 +319,7 @@ impl Layout for Sealed {
         {
             return Err(io::ErrorKind::DirectoryNotEmpty.into());
         }
-        let name = self.name_in(&name_file, MAX_NAME_FILE_BYTES);
+        let name = self.name_in(&name_file);
         match fs::remove_file(&name_file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}

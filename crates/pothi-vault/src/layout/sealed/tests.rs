@@ -149,15 +149,10 @@ fn only_entries_this_vault_sealed_are_listed() {
     fs::write(random("c"), other.stored("Theirs.md", b"").unwrap()).unwrap();
     // A link, even to a file of this vault.
     symlink(&plan, random("d")).unwrap();
-    // A folder with no name, one whose name is a link, one whose name file
-    // is far too large.
+    // A folder with no name, and one whose name is a link.
     fs::create_dir(random("e")).unwrap();
     fs::create_dir(random("f")).unwrap();
     symlink(&plan, random("f").join(FOLDER_NAME_FILE)).unwrap();
-    fs::create_dir(random("g")).unwrap();
-    let long = vec![b'a'; 70_000];
-    let huge = layout.stored("big", &long).unwrap();
-    fs::write(random("g").join(FOLDER_NAME_FILE), huge).unwrap();
 
     assert_eq!(names(&layout, root), ["Plan.md"]);
     assert!(layout.entries(&root.join("missing")).is_err());
@@ -359,4 +354,28 @@ fn a_folder_that_cannot_be_removed_keeps_its_name() {
     fs::set_permissions(&projects, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(kind(removed), io::ErrorKind::PermissionDenied);
     assert_eq!(names(&layout, root), ["projects"]);
+}
+
+#[test]
+fn a_large_file_is_listed_by_reading_its_start_and_renamed_whole() {
+    let (folder, layout) = layout();
+    let root = folder.path();
+    let image = vec![9_u8; 400_000];
+    let place = store(&layout, root, "Sunset.png", &image);
+    // Cut off far past its start, it still tells its name and no longer
+    // opens.
+    let sealed = fs::read(&place).unwrap();
+    let cut = root.join("c".repeat(24));
+    fs::write(&cut, &sealed[..sealed.len() - 100_000]).unwrap();
+    fs::remove_file(&place).unwrap();
+    assert_eq!(names(&layout, root), ["Sunset.png"]);
+    assert_eq!(
+        kind(layout.rename(&cut, root, "Dusk.png")),
+        io::ErrorKind::InvalidData
+    );
+
+    fs::write(&cut, sealed).unwrap();
+    layout.rename(&cut, root, "Dusk.png").unwrap();
+    assert_eq!(names(&layout, root), ["Dusk.png"]);
+    assert_eq!(layout.contents(fs::read(&cut).unwrap()).unwrap(), image);
 }

@@ -8,9 +8,15 @@ use crate::password::{MOST_LOG_N, Password, Stretching};
 use crate::recovery_key::RecoveryKey;
 use crate::sealed_file::SealedFile;
 use age::secrecy::ExposeSecret;
+use age::stream::StreamReader;
 use age::{DecryptError, Decryptor, Encryptor, Identity, Recipient, pq, scrypt};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use zeroize::Zeroizing;
+
+/// How much of a file's plaintext is read to tell its name: what age
+/// decrypts as one piece, which holds the name of any entry a person would
+/// make.
+const NAME_READ: u64 = 64 * 1024;
 
 /// The key every file of one encrypted vault is sealed under: an age
 /// post-quantum identity (ML-KEM-768 with X25519). It lives in memory
@@ -125,6 +131,32 @@ impl VaultKey {
         SealedFile::read(&decrypt(decryptor, &self.identity)?)
     }
 
+    /// The name sealed in the file `sealed` reads, told from the file's
+    /// start alone, so listing a vault costs the same for a large image as
+    /// for a short note. At most the file's first 64 KiB of contents are
+    /// decrypted, and no more of `sealed` is read than that takes.
+    ///
+    /// The name is authentic: age checks the part of the file it lies in on
+    /// its own. The rest of the file is not looked at, so a file cut off or
+    /// changed further on still tells its name and fails
+    /// [`open`](Self::open).
+    ///
+    /// # Errors
+    ///
+    /// [`EncryptionError::WrongKey`] for a file of another vault;
+    /// [`EncryptionError::Damaged`] for bytes that are no sealed file, that
+    /// can't be read, or whose start was changed.
+    pub fn name_of(&self, sealed: impl Read) -> Result<String, EncryptionError> {
+        let decryptor = Decryptor::new_buffered(BufReader::new(sealed))
+            .map_err(|_| EncryptionError::Damaged)?;
+        let mut start = Zeroizing::new(Vec::new());
+        reader(decryptor, &self.identity)?
+            .take(NAME_READ)
+            .read_to_end(&mut start)
+            .map_err(|_| EncryptionError::Damaged)?;
+        SealedFile::name_at_start(&start)
+    }
+
     /// The key as an age identity file: its one line, as `rage -i` reads
     /// it.
     fn identity_file(&self) -> Zeroizing<Vec<u8>> {
@@ -168,13 +200,13 @@ fn encrypt(recipient: &dyn Recipient, plaintext: &[u8]) -> Result<Vec<u8>, Encry
         .ok_or(EncryptionError::Sealing)
 }
 
-/// What the age file behind `decryptor` holds, opened with `identity`.
-/// The plaintext is wiped from memory when dropped.
-fn decrypt(
-    decryptor: Decryptor<&[u8]>,
+/// A reader of what the age file behind `decryptor` holds, opened with
+/// `identity`. It decrypts as it is read, 64 KiB at a time.
+fn reader<R: BufRead>(
+    decryptor: Decryptor<R>,
     identity: &dyn Identity,
-) -> Result<Zeroizing<Vec<u8>>, EncryptionError> {
-    let mut reader = decryptor
+) -> Result<StreamReader<R>, EncryptionError> {
+    decryptor
         .decrypt(std::iter::once(identity))
         .map_err(|error| match error {
             DecryptError::NoMatchingKeys
@@ -182,9 +214,17 @@ fn decrypt(
             | DecryptError::KeyDecryptionFailed => EncryptionError::WrongKey,
             DecryptError::ExcessiveWork { .. } => EncryptionError::TooCostly,
             _ => EncryptionError::Damaged,
-        })?;
+        })
+}
+
+/// What the age file behind `decryptor` holds, opened with `identity`.
+/// The plaintext is wiped from memory when dropped.
+fn decrypt(
+    decryptor: Decryptor<&[u8]>,
+    identity: &dyn Identity,
+) -> Result<Zeroizing<Vec<u8>>, EncryptionError> {
     let mut plaintext = Zeroizing::new(Vec::new());
-    reader
+    reader(decryptor, identity)?
         .read_to_end(&mut plaintext)
         .map_err(|_| EncryptionError::Damaged)?;
     Ok(plaintext)

@@ -43,6 +43,30 @@ impl SealedFile {
     /// [`EncryptionError::Damaged`] when the bytes are laid out any other
     /// way.
     pub(crate) fn read(plaintext: &[u8]) -> Result<Self, EncryptionError> {
+        let (name, contents) = named(plaintext)?;
+        Ok(Self {
+            name: name.to_owned(),
+            contents: contents.to_vec(),
+        })
+    }
+
+    /// The name in `start`, the first bytes of what
+    /// [`plaintext`](Self::plaintext) laid out, for telling what a file is
+    /// called without its contents.
+    ///
+    /// # Errors
+    ///
+    /// [`EncryptionError::Damaged`] when the bytes are laid out any other
+    /// way, or stop before the name does.
+    pub(crate) fn name_at_start(start: &[u8]) -> Result<String, EncryptionError> {
+        named(start).map(|(name, _)| name.to_owned())
+    }
+}
+
+/// The name and what follows it in `plaintext`, laid out as
+/// [`SealedFile::plaintext`] does.
+fn named(plaintext: &[u8]) -> Result<(&str, &[u8]), EncryptionError> {
+    {
         let rest = plaintext
             .strip_prefix(HEADER.as_bytes())
             .ok_or(EncryptionError::Damaged)?;
@@ -64,10 +88,7 @@ impl SealedFile {
             .get(length..)
             .and_then(|after| after.strip_prefix(b"\n"))
             .ok_or(EncryptionError::Damaged)?;
-        Ok(Self {
-            name: name.to_owned(),
-            contents: contents.to_vec(),
-        })
+        Ok((name, contents))
     }
 }
 

@@ -10,7 +10,7 @@ paths:
 > - **Why:** an encrypted vault (D52, D56) protects notes from other programs on the user's account. One careless line here (a secret in a log, a homemade primitive, a cheaper password check) undoes that for every note at once, and nothing fails visibly when it happens.
 > - **Environment:** `age` 0.13.0 with default features off, checked in its source on 2026-12-13. The design and what it can't protect against: `docs/encrypted-vaults.md`.
 > - **Status:** the key and file layer is built (D60) and used by `pothi-vault`, whose encrypted vaults seal every name and file with it (D62). Unlocking in the app, the idle lock and marking the process not dumpable are not built.
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-14.
 
 ## What the crate is
 
@@ -26,7 +26,7 @@ paths:
 - **A wrong password is told apart only after the full stretching**, and the error says nothing but that it is wrong. No shortcut check (a stored hash, a hint, a faster pre-test) may exist.
 - **The stretching cost is fixed and written into the key file** (`Stretching::Full`, scrypt at 2^20), never timed on the machine: a slow machine must not write a weak key file. `Stretching::Minimal` is for tests only; no code path that handles real notes may pass it.
 - **Unlocking is bounded.** A key file asking for more than `MOST_LOG_N` is refused before any work, so a crafted file can't stall Pothi or exhaust memory.
-- **Every byte is authenticated.** `VaultKey::open` reads the whole file before it returns anything; bytes changed or cut off anywhere give `Damaged`, never a partial note. A change that streams plaintext out before the last chunk is checked breaks this.
+- **Every byte is authenticated.** `VaultKey::open` reads the whole file before it returns anything; bytes changed or cut off anywhere give `Damaged`, never a partial note. A change that streams plaintext out before the last chunk is checked breaks this. The one thing told from less is a name: `VaultKey::name_of` decrypts the file's first 64 KiB piece, which age authenticates on its own, and gives the name alone, never contents; a file cut off or changed further on still tells its name and fails `open`. A name longer than that piece is not told.
 - **Sealing never reuses anything.** Each `seal` and each `locked` gets a fresh file key and nonce from age, so equal inputs give different bytes. Tests hold this.
 - **The plaintext layout is versioned** (`pothi-file 1 <n>`, the entry's name, a line break, the contents; a folder's name is sealed the same way with no contents, D62). A new layout takes a new number and `SealedFile::read` keeps reading the old one.
 - **Locking and unlocking run off the UI thread**: full stretching takes about a second and 1 GiB of memory.

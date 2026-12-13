@@ -270,3 +270,104 @@ fn a_key_survives_being_locked_both_ways_and_still_opens_its_files() {
     assert_eq!(by_password.open(&sealed).unwrap().contents, b"note");
     assert_eq!(by_recovery.open(&sealed).unwrap().contents, b"note");
 }
+
+/// Counts the bytes read through it.
+struct Counted<'a>(&'a [u8], usize);
+impl Read for Counted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(buffer)?;
+        self.1 += read;
+        Ok(read)
+    }
+}
+
+/// A reader that fails.
+struct Broken;
+impl Read for Broken {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+#[test]
+fn a_name_is_told_from_the_start_of_a_file_alone() {
+    let key = VaultKey::generate();
+    let image = vec![7_u8; 300_000];
+    let sealed = key.seal("photos/Sunset.png", &image).unwrap();
+
+    let mut counted = Counted(&sealed, 0);
+    assert_eq!(key.name_of(&mut counted).unwrap(), "photos/Sunset.png");
+    assert!(
+        counted.1 < 80_000,
+        "{} of {} bytes read",
+        counted.1,
+        sealed.len()
+    );
+
+    // The rest of the file is not looked at: cut off or changed further
+    // on, it still tells its name, and does not open.
+    let cut = &sealed[..sealed.len() - 10_000];
+    assert_eq!(key.name_of(cut).unwrap(), "photos/Sunset.png");
+    assert_eq!(key.open(cut), Err(EncryptionError::Damaged));
+    let mut changed = sealed.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    assert_eq!(
+        key.name_of(changed.as_slice()).unwrap(),
+        "photos/Sunset.png"
+    );
+    assert_eq!(key.open(&changed), Err(EncryptionError::Damaged));
+
+    // A short file, and one with no contents, tell theirs too.
+    for (name, contents) in [
+        ("Plan.md", &b"plan"[..]),
+        ("projects", &b""[..]),
+        ("", &b""[..]),
+    ] {
+        let sealed = key.seal(name, contents).unwrap();
+        assert_eq!(key.name_of(sealed.as_slice()).unwrap(), name);
+    }
+}
+
+#[test]
+fn a_name_is_not_told_from_wrong_or_changed_bytes() {
+    let key = VaultKey::generate();
+    let sealed = key.seal("Plan.md", &vec![7_u8; 100_000]).unwrap();
+
+    let other = VaultKey::generate();
+    assert_eq!(
+        other.name_of(sealed.as_slice()),
+        Err(EncryptionError::WrongKey)
+    );
+    assert_eq!(
+        key.name_of(&b"# a plain note"[..]),
+        Err(EncryptionError::Damaged)
+    );
+    assert_eq!(key.name_of(&b""[..]), Err(EncryptionError::Damaged));
+
+    // A byte changed in the part the name lies in.
+    let header_end = sealed
+        .windows(4)
+        .position(|bytes| bytes == b"\n---")
+        .unwrap();
+    let mut changed = sealed.clone();
+    changed[header_end + 200] ^= 1;
+    assert_eq!(
+        key.name_of(changed.as_slice()),
+        Err(EncryptionError::Damaged)
+    );
+    // A file cut off inside that part.
+    let cut = &sealed[..header_end + 200];
+    assert_eq!(key.name_of(cut), Err(EncryptionError::Damaged));
+
+    // A name longer than the part read is not told.
+    let long = "n".repeat(70_000);
+    let sealed = key.seal(&long, b"").unwrap();
+    assert_eq!(
+        key.name_of(sealed.as_slice()),
+        Err(EncryptionError::Damaged)
+    );
+    assert_eq!(key.open(&sealed).unwrap().name, long);
+
+    assert_eq!(key.name_of(Broken), Err(EncryptionError::Damaged));
+}
