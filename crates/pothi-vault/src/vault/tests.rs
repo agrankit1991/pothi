@@ -359,3 +359,288 @@ fn locating_turns_a_file_inside_the_vault_into_its_vault_path() {
     assert_eq!(vault.locate(&vault.root().join("missing.md")), None);
     assert_eq!(vault.locate(vault.root()), None);
 }
+
+#[test]
+fn a_created_note_is_empty_private_and_never_replaces_anything() {
+    let (outside, _other) = vault();
+    let (_folder, vault) = vault();
+    let version = vault.create_note(&path("new.md")).unwrap();
+    assert_eq!(on_disk(&vault, "new.md"), "");
+    assert_eq!(vault.read(&path("new.md")).unwrap().version, version);
+    let mode = fs::metadata(vault.root().join("new.md"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    put(&vault, "plan.md", "keep");
+    let taken = vault.create_note(&path("plan.md")).unwrap_err();
+    assert!(matches!(taken, VaultError::Exists(_)), "{taken}");
+    assert_eq!(taken.to_string(), "plan.md already exists");
+    assert_eq!(on_disk(&vault, "plan.md"), "keep");
+
+    // A dangling link is something too, and is never written through.
+    symlink(outside.path().join("gone.md"), vault.root().join("link.md")).unwrap();
+    assert!(matches!(
+        vault.create_note(&path("link.md")),
+        Err(VaultError::Exists(_))
+    ));
+    assert!(!outside.path().join("gone.md").exists());
+
+    assert!(matches!(
+        vault.create_note(&path("missing/new.md")),
+        Err(VaultError::Io { .. })
+    ));
+    symlink(outside.path(), vault.root().join("away")).unwrap();
+    assert!(matches!(
+        vault.create_note(&path("away/new.md")),
+        Err(VaultError::OutsideVault(_))
+    ));
+    assert!(!outside.path().join("new.md").exists());
+}
+
+#[test]
+fn a_created_folder_never_replaces_anything() {
+    let (_folder, vault) = vault();
+    vault.create_folder(&path("projects")).unwrap();
+    vault.create_folder(&path("projects/old")).unwrap();
+    assert!(vault.root().join("projects/old").is_dir());
+
+    put(&vault, "plan.md", "keep");
+    for taken in ["projects", "plan.md"] {
+        assert!(matches!(
+            vault.create_folder(&path(taken)),
+            Err(VaultError::Exists(_))
+        ));
+    }
+    assert_eq!(on_disk(&vault, "plan.md"), "keep");
+    assert!(matches!(
+        vault.create_folder(&path("missing/new")),
+        Err(VaultError::Io { .. })
+    ));
+}
+
+#[test]
+fn renaming_moves_a_note_or_folder_and_never_replaces_anything() {
+    let (_folder, vault) = vault();
+    put(&vault, "plan.md", "plan");
+    put(&vault, "other.md", "other");
+    put(&vault, "projects/old.md", "old");
+    fs::create_dir(vault.root().join("archive")).unwrap();
+
+    vault.rename(&path("plan.md"), &path("renamed.md")).unwrap();
+    assert_eq!(on_disk(&vault, "renamed.md"), "plan");
+    assert!(!vault.root().join("plan.md").exists());
+
+    let taken = vault
+        .rename(&path("renamed.md"), &path("other.md"))
+        .unwrap_err();
+    assert!(matches!(taken, VaultError::Exists(_)), "{taken}");
+    assert_eq!(on_disk(&vault, "renamed.md"), "plan");
+    assert_eq!(on_disk(&vault, "other.md"), "other");
+
+    // Into another folder, then a folder with its notes.
+    vault
+        .rename(&path("renamed.md"), &path("projects/plan.md"))
+        .unwrap();
+    vault
+        .rename(&path("projects"), &path("archive/projects"))
+        .unwrap();
+    assert_eq!(on_disk(&vault, "archive/projects/old.md"), "old");
+    assert_eq!(on_disk(&vault, "archive/projects/plan.md"), "plan");
+    assert!(!vault.root().join("projects").exists());
+}
+
+#[test]
+fn renaming_refuses_a_folder_into_itself_a_missing_entry_and_the_outside() {
+    let (outside, _other) = vault();
+    let (_folder, vault) = vault();
+    put(&vault, "projects/sub/old.md", "old");
+    let into = vault
+        .rename(&path("projects"), &path("projects/sub/projects"))
+        .unwrap_err();
+    assert!(matches!(into, VaultError::IntoItself(_)), "{into}");
+    assert_eq!(into.to_string(), "projects can't move into itself");
+    assert!(matches!(
+        vault.rename(&path("projects"), &path("projects/moved")),
+        Err(VaultError::IntoItself(_))
+    ));
+    assert!(matches!(
+        vault.rename(&path("missing.md"), &path("new.md")),
+        Err(VaultError::Io { .. })
+    ));
+    assert!(matches!(
+        vault.rename(&path("projects/sub/old.md"), &path("missing/old.md")),
+        Err(VaultError::Io { .. })
+    ));
+    symlink(outside.path(), vault.root().join("away")).unwrap();
+    assert!(matches!(
+        vault.rename(&path("projects/sub/old.md"), &path("away/old.md")),
+        Err(VaultError::OutsideVault(_))
+    ));
+    assert_eq!(on_disk(&vault, "projects/sub/old.md"), "old");
+    assert!(!outside.path().join("old.md").exists());
+}
+
+/// The rename for file systems without `RENAME_NOREPLACE` refuses to
+/// replace too, and fails rather than guesses when it can't look.
+#[test]
+fn renaming_after_checking_never_replaces_either() {
+    let (_folder, vault) = vault();
+    put(&vault, "a.md", "a");
+    put(&vault, "b.md", "b");
+    let root = vault.root();
+    let taken = rename_after_checking(&root.join("a.md"), &root.join("b.md")).unwrap_err();
+    assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+    rename_after_checking(&root.join("a.md"), &root.join("c.md")).unwrap();
+    assert_eq!(on_disk(&vault, "c.md"), "a");
+    // Under a file, the target can't be looked up: no rename happens.
+    let unchecked =
+        rename_after_checking(&root.join("b.md"), &root.join("c.md/inside.md")).unwrap_err();
+    assert_ne!(unchecked.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(on_disk(&vault, "b.md"), "b");
+}
+
+/// `renameat2` answers a folder moved into itself with `EINVAL`, as a file
+/// system without `RENAME_NOREPLACE` answers the flag, so this takes the
+/// fallback, which fails the same way.
+#[test]
+fn a_rename_refused_as_invalid_falls_back_and_still_fails() {
+    let (_folder, vault) = vault();
+    put(&vault, "projects/old.md", "old");
+    let root = vault.root();
+    let refused =
+        rename_without_replacing(&root.join("projects"), &root.join("projects/inner")).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(Errno::INVAL.raw_os_error()));
+    assert_eq!(on_disk(&vault, "projects/old.md"), "old");
+}
+
+#[test]
+fn trashing_a_missing_entry_or_through_a_link_fails_before_the_trash() {
+    let (outside, other) = vault();
+    put(&other, "secret.md", "secret");
+    let (_folder, vault) = vault();
+    assert!(matches!(
+        vault.move_to_trash(&path("missing.md")),
+        Err(VaultError::Io { .. })
+    ));
+    symlink(outside.path(), vault.root().join("away")).unwrap();
+    assert!(matches!(
+        vault.move_to_trash(&path("away/secret.md")),
+        Err(VaultError::OutsideVault(_))
+    ));
+    assert_eq!(on_disk(&other, "secret.md"), "secret");
+}
+
+/// Marks the child process of the trash test and names its vault folder.
+const TRASH_CHILD_VAULT: &str = "POTHI_TEST_TRASH_VAULT";
+/// Tells that child its trash is unusable, so trashing must fail.
+const TRASH_CHILD_FAILS: &str = "POTHI_TEST_TRASH_FAILS";
+
+/// The real trash, kept off the user's own: the test runs itself again as a
+/// child process whose `XDG_DATA_HOME` (where the trash crate puts the
+/// home trash) is a temporary folder on the same file system as the vault.
+#[test]
+fn trashing_moves_notes_and_folders_into_the_desktop_trash() {
+    if let Some(folder) = std::env::var_os(TRASH_CHILD_VAULT) {
+        let vault = Vault::open(Path::new(&folder)).unwrap();
+        let result = vault.move_to_trash(&path("plan.md"));
+        if std::env::var_os(TRASH_CHILD_FAILS).is_some() {
+            let error = result.unwrap_err();
+            assert!(matches!(error, VaultError::Trash { .. }), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("plan.md could not be moved to the trash: ")
+            );
+        } else {
+            result.unwrap();
+            vault.move_to_trash(&path("projects")).unwrap();
+        }
+        return;
+    }
+
+    let root = TempDir::new().unwrap();
+    let notes = root.path().join("vault");
+    fs::create_dir_all(notes.join("projects")).unwrap();
+    fs::write(notes.join("plan.md"), "plan").unwrap();
+    fs::write(notes.join("projects/old.md"), "old").unwrap();
+    let run_child = |data_home: &Path, fails: bool| {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "vault::tests::trashing_moves_notes_and_folders_into_the_desktop_trash",
+                "--test-threads=1",
+            ])
+            .env(TRASH_CHILD_VAULT, &notes)
+            .env("XDG_DATA_HOME", data_home);
+        if fails {
+            child.env(TRASH_CHILD_FAILS, "1");
+        }
+        let output = child.output().unwrap();
+        let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{shown}");
+        // A misspelt test name would run nothing and still succeed.
+        assert!(shown.contains("test result: ok. 1 passed"), "{shown}");
+    };
+
+    // A trash that can't be made leaves the note where it was.
+    let blocked = root.path().join("data-file");
+    fs::write(&blocked, "").unwrap();
+    run_child(&blocked, true);
+    assert_eq!(fs::read_to_string(notes.join("plan.md")).unwrap(), "plan");
+
+    let trash = root.path().join("data/Trash");
+    run_child(&root.path().join("data"), false);
+    assert!(!notes.join("plan.md").exists());
+    assert!(!notes.join("projects").exists());
+    assert_eq!(
+        fs::read_to_string(trash.join("files/plan.md")).unwrap(),
+        "plan"
+    );
+    assert_eq!(
+        fs::read_to_string(trash.join("files/projects/old.md")).unwrap(),
+        "old"
+    );
+    let info = fs::read_to_string(trash.join("info/plan.md.trashinfo")).unwrap();
+    assert!(info.starts_with("[Trash Info]\nPath=/"), "{info}");
+    assert!(info.contains("plan.md\nDeletionDate="), "{info}");
+}
+
+#[test]
+fn creating_or_renaming_into_a_read_only_folder_reports_an_io_error() {
+    let (_folder, vault) = vault();
+    put(&vault, "plan.md", "plan");
+    fs::create_dir(vault.root().join("locked")).unwrap();
+    let locked = vault.root().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let created = vault.create_note(&path("locked/new.md"));
+    let renamed = vault.rename(&path("plan.md"), &path("locked/plan.md"));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    // Root writes into any folder, so both land there.
+    if let Err(error) = created {
+        assert!(matches!(error, VaultError::Io { .. }), "{error}");
+    }
+    match renamed {
+        Err(error) => {
+            assert!(matches!(error, VaultError::Io { .. }), "{error}");
+            assert_eq!(on_disk(&vault, "plan.md"), "plan");
+        }
+        Ok(()) => assert_eq!(on_disk(&vault, "locked/plan.md"), "plan"),
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_still_takes_a_new_note() {
+    let (_folder, vault) = vault();
+    fs::create_dir(vault.root().join("drop")).unwrap();
+    let drop_box = vault.root().join("drop");
+    // Writable and searchable but not readable: the note is created, and
+    // the folder can't be opened to sync, which is no failure.
+    fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o300)).unwrap();
+    let created = vault.create_note(&path("drop/new.md"));
+    fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(created.unwrap(), Version::of(b""));
+    assert_eq!(on_disk(&vault, "drop/new.md"), "");
+}

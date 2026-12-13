@@ -31,6 +31,14 @@ paths:
 - **Permissions:** a replaced note keeps its mode bits; a created one is `0600`. The rename makes a new file, so other hard links keep the old text, and owner, extended attributes and ACLs are a new file's (documented on `Vault::overwrite`).
 - Error messages carry vault-relative paths, never note text.
 
+## Creating, renaming and trashing
+
+- **Never replace.** A note is created with create-new (`O_EXCL`, so not even a dangling link is written through) and a folder with `create_dir`. `rename` uses `renameat2` with `RENAME_NOREPLACE`; a file system that refuses the flag (`EINVAL`) gets a check of the target just before an ordinary rename. Something already at the target is `Exists`.
+- **A folder never moves into itself** (`IntoItself`); the check compares resolved paths.
+- **Deleting is moving to the desktop's trash** (the `trash` crate, freedesktop.org Trash specification), so it can be undone. A trash failure is `Trash`; nothing ever falls back to deleting for good.
+- The entry itself is renamed or trashed, never what a link points to, and every folder involved is resolved and checked when used, as for writes.
+
 ## Tests
 
 - Tests use real files in `tempfile::TempDir` folders, never the user's notes. Unix-only behaviour (symlinks, modes) is tested with `std::os::unix`.
+- **Tests never touch the user's trash.** The trash test runs itself again as a child process whose `XDG_DATA_HOME` (where the trash crate puts the home trash) is a temporary folder on the vault's file system, and checks that the child really ran one test.

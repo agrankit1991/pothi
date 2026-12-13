@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The vault on disk: listing its notes, reading them, and writing them
-//! without ever leaving a note half-written or overwriting another
-//! program's changes unasked.
+//! The vault on disk: listing its notes, reading them, writing them without
+//! ever leaving a note half-written or overwriting another program's changes
+//! unasked, and creating, renaming and trashing notes and folders without
+//! ever replacing or destroying one.
 
 use crate::{Entry, EntryKind, Tree, VaultError, VaultPath};
-use std::fs::{self, File};
+use rustix::fs::{CWD, RenameFlags};
+use rustix::io::Errno;
+use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// A folder of markdown notes that Pothi works in.
@@ -235,12 +239,96 @@ impl Vault {
         temporary
             .persist(&target)
             .map_err(|error| VaultError::io(path.as_str(), error.error))?;
-        // The rename is durable once the folder is synced too. Some systems
-        // can't sync a folder; the note is already complete either way.
-        if let Ok(folder) = File::open(&folder) {
-            folder.sync_all().ok();
-        }
+        sync_folder(&folder);
         Ok(Version::of(text.as_bytes()))
+    }
+
+    /// Creates an empty note at `path` for the user to write in, and returns
+    /// its version. It never replaces anything: a note, folder or link
+    /// already at `path` fails the call. The note is readable and writable by
+    /// its owner only, like a note created by saving.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Exists`] when something is already at `path`;
+    /// [`VaultError::OutsideVault`] when its folder leads out of the vault;
+    /// [`VaultError::Io`] when the folder is missing or the note can't be
+    /// created.
+    pub fn create_note(&self, path: &VaultPath) -> Result<Version, VaultError> {
+        let folder = self.folder_of(path)?;
+        let note = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(folder.join(path.name()))
+            .map_err(creation_error(path))?;
+        note.sync_all().map_err(io_at(path))?;
+        sync_folder(&folder);
+        Ok(Version::of(b""))
+    }
+
+    /// Creates an empty folder at `path` to file notes in. It never replaces
+    /// anything already at `path`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`create_note`](Self::create_note).
+    pub fn create_folder(&self, path: &VaultPath) -> Result<(), VaultError> {
+        let folder = self.folder_of(path)?;
+        fs::create_dir(folder.join(path.name())).map_err(creation_error(path))?;
+        sync_folder(&folder);
+        Ok(())
+    }
+
+    /// Renames the note or folder at `from` to `to`, which moves it when
+    /// `to` lies in another folder; a folder's contents go with it. Nothing
+    /// already at `to` is ever replaced, and the entry itself moves, never a
+    /// file that a link points to.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Exists`] when something is already at `to`;
+    /// [`VaultError::IntoItself`] when `to` lies inside the folder `from`;
+    /// [`VaultError::OutsideVault`] when either folder leads out of the
+    /// vault; [`VaultError::Io`] when `from` or `to`'s folder is missing or
+    /// the rename fails.
+    pub fn rename(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError> {
+        let source_folder = self.folder_of(from)?;
+        let source = source_folder.join(from.name());
+        let target_folder = self.folder_of(to)?;
+        if target_folder.starts_with(&source) {
+            return Err(VaultError::IntoItself(from.to_string()));
+        }
+        fs::symlink_metadata(&source).map_err(io_at(from))?;
+        rename_without_replacing(&source, &target_folder.join(to.name())).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                VaultError::Exists(to.to_string())
+            } else {
+                VaultError::io(from.as_str(), error)
+            }
+        })?;
+        sync_folder(&source_folder);
+        sync_folder(&target_folder);
+        Ok(())
+    }
+
+    /// Moves the note or folder at `path` to the desktop's trash, so that
+    /// deleting in Pothi can be undone from the file manager; a folder's
+    /// contents go with it. The entry itself moves, never a file that a link
+    /// points to.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::OutsideVault`] when its folder leads out of the vault;
+    /// [`VaultError::Io`] when nothing is at `path`; [`VaultError::Trash`]
+    /// when the trash can't take it.
+    pub fn move_to_trash(&self, path: &VaultPath) -> Result<(), VaultError> {
+        let entry = self.folder_of(path)?.join(path.name());
+        fs::symlink_metadata(&entry).map_err(io_at(path))?;
+        trash::delete(&entry).map_err(|error| VaultError::Trash {
+            path: path.to_string(),
+            reason: error.to_string(),
+        })
     }
 
     /// The folder that holds the note at `path`, resolved now, so a folder
@@ -255,6 +343,51 @@ impl Vault {
         } else {
             Err(VaultError::OutsideVault(path.to_string()))
         }
+    }
+}
+
+/// Makes a change to `folder`'s entries (a rename into it, a new file)
+/// durable. Some systems can't sync a folder; the change is made either way.
+fn sync_folder(folder: &Path) {
+    if let Ok(handle) = File::open(folder) {
+        handle.sync_all().ok();
+    }
+}
+
+/// Maps a failure to create `path`: something already there is
+/// [`VaultError::Exists`], anything else an I/O failure.
+fn creation_error(path: &VaultPath) -> impl FnOnce(io::Error) -> VaultError + '_ {
+    move |error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            VaultError::Exists(path.to_string())
+        } else {
+            VaultError::io(path.as_str(), error)
+        }
+    }
+}
+
+/// Renames `source` to `target` unless something is at `target`, which
+/// fails with [`io::ErrorKind::AlreadyExists`]. The kernel checks and
+/// renames in one step; a file system that can't (`renameat2` refuses the
+/// flag with `EINVAL`) gets [`rename_after_checking`].
+fn rename_without_replacing(source: &Path, target: &Path) -> io::Result<()> {
+    match rustix::fs::renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(errno) if errno == Errno::INVAL || errno == Errno::NOSYS => {
+            rename_after_checking(source, target)
+        }
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// An ordinary rename after checking that nothing is at `target`, for file
+/// systems that can't refuse to replace. Only a file another program
+/// creates at `target` between the check and the rename gets replaced.
+fn rename_after_checking(source: &Path, target: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(target) {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(source, target),
+        Err(error) => Err(error),
     }
 }
 

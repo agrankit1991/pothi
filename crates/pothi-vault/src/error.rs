@@ -47,6 +47,21 @@ pub enum VaultError {
     /// The note was deleted or moved on disk since it was read.
     #[error("{0} was deleted on disk since it was opened")]
     Deleted(String),
+    /// Something is already at the path a note or folder was to be created
+    /// at or renamed to; Pothi never replaces it.
+    #[error("{0} already exists")]
+    Exists(String),
+    /// A folder was to move into itself or into one of its own folders.
+    #[error("{0} can't move into itself")]
+    IntoItself(String),
+    /// The desktop's trash could not take the note or folder.
+    #[error("{path} could not be moved to the trash: {reason}")]
+    Trash {
+        /// The vault-relative path.
+        path: String,
+        /// What the trash reported.
+        reason: String,
+    },
     /// The note's bytes are not UTF-8 text.
     #[error("{0} is not UTF-8 text")]
     NotText(String),

@@ -15,6 +15,16 @@ workspace = true
 # place: the atomic write. Already in the build through libcosmic.
 tempfile = "3.27"
 thiserror = "2"
+# A rename that refuses to replace an existing file (`renameat2` with
+# `RENAME_NOREPLACE`), so renaming or moving a note never overwrites
+# another. Already in the build through tempfile and libcosmic.
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+# The desktop's trash (the freedesktop.org Trash specification), so a note
+# deleted in Pothi can still be restored. MIT; adds only itself and
+# `urlencoding` to the build, and its Linux code was read before use
+# (2026-12-13: it moves the entry itself, never a link's target, and never
+# replaces anything in the trash).
+trash = { version = "5.4", default-features = false, features = ["freedesktop", "jiff"] }
 
 [dev-dependencies]
 tempfile = "3.27"
