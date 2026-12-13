@@ -31,8 +31,7 @@
 use crate::file_change::FileChange;
 use crate::fl;
 use pothi_editor::{Action, Document, Position, TextId};
-use pothi_index::Index;
-use pothi_markdown::outline;
+use pothi_markdown::{Link, outline};
 use pothi_vault::{Note, Vault, VaultError, VaultPath, Version};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -362,23 +361,9 @@ impl Session {
         &self.document
     }
 
-    /// Opens the note that the link at `position` in the open note points
-    /// to, as a click on the link asks. It goes through the same guard as
-    /// any opening, so unsaved changes still ask first. A link to the open
-    /// note itself or to no note, or a position on no link, does nothing;
-    /// so does following with no note open.
-    pub(crate) fn follow_link(&mut self, position: Position, index: &Index) -> Option<Effect> {
-        let from = self.note.as_ref()?.path.clone();
-        let target = self.link_at(position)?;
-        let to = index.resolve(&target, &from)?.clone();
-        if to == from {
-            return None;
-        }
-        self.request(Intent::Open(to))
-    }
-
-    /// The written target of the link at `position` in the text, if any.
-    fn link_at(&self, position: Position) -> Option<String> {
+    /// The link at `position` in the text, for following it; `None` when the
+    /// position is on no link to a note or file.
+    pub(crate) fn link_at(&self, position: Position) -> Option<Link> {
         let offset = (0..position.line)
             .map(|line| self.document.line(line).len() + 1)
             .sum::<usize>()
@@ -387,7 +372,6 @@ impl Session {
             .links
             .into_iter()
             .find(|link| link.range.contains(&offset))
-            .map(|link| link.target)
     }
 
     /// The open note, if the text belongs to one.

@@ -11,6 +11,7 @@ mod explorer;
 mod file_change;
 mod file_form;
 mod i18n;
+mod link_destination;
 mod session;
 
 use cosmic::iced::{Limits, Size};

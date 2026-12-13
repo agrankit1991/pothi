@@ -890,3 +890,38 @@ fn an_index_from_an_older_scan_is_dropped() {
         None
     );
 }
+
+#[test]
+fn a_link_to_a_missing_note_asks_for_it_with_its_name_and_folder_filled_in() {
+    let folder = notes();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "Next: [[New idea]] and [[old]]",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    // A link to the open note itself does nothing.
+    send(&mut pothi, Message::Follow(Position::new(0, 25)));
+    assert!(pothi.form.is_none());
+
+    send(&mut pothi, Message::Follow(Position::new(0, 8)));
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+    assert_eq!(pothi.form.as_ref().map(FileForm::name), Some("New idea"));
+    assert_eq!(form_folder(&pothi), "projects");
+    send(&mut pothi, Message::FormSubmit);
+    assert_eq!(
+        pothi.session.note(),
+        Some(&VaultPath::new("projects/New idea.md").unwrap())
+    );
+    assert!(folder.path().join("projects/New idea.md").is_file());
+}
+
+#[test]
+fn following_with_no_note_open_does_nothing() {
+    let mut pothi = start(None);
+    send(&mut pothi, Message::Follow(Position::new(0, 0)));
+    assert!(pothi.form.is_none());
+    assert_eq!(pothi.session.note(), None);
+}

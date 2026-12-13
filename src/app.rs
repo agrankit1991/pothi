@@ -10,6 +10,7 @@
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::link_destination::{Destination, destination};
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session, Ticket};
 use cosmic::app::{Core, Task};
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
@@ -388,7 +389,7 @@ impl cosmic::Application for Pothi {
                 }
                 None
             }
-            Message::Follow(position) => self.session.follow_link(position, &self.index),
+            Message::Follow(position) => return self.follow(position),
             Message::FilesChanged => {
                 let scan = self.rescan();
                 let effect = self.session.files_changed();
@@ -635,6 +636,29 @@ impl Pothi {
             Task::none()
         };
         Task::batch([scan, self.finish(effect)])
+    }
+
+    /// Follows the link at `position` in the open note: opens its note, or
+    /// asks for the missing note it names, with the name and folder filled
+    /// in, so a misclick never leaves an empty note behind.
+    fn follow(&mut self, position: Position) -> Task<Message> {
+        let destination = self
+            .session
+            .note()
+            .zip(self.session.link_at(position))
+            .and_then(|(from, link)| destination(&link, from, &self.index, self.explorer.tree()));
+        match destination {
+            Some(Destination::Note(note)) => {
+                let effect = self.session.request(Intent::Open(note));
+                self.finish(effect)
+            }
+            Some(Destination::NewNote { folder, name }) => {
+                let mut form = FileForm::new_note(folder);
+                form.set_name(name);
+                self.open_form(form)
+            }
+            None => Task::none(),
+        }
     }
 
     /// Lists and indexes the vault again in the background, as two jobs so
