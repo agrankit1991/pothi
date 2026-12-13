@@ -22,3 +22,8 @@ paths:
 - `resolution.rs` holds the rules that turn a written target into note paths, and `Index::resolve` applies them; no other code decides where a link points. A change to the rules is a decision (`docs/decisions.md`) and comes with tests for the cases it changes.
 - `Index::link_target` writes links with the same rules in reverse (D38): the shortest target that names only that note and `resolve` reads back to it. A change to `resolve` keeps the two in step; the tests resolve every target `link_target` gives.
 - The rules aim to match Obsidian, so an Obsidian vault's links land on the same notes. Where that match is unverified, `docs/decisions.md` says so.
+
+## Moves (D54)
+
+- **A rename never changes which note a link points to.** `NoteMoves` holds the vault's notes before and after a move as two path-only indexes (where a link points depends on which notes exist, never on what they say); `retarget` gives the target edits that point each link back at the note it named before, written with `link_target`.
+- **A note is rewritten correctly or not at all.** `retarget` parses the rewritten text again; when any link would read back elsewhere, it returns no edits and counts every such link in `left`. Links it can't rewrite in place (no `Link::written`, or a path `spell` refuses) count in `left` too, and callers report them.

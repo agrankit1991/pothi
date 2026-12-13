@@ -9,6 +9,8 @@
 //! every caller.
 
 mod index;
+mod note_moves;
 mod resolution;
 
 pub use index::{Backlink, Index};
+pub use note_moves::{NoteMoves, Retargeted, TargetEdit, apply};
