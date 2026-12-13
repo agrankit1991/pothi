@@ -56,5 +56,33 @@ pub(crate) fn ends_with_parts(path: &str, suffix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
 }
 
+/// `path` without a final `.md` in any letter case: how a link writes a
+/// note's path.
+pub(crate) fn without_md(path: &str) -> &str {
+    let cut = path.len().saturating_sub(3);
+    match path.get(cut..) {
+        Some(extension) if extension.eq_ignore_ascii_case(".md") => &path[..cut],
+        _ => path,
+    }
+}
+
+/// `path` written from `folder` (`None` is the vault's top), climbing with
+/// `..` where the two part ways: the form [`note_path`] reads back to
+/// exactly `path`.
+pub(crate) fn relative_path(folder: Option<&VaultPath>, path: &str) -> String {
+    let from: Vec<&str> =
+        folder.map_or_else(Vec::new, |folder| folder.as_str().split('/').collect());
+    let to: Vec<&str> = path.split('/').collect();
+    let shared = from
+        .iter()
+        .zip(&to)
+        .take_while(|(one, other)| one == other)
+        .count()
+        .min(to.len().saturating_sub(1));
+    let mut parts = vec![".."; from.len() - shared];
+    parts.extend(&to[shared..]);
+    parts.join("/")
+}
+
 #[cfg(test)]
 mod tests;

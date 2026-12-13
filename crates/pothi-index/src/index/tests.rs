@@ -191,3 +191,59 @@ fn a_path_given_twice_keeps_its_last_text() {
     assert_eq!(index.backlinks(&path("Plan.md")), [] as [Backlink<'_>; 0]);
     assert_eq!(resolved(&index, "a", "Plan.md"), Some("a.md"));
 }
+
+/// The link target `index` gives for `note` written in `from`.
+fn target(index: &Index, note: &str, from: &str) -> String {
+    index.link_target(&path(note), &path(from))
+}
+
+#[test]
+fn a_link_target_is_the_name_when_no_other_note_shares_it() {
+    let index = index(&[
+        ("projects/Pothi/Roadmap.md", ""),
+        ("Home.md", ""),
+        ("Upper.MD", ""),
+    ]);
+    assert_eq!(
+        target(&index, "projects/Pothi/Roadmap.md", "Home.md"),
+        "Roadmap"
+    );
+    assert_eq!(target(&index, "Upper.MD", "Home.md"), "Upper");
+}
+
+#[test]
+fn a_shared_name_takes_just_enough_folders() {
+    let index = index(&[
+        ("a/x/Plan.md", ""),
+        ("b/x/Plan.md", ""),
+        ("c/Plan.md", ""),
+        ("Home.md", ""),
+    ]);
+    assert_eq!(target(&index, "c/Plan.md", "Home.md"), "c/Plan");
+    assert_eq!(target(&index, "a/x/Plan.md", "Home.md"), "a/x/Plan");
+    for (note, from) in [("a/x/Plan.md", "Home.md"), ("c/Plan.md", "b/x/Plan.md")] {
+        let written = target(&index, note, from);
+        assert_eq!(resolved(&index, &written, from), Some(note), "{written}");
+    }
+}
+
+#[test]
+fn a_note_shadowed_beside_the_linking_note_gets_a_relative_path() {
+    let index = index(&[
+        ("Roadmap.md", ""),
+        ("projects/Roadmap.md", ""),
+        ("projects/old.md", ""),
+    ]);
+    assert_eq!(
+        target(&index, "Roadmap.md", "projects/old.md"),
+        "../Roadmap"
+    );
+    assert_eq!(
+        resolved(&index, "../Roadmap", "projects/old.md"),
+        Some("Roadmap.md")
+    );
+    assert_eq!(
+        target(&index, "projects/Roadmap.md", "projects/old.md"),
+        "projects/Roadmap"
+    );
+}

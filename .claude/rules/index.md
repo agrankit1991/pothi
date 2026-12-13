@@ -20,4 +20,5 @@ paths:
 ## Resolving links
 
 - `resolution.rs` holds the rules that turn a written target into note paths, and `Index::resolve` applies them; no other code decides where a link points. A change to the rules is a decision (`docs/decisions.md`) and comes with tests for the cases it changes.
+- `Index::link_target` writes links with the same rules in reverse (D38): the shortest target that names only that note and `resolve` reads back to it. A change to `resolve` keeps the two in step; the tests resolve every target `link_target` gives.
 - The rules aim to match Obsidian, so an Obsidian vault's links land on the same notes. Where that match is unverified, `docs/decisions.md` says so.

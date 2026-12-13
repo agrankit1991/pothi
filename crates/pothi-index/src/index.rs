@@ -4,7 +4,9 @@
 //! so resolving a link costs the same in a vault of ten notes or ten
 //! thousand.
 
-use crate::resolution::{ends_with_parts, last_part, note_path, note_suffix};
+use crate::resolution::{
+    ends_with_parts, last_part, note_path, note_suffix, relative_path, without_md,
+};
 use pothi_markdown::{Link, Outline, outline};
 use pothi_vault::{EntryKind, Tree, Vault, VaultPath};
 use std::collections::{BTreeMap, HashMap};
@@ -141,6 +143,35 @@ impl Index {
             .iter()
             .filter(|path| ends_with_parts(&path.as_str().to_lowercase(), &lower));
         best(matching, &suffix, folder.as_ref())
+    }
+
+    /// The shortest target a link written in `from` can use for `note`, for
+    /// inserting a link to it (D38): the fewest trailing parts of its path,
+    /// from its name alone up, that no other note's path ends with and that
+    /// [`resolve`](Self::resolve) reads back to `note`; when none does (a
+    /// note of the same name beside `from` shadows it), its path written
+    /// from `from`'s folder. Always without `.md`.
+    #[must_use]
+    pub fn link_target(&self, note: &VaultPath, from: &VaultPath) -> String {
+        let lower = note.as_str().to_lowercase();
+        let same_name = self
+            .by_name
+            .get(last_part(&lower))
+            .map_or(&[][..], Vec::as_slice);
+        let written = without_md(note.as_str());
+        let parts: Vec<&str> = written.split('/').collect();
+        let lower_parts: Vec<&str> = lower.split('/').collect();
+        for count in 1..=parts.len() {
+            let suffix = lower_parts[lower_parts.len() - count..].join("/");
+            let is_unique = same_name.iter().all(|other| {
+                other == note || !ends_with_parts(&other.as_str().to_lowercase(), &suffix)
+            });
+            let target = parts[parts.len() - count..].join("/");
+            if is_unique && self.resolve(&target, from) == Some(note) {
+                return target;
+            }
+        }
+        without_md(&relative_path(from.parent().as_ref(), note.as_str())).to_owned()
     }
 
     /// Every link in other notes that points to `note`, by the linking

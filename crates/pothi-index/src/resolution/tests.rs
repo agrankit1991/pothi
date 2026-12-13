@@ -63,3 +63,29 @@ fn suffixes_match_whole_parts_only() {
     ));
     assert!(!ends_with_parts("Gold.md", "Old.md"));
 }
+
+#[test]
+fn md_is_cut_once_in_any_case() {
+    assert_eq!(without_md("a/Plan.md"), "a/Plan");
+    assert_eq!(without_md("Plan.MD"), "Plan");
+    assert_eq!(without_md("md"), "md");
+}
+
+#[test]
+fn a_relative_path_climbs_only_where_the_paths_part() {
+    assert_eq!(
+        relative_path(Some(&folder("a/b")), "a/c/Plan.md"),
+        "../c/Plan.md"
+    );
+    assert_eq!(relative_path(Some(&folder("a")), "a/Plan.md"), "Plan.md");
+    assert_eq!(relative_path(None, "a/Plan.md"), "a/Plan.md");
+    assert_eq!(
+        relative_path(Some(&folder("a/b")), "Plan.md"),
+        "../../Plan.md"
+    );
+    // A folder named like the note still leaves the note's own part.
+    assert_eq!(
+        relative_path(Some(&folder("Plan.md")), "Plan.md"),
+        "../Plan.md"
+    );
+}
