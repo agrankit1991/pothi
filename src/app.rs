@@ -53,7 +53,7 @@ use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a burst of changes on disk gathers before the tree and the open
 /// note follow it: long enough that a save or a sync lands as one update,
@@ -1736,14 +1736,21 @@ impl Pothi {
         let listing = {
             let vault = vault.clone();
             in_background(move || {
-                Message::Scanned(ticket, vault.scan().map_err(|error| error.to_string()))
+                Message::Scanned(ticket, listed(&vault).map_err(|error| error.to_string()))
             })
         };
         let index = in_background(move || {
-            let index = vault
-                .scan()
-                .ok()
-                .map(|tree| Arc::new(Index::read(&vault, &tree)));
+            let index = vault.scan().ok().map(|tree| {
+                let started = Instant::now();
+                let index = Arc::new(Index::read(&vault, &tree));
+                tracing::debug!(
+                    target: "pothi::app",
+                    entries = tree.entries().len(),
+                    took = ?started.elapsed(),
+                    "indexed the vault"
+                );
+                index
+            });
             Message::Indexed(ticket, index)
         });
         Task::batch([listing, index])
@@ -1850,7 +1857,7 @@ fn watch_changes(vault: &Vault) -> impl Stream<Item = Message> + use<> {
 fn open_in_background(folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) -> Task<Message> {
     in_background(move || {
         let opened = Vault::open(&folder)
-            .and_then(|vault| vault.scan().map(|tree| (vault, tree)))
+            .and_then(|vault| listed(&vault).map(|tree| (vault, tree)))
             .map(|(vault, tree)| {
                 let note = note.and_then(|path| vault.locate(&path));
                 OpenedVault { vault, tree, note }
@@ -1858,6 +1865,20 @@ fn open_in_background(folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) ->
             .map_err(|error| error.to_string());
         Message::VaultOpened(ticket, opened)
     })
+}
+
+/// The vault's listing, with how long it took in the diagnostic log, so a
+/// slow vault shows where its time goes.
+fn listed(vault: &Vault) -> Result<Tree, VaultError> {
+    let started = Instant::now();
+    let tree = vault.scan()?;
+    tracing::debug!(
+        target: "pothi::app",
+        entries = tree.entries().len(),
+        took = ?started.elapsed(),
+        "listed the vault"
+    );
+    Ok(tree)
 }
 
 /// What restoring a version changes, line by line (D53): lines it removes
