@@ -162,6 +162,104 @@ fn tab_nests_an_item_and_its_lines_under_the_item_before() {
 }
 
 #[test]
+fn a_numbered_item_nested_by_tab_starts_its_sub_list_at_one() {
+    // Markdown reads a numbered list under an item's text only when it
+    // starts at 1: a nested `2.` would be more of the item's text, and
+    // Enter on it would only break the line.
+    assert_eq!(at_caret(enter, "1. First\n    2. Second", at(1, 13)), None);
+    assert_eq!(
+        at_caret(indent, "1. First\n2. Second", at(1, 9)),
+        Some(caret("1. First\n    1. Second", at(1, 13)))
+    );
+    assert_eq!(
+        at_caret(enter, "1. First\n    1. Second", at(1, 13)),
+        Some(caret("1. First\n    1. Second\n    2. ", at(2, 7)))
+    );
+    // The items after it count on from the item it nests under.
+    assert_eq!(
+        at_caret(indent, "1. a\n2. b\n3. c\n4. d", at(1, 4)),
+        Some(caret("1. a\n    1. b\n2. c\n3. d", at(1, 8)))
+    );
+    // Joining a sub list, it takes the next number there.
+    assert_eq!(
+        at_caret(indent, "1. a\n    1. x\n2. b\n3. c", at(2, 4)),
+        Some(caret("1. a\n    1. x\n    2. b\n2. c", at(2, 8)))
+    );
+    // A shorter number moves the caret with the text after it.
+    assert_eq!(
+        at_caret(indent, "9. a\n10. b", at(1, 5)),
+        Some(caret("9. a\n    1. b", at(1, 8)))
+    );
+    // A selection nests its items as one sub list.
+    assert_eq!(
+        run(indent, "1. a\n2. b\n3. c", at(1, 0), at(2, 4)),
+        Some(("1. a\n    1. b\n    2. c".to_owned(), (at(1, 4), at(2, 8))))
+    );
+    // A list that starts above 1 keeps its start.
+    assert_eq!(
+        at_caret(indent, "5. a\n6. b\n7. c", at(1, 4)),
+        Some(caret("5. a\n    1. b\n6. c", at(1, 8)))
+    );
+}
+
+#[test]
+fn a_new_item_nested_by_tab_and_typed_into_continues_on_enter() {
+    let (note, at_end) = at_caret(enter, "1. First", at(0, 8)).unwrap();
+    assert_eq!((note.as_str(), at_end), ("1. First\n2. ", at(1, 3)));
+    let (note, nested) = at_caret(indent, &note, at_end).unwrap();
+    assert_eq!((note.as_str(), nested), ("1. First\n    1. ", at(1, 7)));
+    let typed = format!("{note}Second");
+    assert_eq!(
+        at_caret(enter, &typed, at(1, 13)),
+        Some(caret("1. First\n    1. Second\n    2. ", at(2, 7)))
+    );
+}
+
+#[test]
+fn nesting_a_long_selection_counts_each_list_once() {
+    let note = (1..=5000)
+        .map(|number| format!("{number}. item"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (text, _) = run(indent, &note, at(1, 0), at(4999, 9)).unwrap();
+    let expected = std::iter::once("1. item".to_owned())
+        .chain((1..5000).map(|number| format!("    {number}. item")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn a_numbered_item_moved_out_by_shift_tab_counts_on_in_its_new_list() {
+    assert_eq!(
+        at_caret(
+            outdent,
+            "1. a\n    1. b\n    2. c\n    3. d\n2. e",
+            at(2, 8)
+        ),
+        Some(caret("1. a\n    1. b\n2. c\n    1. d\n3. e", at(2, 4)))
+    );
+    // Moving out two of them counts both lists once.
+    assert_eq!(
+        run(
+            outdent,
+            "1. a\n    1. b\n    2. c\n    3. d\n2. e",
+            at(1, 5),
+            at(2, 5)
+        ),
+        Some((
+            "1. a\n2. b\n3. c\n    1. d\n4. e".to_owned(),
+            (at(1, 1), at(2, 1))
+        ))
+    );
+    // Bullets and other lists around it keep their text.
+    assert_eq!(
+        at_caret(outdent, "- a\n    1. b\n- c", at(1, 8)),
+        Some(caret("- a\n1. b\n- c", at(1, 4)))
+    );
+}
+
+#[test]
 fn tab_on_a_selection_nests_every_item_it_touches() {
     let note = "- a\n- b\n- c";
     assert_eq!(

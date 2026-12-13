@@ -7,8 +7,10 @@
 
 use crate::Position;
 use crate::markdown::{ListItem, indentation};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
+
+mod numbering;
 
 /// One level of indentation (D51): four spaces, which nest an item under
 /// any marker up to `99.` and read the same in every editor.
@@ -81,7 +83,8 @@ pub(crate) fn enter(
 
 /// What Tab does: nests the list items the selection touches one level
 /// deeper, their nested lines with them; an item that opens its list stays,
-/// having no item before it to nest under. Outside lists it puts four
+/// having no item before it to nest under. Numbered lists the items join
+/// and leave count on (a nested one from 1). Outside lists it puts four
 /// spaces in place of the selection on one line, or indents every line of
 /// a selection across lines. `None` when nothing changes.
 pub(crate) fn indent(
@@ -92,12 +95,14 @@ pub(crate) fn indent(
     let (start, end) = ordered(selection);
     let selected = selected_lines(start, end);
     let mut shifted = BTreeSet::new();
+    let mut moved = Vec::new();
     let mut touches_items = false;
     for line in selected.clone() {
         if let Some(item) = &items[line] {
             touches_items = true;
             if !item.is_first {
                 shifted.extend(line..=item.last_line);
+                moved.push(line);
             }
         }
     }
@@ -113,13 +118,16 @@ pub(crate) fn indent(
         }
         shifted.extend(selected);
     }
-    shift(lines, &shifted, selection, Direction::In)
+    let mut edited = shift(lines, &shifted, Direction::In);
+    numbering::renumber(&mut edited, lines, items, &moved);
+    edited.into_replacement(selection)
 }
 
 /// What Shift+Tab does: moves the list items the selection touches one
 /// level out, their nested lines with them; an item already at the left
-/// stays. Outside lists it takes one level off each selected line. `None`
-/// when nothing changes.
+/// stays. Numbered lists the items join and leave count on. Outside lists
+/// it takes one level off each selected line. `None` when nothing
+/// changes.
 pub(crate) fn outdent(
     lines: &[String],
     items: &[Option<ListItem>],
@@ -128,19 +136,23 @@ pub(crate) fn outdent(
     let (start, end) = ordered(selection);
     let selected = selected_lines(start, end);
     let mut shifted = BTreeSet::new();
+    let mut moved = Vec::new();
     let mut touches_items = false;
     for line in selected.clone() {
         if let Some(item) = &items[line] {
             touches_items = true;
             if !indentation(&lines[line]).is_empty() {
                 shifted.extend(line..=item.last_line);
+                moved.push(line);
             }
         }
     }
     if !touches_items {
         shifted.extend(selected);
     }
-    shift(lines, &shifted, selection, Direction::Out)
+    let mut edited = shift(lines, &shifted, Direction::Out);
+    numbering::renumber(&mut edited, lines, items, &moved);
+    edited.into_replacement(selection)
 }
 
 /// What Backspace takes with the caret at `caret` and nothing selected,
@@ -254,63 +266,110 @@ enum Direction {
     Out,
 }
 
-/// Indents or outdents every line in `shifted` by one level, as one
-/// replacement of the lines from the first to the last, and keeps the
-/// selection on the same text. Lines holding only indentation stay as
-/// they are. `None` when no line changes.
-fn shift(
-    lines: &[String],
+/// Indents or outdents every line in `shifted` by one level. Lines
+/// holding only indentation stay as they are.
+fn shift<'a>(
+    lines: &'a [String],
     shifted: &BTreeSet<usize>,
-    (anchor, head): (Position, Position),
     direction: Direction,
-) -> Option<Replacement> {
-    let first = *shifted.first()?;
-    let last = *shifted.last()?;
-    // For each line from `first` to `last`: where it changes, how many
-    // bytes go and how many come.
-    let mut changes = Vec::with_capacity(last - first + 1);
-    let mut text = Vec::with_capacity(last - first + 1);
-    for (index, line) in lines.iter().enumerate().take(last + 1).skip(first) {
+) -> EditedLines<'a> {
+    let mut edited = EditedLines::new(lines);
+    for &index in shifted {
+        let line = &lines[index];
         let indent = indentation(line);
-        let change = if !shifted.contains(&index) || indent.end == line.len() {
-            None
-        } else {
-            match direction {
-                Direction::In => Some((indent.end, 0, LEVEL.len())),
-                Direction::Out => Some(last_level(line, indent))
-                    .filter(|level| !level.is_empty())
-                    .map(|level| (level.start, level.len(), 0)),
+        if indent.end == line.len() {
+            continue;
+        }
+        match direction {
+            Direction::In => edited.replace(index, indent.end..indent.end, LEVEL),
+            Direction::Out => {
+                let level = last_level(line, indent);
+                if !level.is_empty() {
+                    edited.replace(index, level, "");
+                }
             }
-        };
-        text.push(match change {
-            Some((at, removed, _)) => {
-                let added = if removed == 0 { LEVEL } else { "" };
-                format!("{}{added}{}", &line[..at], &line[at + removed..])
-            }
-            None => line.clone(),
-        });
-        changes.push(change);
+        }
     }
-    if changes.iter().all(Option::is_none) {
-        return None;
+    edited
+}
+
+/// Lines as an edit leaves them: the changed ones by their index, the rest
+/// as they were, with how each change moved bytes, so the selection stays
+/// on the same text. Several changes to one line apply in order.
+struct EditedLines<'a> {
+    lines: &'a [String],
+    changed: BTreeMap<usize, String>,
+    /// Each changed line's changes in order: where, bytes removed, bytes
+    /// inserted.
+    moves: BTreeMap<usize, Vec<(usize, usize, usize)>>,
+}
+
+impl<'a> EditedLines<'a> {
+    /// `lines`, with nothing changed yet.
+    fn new(lines: &'a [String]) -> Self {
+        Self {
+            lines,
+            changed: BTreeMap::new(),
+            moves: BTreeMap::new(),
+        }
     }
-    let moved = |position: Position| match position
-        .line
-        .checked_sub(first)
-        .and_then(|offset| changes.get(offset).copied().flatten())
-    {
-        Some((at, removed, inserted)) => Position::new(
-            position.line,
-            moved_byte(position.byte, at, removed, inserted),
-        ),
-        None => position,
-    };
-    Some(Replacement {
-        start: Position::new(first, 0),
-        end: Position::new(last, lines[last].len()),
-        text: text.join("\n"),
-        selection: (moved(anchor), moved(head)),
-    })
+
+    /// How many lines there are; edits never add or remove lines.
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Line `index` as edited so far.
+    fn line(&self, index: usize) -> &str {
+        self.changed
+            .get(&index)
+            .map_or(self.lines[index].as_str(), String::as_str)
+    }
+
+    /// Puts `text` in place of the bytes `range` of line `index`, as it
+    /// reads after the changes before.
+    fn replace(&mut self, index: usize, range: Range<usize>, text: &str) {
+        let mut line = self.line(index).to_owned();
+        line.replace_range(range.clone(), text);
+        self.changed.insert(index, line);
+        self.moves
+            .entry(index)
+            .or_default()
+            .push((range.start, range.len(), text.len()));
+    }
+
+    /// Where `position` ends up once the changes are made.
+    fn moved(&self, position: Position) -> Position {
+        let byte = self
+            .moves
+            .get(&position.line)
+            .map_or(position.byte, |moves| {
+                moves
+                    .iter()
+                    .fold(position.byte, |byte, &(at, removed, inserted)| {
+                        moved_byte(byte, at, removed, inserted)
+                    })
+            });
+        Position::new(position.line, byte)
+    }
+
+    /// The changes as one replacement of the lines from the first changed
+    /// to the last, with `(anchor, head)` kept on the same text. `None`
+    /// when no line changed.
+    fn into_replacement(self, (anchor, head): (Position, Position)) -> Option<Replacement> {
+        let first = *self.changed.keys().next()?;
+        let last = *self.changed.keys().next_back()?;
+        let text = (first..=last)
+            .map(|index| self.line(index))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(Replacement {
+            start: Position::new(first, 0),
+            end: Position::new(last, self.lines[last].len()),
+            text,
+            selection: (self.moved(anchor), self.moved(head)),
+        })
+    }
 }
 
 /// Where `byte` of a line ends up once `removed` bytes at `at` give way to
