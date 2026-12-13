@@ -5,7 +5,7 @@
 > - **Why it exists:** the user asked for project analysis during the overnight session of 2026-12-12 to 2026-12-13, to inform O3 (what comes after vault basics) and the other open questions.
 > - **Environment:** the numbers below come from this repository at the commit that added D22 on the main machine (Arch Linux, Rust 1.100.1, libcosmic `b713738b`), measured 2026-12-13.
 > - **How we got here:** written after the editor spike (D9), vault basics (D16, D18) and undo (D19) were built and pushed. An independent review of the vault and session the same night found eleven issues; the data-loss and security ones are fixed and the rest are recorded as known limits (D20). A second review, of the editor, found nine more, all fixed (D21). A third, of the quality gates, found ten ways a change could pass a gate it should fail; all are fixed, and the corrected coverage measure lowered the reported figures (D22). The Obsidian comparison is from Claude's knowledge of Obsidian up to mid-2026 and was **not re-checked** against Obsidian's current release.
-> - **Status:** proposal. Recommendations are marked as such; the open questions they touch (O1 to O5, O8 to O11) still belong to the user.
+> - **Status:** proposal. Recommendations are marked as such; the open questions they touch (O1, O2, O4, O5, O8, O9, O11) still belong to the user. O3 and O10 were answered on 2026-12-13: notes as files next (D23) and install the COSMIC icon theme (D24).
 > - **Last updated:** 2026-12-13.
 
 ## Where Pothi stands
@@ -68,7 +68,7 @@ Grouped by what each feature depends on. "Index" means the note index from weakn
 | Notes edited by two programs at once (sync tools) | Medium | High if it went wrong | Saves refuse to overwrite outside changes (D18). **Proposed:** a file watcher that reloads clean notes and flags dirty ones |
 | The markdown parser meets hostile input (deep nesting, huge lines) | Low | Medium (a hang or crash) | `security.md` forbids unbounded recursion; `markdown` and `display` are tested on pathological notes and 300 seeded random ones, and styling stays linear under deep nesting (D21). **Proposed:** a coverage-guided fuzzer later (`cargo-fuzz` needs a nightly toolchain; not checked on this machine) |
 | A crash mid-save leaves a hidden `.pothi-tmp` file in the vault (D20 known limit) | Low | Low (the note itself is intact; the leftover may hold newer text) | **Proposed:** on opening a vault, list leftovers so the user can recover or delete them |
-| Icons blank outside COSMIC (O10) | Certain on Hyprland | Low (tooltips still work) | O10 |
+| Icons blank outside COSMIC | Certain on a desktop without the COSMIC icon theme | Low (tooltips still work) | D24: install the theme on this machine; a package of Pothi would depend on it, or a fallback would come then |
 | Plugin API locks in early mistakes | Medium | High once others write plugins | Build first-party features on the same extension points first (D7) and version the WIT world |
 
 ## Proposed roadmap (for O3)
@@ -91,12 +91,12 @@ These are recommendations only; each question stays open until the user answers 
 |---|---|---|
 | O1: wasmtime with WIT, or extism | wasmtime with the component model and WIT | Typed, versioned interfaces suit "Pothi's features use the same extension points" (D7); extism's untyped byte calls push validation into every plugin call |
 | O2: "plugin" or "extension" | "plugin" | It is what Obsidian users already say, and Pothi is in Obsidian's spirit |
-| O3: what next | The roadmap above, starting with notes as files | Each step lays the foundation the next needs |
+| O3: what next (answered: D23, notes as files) | The roadmap above, starting with notes as files | Each step lays the foundation the next needs |
 | O4: editor approach | Settled in practice by the spike (a custom widget on cosmic-text); worth closing formally | The spike passed C1 to C7 (`docs/editor-spike.md`) |
 | O5: other platforms | Linux only until the core features exist | libcosmic support elsewhere is unverified, and every platform multiplies manual checks |
 | O8: autosave | Autosave after a short pause (about 1 s), keeping the conflict check | Obsidian users expect it, and the conflict check already protects outside edits |
 | O9: reopen the last vault | Yes | One small config file, and starting on the welcome note every time is friction |
-| O10: icons outside COSMIC | Install `cosmic-icon-theme` now | No code, the right icons for the COSMIC move, and a fallback can come later if Pothi is ever packaged for other desktops |
+| O10: icons outside COSMIC (answered: D24, install) | Install `cosmic-icon-theme` now | No code, the right icons for the COSMIC move, and a fallback can come later if Pothi is ever packaged for other desktops |
 | O11: unused-dependency check | Install `cargo-machete` and add it to `just check` and CI | Cargo's lint misses the two crates built on libcosmic, which hold most dependencies; a false positive costs one ignore line, while an unused crate is attack surface |
 
 ## Working notes
