@@ -7,11 +7,13 @@
 //! create, rename, move and trash them, and watches the vault for changes
 //! made by other programs.
 
+use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
-use crate::link_destination::{Destination, destination};
+use crate::quick_switcher::{QuickSwitcher, Sources};
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session, Ticket};
+use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
@@ -69,6 +71,8 @@ pub(crate) struct Pothi {
     menu_entry: Option<Entry>,
     /// The vault's index as last read; empty until the first read lands.
     index: Arc<Index>,
+    /// The quick switcher, while it shows.
+    switcher: Option<QuickSwitcher>,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -121,6 +125,15 @@ pub(crate) enum Message {
     OpenNote(VaultPath),
     /// Show (`true`) or hide the backlinks panel.
     ShowBacklinks(bool),
+    /// Show the quick switcher.
+    OpenSwitcher,
+    /// The user typed in the quick switcher.
+    SwitcherQuery(String),
+    /// The user pressed Enter in the quick switcher: go to the selected
+    /// choice.
+    SwitcherSubmit,
+    /// The user clicked the quick switcher's choice at this place.
+    SwitcherPick(usize),
     /// Ask for a new note, in the folder the user is working in.
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
@@ -175,6 +188,7 @@ impl cosmic::Application for Pothi {
             form: None,
             menu_entry: None,
             index: Arc::default(),
+            switcher: None,
         };
         let work = flags
             .path
@@ -191,10 +205,13 @@ impl cosmic::Application for Pothi {
             .on_press_maybe(has_vault.then_some(Message::NewNote));
         let new_folder = button::icon(icon::from_name("folder-new-symbolic"))
             .on_press_maybe(has_vault.then_some(Message::NewFolder));
+        let find = button::icon(icon::from_name("system-search-symbolic"))
+            .on_press_maybe(has_vault.then_some(Message::OpenSwitcher));
         vec![
             with_tooltip(open, fl!("open-folder")),
             with_tooltip(new_note, fl!("new-note")),
             with_tooltip(new_folder, fl!("new-folder")),
+            with_tooltip(find, fl!("find-note")),
         ]
     }
 
@@ -293,18 +310,22 @@ impl cosmic::Application for Pothi {
     fn on_escape(&mut self) -> Task<Message> {
         if self.session.prompt().is_some() {
             self.update(Message::Answer(Answer::Cancel))
-        } else {
+        } else if self.form.is_some() {
             self.update(Message::FormCancel)
+        } else {
+            self.switcher = None;
+            Task::none()
         }
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {
         // A question about the open note shows over a file dialog, which
         // comes back once it is answered.
-        match (self.session.prompt(), &self.form) {
-            (Some(prompt), _) => Some(self.prompt_dialog(prompt)),
-            (None, Some(form)) => Some(self.form_dialog(form)),
-            (None, None) => None,
+        match (self.session.prompt(), &self.form, &self.switcher) {
+            (Some(prompt), _, _) => Some(self.prompt_dialog(prompt)),
+            (None, Some(form), _) => Some(self.form_dialog(form)),
+            (None, None, Some(switcher)) => Some(self.switcher_dialog(switcher)),
+            (None, None, None) => None,
         }
     }
 
@@ -345,17 +366,17 @@ impl cosmic::Application for Pothi {
                 None
             }
             Message::Save => self.session.save(),
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if is_command(&key, modifiers, "s") =>
-            {
-                self.session.save()
+            Message::Key(event) => return self.key_pressed(&event),
+            Message::FolderChosen(None) => None,
+            Message::OpenSwitcher => return self.open_switcher(),
+            Message::SwitcherQuery(query) => {
+                if let Some(switcher) = &mut self.switcher {
+                    switcher.set_query(query);
+                }
+                None
             }
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if is_command(&key, modifiers, "n") =>
-            {
-                return self.update(Message::NewNote);
-            }
-            Message::Key(_) | Message::FolderChosen(None) => None,
+            Message::SwitcherSubmit => return self.switcher_pick(None),
+            Message::SwitcherPick(index) => return self.switcher_pick(Some(index)),
             Message::NewNote => {
                 let folder = self.explorer.working_folder(self.session.note());
                 return self.open_form(FileForm::new_note(folder));
@@ -714,18 +735,138 @@ impl Pothi {
             .note()
             .zip(self.session.link_at(position))
             .and_then(|(from, link)| destination(&link, from, &self.index, self.explorer.tree()));
+        destination.map_or_else(Task::none, |destination| self.go_to(destination))
+    }
+
+    /// Opens `destination`'s note, or asks for the note it would create with
+    /// its name and folder filled in, so a stray pick never leaves an empty
+    /// note behind. The open note itself needs nothing.
+    fn go_to(&mut self, destination: Destination) -> Task<Message> {
         match destination {
-            Some(Destination::Note(note)) => {
+            Destination::Note(note) if self.session.note() == Some(&note) => Task::none(),
+            Destination::Note(note) => {
                 let effect = self.session.request(Intent::Open(note));
                 self.finish(effect)
             }
-            Some(Destination::NewNote { folder, name }) => {
+            Destination::NewNote { folder, name } => {
                 let mut form = FileForm::new_note(folder);
                 form.set_name(name);
                 self.open_form(form)
             }
-            None => Task::none(),
         }
+    }
+
+    /// Carries out a key press no widget took: Pothi's shortcuts, and the
+    /// arrow keys moving the quick switcher's selection while it shows.
+    fn key_pressed(&mut self, event: &keyboard::Event) -> Task<Message> {
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return Task::none();
+        };
+        if is_command(key, *modifiers, "s") {
+            let effect = self.session.save();
+            return self.finish(effect);
+        }
+        if is_command(key, *modifiers, "n") {
+            return self.update(Message::NewNote);
+        }
+        if is_command(key, *modifiers, "o") {
+            return self.update(Message::OpenSwitcher);
+        }
+        let forward = match key {
+            Key::Named(keyboard::key::Named::ArrowDown) => true,
+            Key::Named(keyboard::key::Named::ArrowUp) => false,
+            _ => return Task::none(),
+        };
+        let count = self.switcher_choices().len();
+        if let Some(switcher) = &mut self.switcher {
+            if forward {
+                switcher.select_next(count);
+            } else {
+                switcher.select_previous(count);
+            }
+        }
+        Task::none()
+    }
+
+    /// Shows the quick switcher with its field focused, over no other
+    /// dialog. Without a vault there are no notes to find.
+    fn open_switcher(&mut self) -> Task<Message> {
+        if self.vault.is_none() || self.dialog().is_some() {
+            return Task::none();
+        }
+        self.switcher = Some(QuickSwitcher::default());
+        text_input::focus(switcher_field())
+    }
+
+    /// The quick switcher's choices, for what is typed in it; none while it
+    /// is hidden.
+    fn switcher_choices(&self) -> Vec<Destination> {
+        let Some(switcher) = &self.switcher else {
+            return Vec::new();
+        };
+        let here = self.explorer.working_folder(self.session.note());
+        switcher.choices(Sources {
+            tree: self.explorer.tree(),
+            recent: self.session.recent_notes(),
+            open: self.session.note(),
+            here: here.as_ref(),
+        })
+    }
+
+    /// Closes the quick switcher and goes to its choice at `index`, or at
+    /// the selection when `None`. With no such choice it stays open.
+    fn switcher_pick(&mut self, index: Option<usize>) -> Task<Message> {
+        let choices = self.switcher_choices();
+        let Some(switcher) = self.switcher.take() else {
+            return Task::none();
+        };
+        let index = index.or_else(|| switcher.selected(choices.len()));
+        if let Some(destination) = index.and_then(|index| choices.into_iter().nth(index)) {
+            self.go_to(destination)
+        } else {
+            self.switcher = Some(switcher);
+            Task::none()
+        }
+    }
+
+    /// The quick switcher: a field for a few letters of a note's name, and
+    /// the notes they match, the selected one marked.
+    fn switcher_dialog<'a>(&'a self, switcher: &'a QuickSwitcher) -> Element<'a, Message> {
+        let choices = self.switcher_choices();
+        let selected = switcher.selected(choices.len());
+        let field = text_input(fl!("switcher-placeholder"), switcher.query())
+            .id(switcher_field())
+            .on_input(Message::SwitcherQuery)
+            .on_submit(|_| Message::SwitcherSubmit);
+        let list: Element<'a, Message> = if choices.is_empty() {
+            text::body(fl!("switcher-none")).into()
+        } else {
+            let mut list = list::list_column();
+            for (index, choice) in choices.into_iter().enumerate() {
+                let lines: Vec<Element<'a, Message>> = match choice {
+                    Destination::Note(note) => {
+                        std::iter::once(text::body(note.stem().to_owned()).into())
+                            .chain(
+                                note.parent()
+                                    .map(|folder| text::caption(folder.as_str().to_owned()).into()),
+                            )
+                            .collect()
+                    }
+                    Destination::NewNote { name, .. } => {
+                        vec![text::body(fl!("switcher-create", name = name)).into()]
+                    }
+                };
+                list = list.add(
+                    list::button(cosmic::iced::widget::Column::with_children(lines).spacing(2))
+                        .selected(Some(index) == selected)
+                        .on_press(Message::SwitcherPick(index)),
+                );
+            }
+            list.into()
+        };
+        widget::dialog()
+            .control(cosmic::iced::widget::column![field, list].spacing(12))
+            .into()
     }
 
     /// Lists and indexes the vault again in the background, as two jobs so
@@ -865,6 +1006,11 @@ fn is_command(key: &Key, modifiers: Modifiers, letter: &str) -> bool {
 /// The file dialog's name field, named so it can take the focus.
 fn name_field() -> widget::Id {
     widget::Id::new("file-name")
+}
+
+/// The quick switcher's field, so opening the switcher can focus it.
+fn switcher_field() -> widget::Id {
+    widget::Id::new("switcher-query")
 }
 
 /// The file dialog's name and folder fields, with what stands in the way of

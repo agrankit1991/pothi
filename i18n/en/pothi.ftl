@@ -56,3 +56,7 @@ problem-taken = That folder already has something with this name.
 backlinks = Backlinks
 backlinks-no-note = Open a note to see which notes link to it.
 backlinks-none = No other note links here.
+find-note = Find a note
+switcher-placeholder = Type a few letters of a note's name
+switcher-create = Create { $name }
+switcher-none = No note matches.

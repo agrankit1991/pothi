@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Unit tests for `link_destination.rs`. As its child module they reach its
+//! Unit tests for `destination.rs`. As its child module they reach its
 //! private items.
 
 use super::*;

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Where following a link leads: the note it points to, or the note to
-//! create when it points to none yet, so links can be written before the
-//! notes they name.
+//! Where going to a note by name leads, from a followed link or a name typed
+//! in the quick switcher: the note it names, or the note to create when it
+//! names none yet, so links and names can be written before their notes.
 
 use pothi_index::Index;
 use pothi_markdown::{Link, LinkForm};
 use pothi_vault::{EntryKind, Tree, VaultPath};
 
-/// What following a link opens.
+/// What going to a note by name opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Destination {
     /// An existing note.
@@ -27,10 +27,8 @@ pub(crate) enum Destination {
 /// Where following `link`, written in the note `from`, leads; `None` for a
 /// link within `from` itself and for embeds.
 ///
-/// A link that resolves (D32) leads to its note. One that does not leads to
-/// a new note named by the target's last part. Its folder is the target's
-/// folder read from `from`'s folder, else from the vault's top, whichever
-/// the tree lists first; when neither exists, `from`'s own folder.
+/// A link that resolves (D32) leads to its note; one that does not leads to
+/// the [`new_note`] it names, placed from `from`'s folder.
 pub(crate) fn destination(
     link: &Link,
     from: &VaultPath,
@@ -43,15 +41,23 @@ pub(crate) fn destination(
     if let Some(note) = index.resolve(&link.target, from) {
         return (note != from).then(|| Destination::Note(note.clone()));
     }
-    let (folders, name) = match link.target.rsplit_once('/') {
+    new_note(&link.target, from.parent(), tree)
+}
+
+/// The note to create for `target`, a name that may have folders before it,
+/// when no note has that name: named by the target's last part (`.md` cut),
+/// in the target's folder read from `here`, else from the vault's top,
+/// whichever the tree lists first; when neither exists, in `here` itself
+/// (`None` is the vault's top). `None` when the target names no note.
+pub(crate) fn new_note(target: &str, here: Option<VaultPath>, tree: &Tree) -> Option<Destination> {
+    let (folders, name) = match target.rsplit_once('/') {
         Some((folders, name)) => (Some(folders), name),
-        None => (None, link.target.as_str()),
+        None => (None, target),
     };
     let name = without_md(name.trim());
     if name.is_empty() {
         return None;
     }
-    let here = from.parent();
     let folder = folders
         .and_then(|folders| {
             [
@@ -87,8 +93,9 @@ fn folder_from(start: Option<&VaultPath>, folders: &str) -> Option<VaultPath> {
     VaultPath::new(&parts.join("/")).ok()
 }
 
-/// `name` without a final `.md`, in any letter case.
-fn without_md(name: &str) -> &str {
+/// `name` without a final `.md`, in any letter case: a note's name, or its
+/// path as the quick switcher matches it.
+pub(crate) fn without_md(name: &str) -> &str {
     let cut = name.len().saturating_sub(3);
     match name.get(cut..) {
         Some(extension) if extension.eq_ignore_ascii_case(".md") => &name[..cut],

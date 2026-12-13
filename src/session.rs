@@ -30,6 +30,7 @@
 
 use crate::file_change::FileChange;
 use crate::fl;
+use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_markdown::{Link, outline};
 use pothi_vault::{Note, Vault, VaultError, VaultPath, Version};
@@ -318,6 +319,8 @@ pub(crate) struct Session {
     writing: Option<Write>,
     /// Whether the user asked to save while a write was on its way.
     save_queued: bool,
+    /// The notes shown in this session, newest first.
+    recent: RecentNotes,
     /// Changes to files the user asked for, waiting for their turn.
     queued_changes: VecDeque<FileChange>,
     /// The change last made, until the shell takes it.
@@ -348,6 +351,7 @@ impl Session {
             load_after_change: None,
             writing: None,
             save_queued: false,
+            recent: RecentNotes::default(),
             queued_changes: VecDeque::new(),
             made_change: None,
             start_text: text.to_owned(),
@@ -372,6 +376,12 @@ impl Session {
             .links
             .into_iter()
             .find(|link| link.range.contains(&offset))
+    }
+
+    /// The notes shown in this session, newest first, for the quick
+    /// switcher. A vault opening starts the list over.
+    pub(crate) fn recent_notes(&self) -> &RecentNotes {
+        &self.recent
     }
 
     /// The open note, if the text belongs to one.
@@ -798,6 +808,7 @@ impl Session {
     fn show(&mut self, path: VaultPath, note: &Note) {
         self.document = Document::new(&note.text);
         self.clean_text = self.document.text_id();
+        self.recent.opened(&path);
         self.note = Some(OpenNote {
             path,
             version: note.version,
@@ -886,6 +897,7 @@ impl Session {
     /// note closes once it went to the trash, and a created note opens unless
     /// the user asked for another note meanwhile.
     fn follow(&mut self, change: &FileChange) -> Option<Effect> {
+        self.recent.follow(change);
         if let Some(note) = self.note.take() {
             match change.follow(&note.path) {
                 Some(path) => self.note = Some(OpenNote { path, ..note }),

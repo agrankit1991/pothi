@@ -1180,3 +1180,32 @@ fn the_link_at_a_position_is_found_in_the_text() {
     assert_eq!(target(1, 2), None);
     assert_eq!(target(0, 1), None);
 }
+
+fn recent(session: &Session) -> Vec<&str> {
+    session
+        .recent_notes()
+        .iter()
+        .map(VaultPath::as_str)
+        .collect()
+}
+
+#[test]
+fn shown_notes_are_remembered_newest_first_and_follow_renames() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let open = session.request(Intent::Open(path("other.md")));
+    assert_eq!(settle(&mut session, &vault, open), None);
+    assert_eq!(recent(&session), ["other.md", "plan.md"]);
+    let change = session.change_files(rename("plan.md", "renamed.md"));
+    assert_eq!(settle(&mut session, &vault, change), None);
+    assert_eq!(recent(&session), ["other.md", "renamed.md"]);
+}
+
+#[test]
+fn opening_a_vault_starts_the_recent_notes_over() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let ticket = start_opening(&mut session);
+    assert!(session.vault_opened(ticket, Ok(())));
+    assert_eq!(recent(&session), [] as [&str; 0]);
+}

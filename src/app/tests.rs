@@ -4,7 +4,6 @@
 //! private items.
 
 use super::*;
-use cosmic::Application as _;
 use cosmic::iced::futures::{StreamExt, executor};
 use cosmic::iced::keyboard::key;
 use cosmic::iced::runtime;
@@ -1026,4 +1025,124 @@ fn keys_a_dialog_leaves_alone_never_reach_the_note_under_it() {
     let mut ui = simulator(pothi.view());
     ui.simulate([named_key(key::Named::ArrowDown)]);
     assert_eq!(ui.into_messages().count(), 0);
+}
+
+/// A press of an arrow key, as `keyboard::listen` hands it to the app.
+fn arrow(named: key::Named) -> Message {
+    match named_key(named) {
+        Event::Keyboard(event) => Message::Key(event),
+        _ => unreachable!("named_key makes key events"),
+    }
+}
+
+/// `notes()` plus `top.md`, opened in Pothi with `plan.md` open.
+fn three_notes() -> (TempDir, Pothi) {
+    let folder = notes();
+    fs::write(folder.path().join("top.md"), "top").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    (folder, pothi)
+}
+
+fn open_note(pothi: &Pothi) -> Option<&str> {
+    pothi.session.note().map(VaultPath::as_str)
+}
+
+#[test]
+fn the_switcher_needs_a_vault_opens_with_ctrl_o_and_escape_closes_it() {
+    let mut pothi = start(None);
+    send(&mut pothi, Message::OpenSwitcher);
+    assert!(pothi.switcher.is_none());
+
+    let (_folder, mut pothi) = three_notes();
+    let messages = click_button(pothi.header_start(), 3);
+    assert!(
+        matches!(messages.as_slice(), [Message::OpenSwitcher]),
+        "{messages:?}"
+    );
+    send(&mut pothi, ctrl("o", key::Code::KeyO));
+    assert!(pothi.switcher.is_some());
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.switcher.is_none());
+}
+
+#[test]
+fn enter_in_the_switcher_opens_the_best_match() {
+    let (_folder, mut pothi) = three_notes();
+    send(&mut pothi, Message::OpenSwitcher);
+    send(&mut pothi, Message::SwitcherQuery("old".into()));
+    send(&mut pothi, Message::SwitcherSubmit);
+    assert!(pothi.switcher.is_none());
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    // The open note needs nothing when picked again.
+    send(&mut pothi, Message::OpenSwitcher);
+    send(&mut pothi, Message::SwitcherQuery("old".into()));
+    send(&mut pothi, Message::SwitcherSubmit);
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+}
+
+#[test]
+fn the_arrow_keys_move_the_switchers_selection_and_never_the_caret() {
+    let (_folder, mut pothi) = three_notes();
+    send(&mut pothi, arrow(key::Named::ArrowDown));
+    send(&mut pothi, Message::OpenSwitcher);
+    // With nothing typed: projects/old.md, then top.md (plan.md is open).
+    for named in [
+        key::Named::ArrowDown,
+        key::Named::ArrowDown,
+        key::Named::ArrowUp,
+    ] {
+        send(&mut pothi, arrow(named));
+    }
+    let mut ui = simulator(pothi.view());
+    ui.simulate([named_key(key::Named::ArrowDown)]);
+    assert_eq!(ui.into_messages().count(), 0);
+    send(&mut pothi, Message::SwitcherSubmit);
+    assert_eq!(open_note(&pothi), Some("top.md"));
+}
+
+#[test]
+fn a_click_on_a_choice_opens_it() {
+    let (_folder, mut pothi) = three_notes();
+    send(&mut pothi, Message::OpenSwitcher);
+    let mut ui = simulator(pothi.dialog().expect("the switcher shows"));
+    assert!(text_at(&mut ui, "projects").is_some());
+    let top = text_at(&mut ui, "top").expect("top is offered");
+    press_at(&mut ui, top.center());
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Message::SwitcherPick(1)]),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut pothi, message);
+    }
+    assert_eq!(open_note(&pothi), Some("top.md"));
+}
+
+#[test]
+fn a_name_no_note_has_is_asked_for_with_the_working_folder() {
+    let (_folder, mut pothi) = three_notes();
+    select(&mut pothi, "projects");
+    send(&mut pothi, Message::OpenSwitcher);
+    send(&mut pothi, Message::SwitcherQuery("Fresh idea".into()));
+    assert!(dialog_shows(&pothi, "Create \u{2068}Fresh idea\u{2069}"));
+    send(&mut pothi, Message::SwitcherSubmit);
+    assert!(pothi.switcher.is_none());
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+    assert_eq!(pothi.form.as_ref().map(FileForm::name), Some("Fresh idea"));
+    assert_eq!(form_folder(&pothi), "projects");
+}
+
+#[test]
+fn with_no_choices_the_switcher_says_so_and_stays_open() {
+    let (_folder, mut pothi) = three_notes();
+    send(&mut pothi, Message::OpenSwitcher);
+    send(&mut pothi, Message::SwitcherQuery("zzz/".into()));
+    assert!(dialog_shows(&pothi, "No note matches."));
+    send(&mut pothi, Message::SwitcherSubmit);
+    send(&mut pothi, Message::SwitcherPick(4));
+    assert!(pothi.switcher.is_some());
+    assert_eq!(open_note(&pothi), Some("plan.md"));
 }

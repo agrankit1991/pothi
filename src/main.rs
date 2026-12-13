@@ -7,11 +7,14 @@
 //! welcome note shows until a folder is opened.
 
 mod app;
+mod destination;
 mod explorer;
 mod file_change;
 mod file_form;
+mod fuzzy_match;
 mod i18n;
-mod link_destination;
+mod quick_switcher;
+mod recent_notes;
 mod session;
 
 use cosmic::iced::{Limits, Size};
