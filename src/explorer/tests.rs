@@ -232,3 +232,25 @@ fn only_the_newest_scans_ticket_is_newest() {
     explorer.reset(Tree::default());
     assert!(!explorer.is_newest(newer));
 }
+
+#[test]
+fn a_height_in_the_list_falls_on_the_row_shown_there() {
+    let explorer = explorer();
+    let at = |offset| {
+        explorer
+            .entry_at(offset, 36.0)
+            .map(|entry| entry.path.as_str())
+    };
+    assert_eq!(at(0.0), Some("projects"));
+    assert_eq!(at(35.9), Some("projects"));
+    assert_eq!(at(36.0), Some("plan.md"));
+    assert_eq!(at(71.9), Some("plan.md"));
+    assert_eq!(at(72.0), None, "under the last row");
+    assert_eq!(at(1.0e12), None);
+    assert_eq!(
+        at(-4.0),
+        Some("projects"),
+        "the padding above the first row"
+    );
+    assert_eq!(at(f32::NAN), Some("projects"));
+}

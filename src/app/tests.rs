@@ -1741,7 +1741,7 @@ fn drag(pothi: &mut Pothi, note: &str) {
     send(pothi, Message::TreeDrag(TreeDrag::Moved(10.0, 10.0)));
     send(
         pothi,
-        Message::TreeDrag(TreeDrag::Moved(10.0, 10.0 + crate::link_drag::THRESHOLD)),
+        Message::TreeDrag(TreeDrag::Moved(10.0, 10.0 + crate::file_drag::THRESHOLD)),
     );
 }
 
@@ -1755,7 +1755,7 @@ fn a_note_dragged_into_the_open_note_is_linked_where_it_lands() {
         Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 4))),
     );
     assert_eq!(pothi.session.document().text(), "plan[[old]]");
-    assert!(pothi.link_drag.is_none());
+    assert!(pothi.file_drag.is_none());
     assert_eq!(pothi.title, "*\u{2068}plan\u{2069} - Pothi");
     // The release that ended the drop changes nothing more.
     send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
@@ -1844,7 +1844,7 @@ fn a_drag_let_go_on_its_own_row_opens_nothing() {
     let old = entry_named(&pothi, "old");
     send(&mut pothi, Message::EntryClicked(old));
     assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
-    assert!(pothi.link_drag.is_none());
+    assert!(pothi.file_drag.is_none());
 }
 
 #[test]
@@ -1854,10 +1854,10 @@ fn escape_or_letting_go_elsewhere_ends_a_drag_without_linking() {
     drag(&mut pothi, "projects/old.md");
     let task = pothi.on_escape();
     drive(&mut pothi, task);
-    assert!(pothi.link_drag.is_none());
+    assert!(pothi.file_drag.is_none());
     drag(&mut pothi, "projects/old.md");
     send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
-    assert!(pothi.link_drag.is_none());
+    assert!(pothi.file_drag.is_none());
     send(
         &mut pothi,
         Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 0))),
@@ -1881,7 +1881,7 @@ fn a_note_dropped_with_no_note_open_links_nothing() {
 fn the_pointer_is_followed_and_the_release_reported_while_a_note_is_pressed() {
     let at = Point::new(3.0, 4.0);
     assert!(matches!(
-        link_drag_pointer(
+        file_drag_pointer(
             Event::Mouse(mouse::Event::CursorMoved { position: at }),
             event::Status::Ignored,
             window::Id::NONE
@@ -1889,7 +1889,7 @@ fn the_pointer_is_followed_and_the_release_reported_while_a_note_is_pressed() {
         Some(Message::TreeDrag(TreeDrag::Moved(3.0, 4.0)))
     ));
     assert!(matches!(
-        link_drag_pointer(
+        file_drag_pointer(
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             event::Status::Captured,
             window::Id::NONE
@@ -1897,7 +1897,7 @@ fn the_pointer_is_followed_and_the_release_reported_while_a_note_is_pressed() {
         Some(Message::TreeDrag(TreeDrag::Released))
     ));
     assert!(
-        link_drag_pointer(
+        file_drag_pointer(
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
             event::Status::Ignored,
             window::Id::NONE
@@ -1936,6 +1936,223 @@ fn a_drop_without_a_press_links_nothing() {
         Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 0))),
     );
     assert_eq!(pothi.session.document().text(), "plan");
+}
+
+/// How far below the top of the tree's list the row named `name` lies, as
+/// the list reports the pointer over it.
+fn row_offset(pothi: &Pothi, name: &str) -> f32 {
+    let rows = pothi.explorer.visible().map(|entry| entry.path.stem());
+    let index = rows
+        .into_iter()
+        .position(|stem| stem == name)
+        .unwrap_or_else(|| panic!("{name} is listed"));
+    let index = u16::try_from(index).unwrap();
+    f32::from(index) * (ROW_HEIGHT + 4.0) + ROW_HEIGHT / 2.0
+}
+
+#[test]
+fn a_file_let_go_over_a_folder_moves_there_and_links_follow() {
+    let folder = notes();
+    fs::write(folder.path().join("a.md"), "see [[projects/old]]").unwrap();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    drag(&mut pothi, "plan.md");
+    let over_projects = row_offset(&pothi, "projects");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::OverRows(over_projects)),
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert!(pothi.file_drag.is_none());
+    assert!(folder.path().join("projects/plan.md").is_file());
+    assert!(!folder.path().join("plan.md").exists());
+    assert_eq!(
+        pothi.session.note().map(VaultPath::as_str),
+        Some("projects/plan.md"),
+        "the open note is followed to its new folder"
+    );
+
+    // Under the rows is the vault's top level; a link written with the
+    // folder is pointed at the note's new place.
+    select(&mut pothi, "projects");
+    drag(&mut pothi, "projects/old.md");
+    send(&mut pothi, Message::TreeDrag(TreeDrag::OverRows(10_000.0)));
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert!(folder.path().join("old.md").is_file());
+    assert!(!folder.path().join("projects/old.md").exists());
+    assert_eq!(
+        fs::read_to_string(folder.path().join("a.md")).unwrap(),
+        "see [[old]]"
+    );
+    assert_eq!(pothi.session.error(), None);
+}
+
+#[test]
+fn a_file_let_go_on_a_file_row_goes_to_that_files_folder() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "projects");
+    drag(&mut pothi, "plan.md");
+    let over_old = row_offset(&pothi, "old");
+    send(&mut pothi, Message::TreeDrag(TreeDrag::OverRows(over_old)));
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert!(folder.path().join("projects/plan.md").is_file());
+}
+
+#[test]
+fn a_file_let_go_away_from_the_tree_or_on_a_taken_name_stays() {
+    let folder = notes();
+    fs::write(folder.path().join("projects/plan.md"), "other").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let over_projects = row_offset(&pothi, "projects");
+
+    drag(&mut pothi, "plan.md");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::OverRows(over_projects)),
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::LeftTree));
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert!(folder.path().join("plan.md").is_file());
+    assert_eq!(pothi.session.error(), None);
+
+    drag(&mut pothi, "plan.md");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::OverRows(over_projects)),
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan.md")).unwrap(),
+        "plan"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/plan.md")).unwrap(),
+        "other"
+    );
+    assert_eq!(
+        pothi.session.error(),
+        Some(
+            "\u{2068}projects\u{2069} already has something named \
+             \u{2068}plan.md\u{2069}, so it was not moved."
+        )
+    );
+
+    // The pointer over the tree without a press, or after the release,
+    // changes nothing.
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::OverRows(over_projects)),
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::LeftTree));
+    assert!(pothi.file_drag.is_none());
+}
+
+/// The tree drag steps the tree publishes for `events`, with the pointer
+/// put at `point` first.
+fn tree_drag_steps(pothi: &Pothi, point: Point, events: Vec<Event>) -> Vec<TreeDrag> {
+    let mut ui = tree(pothi);
+    ui.point_at(point);
+    ui.simulate(events);
+    ui.into_messages()
+        .filter_map(|action| match action {
+            cosmic::Action::App(Message::TreeDrag(step)) => Some(step),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_tree_tells_where_the_pointer_is_over_it_only_while_a_file_is_pressed() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let row = {
+        let mut ui = tree(&pothi);
+        text_at(&mut ui, "plan").expect("plan is listed").center()
+    };
+    let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    assert!(tree_drag_steps(&pothi, row, vec![moved(row)]).is_empty());
+
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Pressed(VaultPath::new("plan.md").unwrap())),
+    );
+    let steps = tree_drag_steps(&pothi, row, vec![moved(row)]);
+    let [TreeDrag::OverRows(offset)] = steps.as_slice() else {
+        panic!("one place over the rows, got {steps:?}");
+    };
+    assert_eq!(
+        pothi
+            .explorer
+            .entry_at(*offset, ROW_HEIGHT + 4.0)
+            .map(|entry| entry.path.as_str()),
+        Some("plan.md"),
+        "the place reported is on the row under the pointer"
+    );
+}
+
+#[test]
+fn the_tree_tells_when_the_pointer_leaves_it() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Pressed(VaultPath::new("plan.md").unwrap())),
+    );
+    let inside = Point::new(40.0, 40.0);
+    let mut ui = tree(&pothi);
+    ui.point_at(inside);
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: inside })]);
+    let outside = Point::new(900.0, 40.0);
+    ui.point_at(outside);
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+        position: outside,
+    })]);
+    let steps: Vec<_> = ui
+        .into_messages()
+        .filter_map(|action| match action {
+            cosmic::Action::App(Message::TreeDrag(step)) => Some(step),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(steps.last(), Some(TreeDrag::LeftTree)),
+        "leaving is the last step told, got {steps:?}"
+    );
+    // The window's edge is told by the pointer listener.
+    assert!(matches!(
+        file_drag_pointer(
+            Event::Mouse(mouse::Event::CursorLeft),
+            event::Status::Ignored,
+            window::Id::unique()
+        ),
+        Some(Message::TreeDrag(TreeDrag::LeftTree))
+    ));
+}
+
+#[test]
+fn the_folder_a_dragged_file_would_move_into_is_shaded() {
+    let folder = notes();
+    let images = TempDir::new().unwrap();
+    let plain = images.path().join("plain");
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    assert!(
+        tree_matches(&pothi, &plain, None),
+        "the first render is kept"
+    );
+    drag(&mut pothi, "plan.md");
+    assert!(
+        tree_matches(&pothi, &plain, None),
+        "a drag alone marks no row"
+    );
+    let over_projects = row_offset(&pothi, "projects");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::OverRows(over_projects)),
+    );
+    assert!(
+        !tree_matches(&pothi, &plain, None),
+        "the folder under the pointer is shaded"
+    );
 }
 
 /// How many sources Pothi's subscription is built from.

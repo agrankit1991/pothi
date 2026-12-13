@@ -12,9 +12,9 @@ use crate::comparison::{Comparison, Row};
 use crate::config_file::Config;
 use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
+use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
-use crate::link_drag::{LinkDrag, link_drop};
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
@@ -108,7 +108,7 @@ pub(crate) struct Pothi {
     menu_entry: Option<Entry>,
     /// A note pressed in the file tree, and dragged once the pointer moves
     /// far enough to link it in the open note (D45).
-    link_drag: Option<LinkDrag>,
+    file_drag: Option<FileDrag>,
     /// The vault's index as last read; empty until the first read lands.
     index: Arc<Index>,
     /// The open note's images, read so far (D55).
@@ -160,8 +160,9 @@ impl menu::Action for EntryAction {
     }
 }
 
-/// The steps of dragging a note or image from the file tree into the open
-/// note to link or embed it (D46, D55).
+/// The steps of dragging a note or image from the file tree: into the open
+/// note to link or embed it (D46, D55), or onto a folder to move it there
+/// (D57).
 #[derive(Debug, Clone)]
 pub(crate) enum TreeDrag {
     /// The user pressed a note or image in the file tree, which may become
@@ -170,7 +171,13 @@ pub(crate) enum TreeDrag {
     /// The pointer moved, to this point in the window, while a file was
     /// pressed.
     Moved(f32, f32),
-    /// The left button came up, ending any press or drag.
+    /// The pointer is over the file tree's rows, this far below the top
+    /// of the list.
+    OverRows(f32),
+    /// The pointer left the file tree, or the window.
+    LeftTree,
+    /// The left button came up, ending any press or drag: a file dragged
+    /// over a folder in the tree moves there.
     Released,
     /// The user let go of a dragged file over the open note, at this
     /// position.
@@ -318,7 +325,7 @@ impl cosmic::Application for Pothi {
             title: String::new(),
             form: None,
             menu_entry: None,
-            link_drag: None,
+            file_drag: None,
             index: Arc::default(),
             images: NoteImages::default(),
             switcher: None,
@@ -433,27 +440,51 @@ impl cosmic::Application for Pothi {
     /// can be dragged from it into the open note to be linked (D40, D45).
     /// Each row is a button that opens or selects its entry on a click and
     /// offers the entry's menu on a right-click; pressing a note's row
-    /// starts watching for a drag.
+    /// starts watching for a drag. While a file is pressed, the list
+    /// reports where the pointer is over it, so the file can be dropped on
+    /// a folder (D57); the strip under the last row stands for the vault's
+    /// top level.
     fn nav_bar(&self) -> Element<'_, cosmic::Action<Message>> {
         if self.vault.is_none() {
             return cosmic::iced::widget::space().into();
         }
         let space = cosmic::theme::active().cosmic().spacing;
         let highlighted = self.explorer.highlighted(self.session.note());
-        let rows = self
-            .explorer
-            .visible()
-            .map(|entry| self.tree_row(entry, highlighted == Some(&entry.path)));
+        let drop_folder = self.file_drag.as_ref().and_then(FileDrag::drop_folder);
+        let rows = self.explorer.visible().map(|entry| {
+            let takes_drop =
+                matches!(drop_folder, Some(DropFolder::Within(folder)) if *folder == entry.path);
+            self.tree_row(entry, takes_drop || highlighted == Some(&entry.path))
+        });
+        let under_rows = cosmic::iced::widget::space()
+            .width(Length::Fill)
+            .height(ROW_HEIGHT);
         let list = widget::column::with_children(rows.collect::<Vec<_>>())
+            .push(under_rows)
             .spacing(space.space_xxs)
             .padding(space.space_xxs);
+        // The areas are always there, so the rows keep their state when a
+        // press starts; they report the pointer only while a file is
+        // pressed.
+        let is_pressed = self.file_drag.is_some();
+        let top = f32::from(space.space_xxs);
+        let mut list = widget::mouse_area(list);
+        if is_pressed {
+            list = list.on_move(move |point| {
+                cosmic::Action::App(Message::TreeDrag(TreeDrag::OverRows(point.y - top)))
+            });
+        }
         let scroll = widget::scrollable(list)
             .class(cosmic::style::iced::Scrollable::Minimal)
             .height(Length::Fill);
-        widget::container(scroll)
+        let tree = widget::container(scroll)
             .height(Length::Fill)
-            .class(cosmic::theme::Container::custom(nav_bar::nav_bar_style))
-            .into()
+            .class(cosmic::theme::Container::custom(nav_bar::nav_bar_style));
+        let mut tree = widget::mouse_area(tree);
+        if is_pressed {
+            tree = tree.on_exit(cosmic::Action::App(Message::TreeDrag(TreeDrag::LeftTree)));
+        }
+        tree.into()
     }
 
     fn on_app_exit(&mut self) -> Option<Message> {
@@ -461,7 +492,7 @@ impl cosmic::Application for Pothi {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
-        if self.link_drag.take().is_some() {
+        if self.file_drag.take().is_some() {
             Task::none()
         } else if self.session.prompt().is_some() {
             self.update(Message::Answer(Answer::Cancel))
@@ -501,9 +532,9 @@ impl cosmic::Application for Pothi {
             .then(|| event::listen_with(pointer_press));
         // The pointer is followed only while a note in the tree is pressed.
         let pointer = self
-            .link_drag
+            .file_drag
             .as_ref()
-            .map(|_| event::listen_with(link_drag_pointer));
+            .map(|_| event::listen_with(file_drag_pointer));
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
@@ -532,7 +563,7 @@ impl cosmic::Application for Pothi {
         // A dragged note can only be linked from an open note (D38).
         let is_linking = self.session.note().is_some()
             && self
-                .link_drag
+                .file_drag
                 .as_ref()
                 .is_some_and(|drag| drag.dragged().is_some());
         let editor = if is_linking {
@@ -612,10 +643,7 @@ impl Pothi {
                 self.menu_entry = Some(entry);
                 None
             }
-            Message::TreeDrag(step) => {
-                self.follow_link_drag(step);
-                None
-            }
+            Message::TreeDrag(step) => self.follow_tree_drag(step),
             Message::FormName(name) => {
                 if let Some(form) = &mut self.form {
                     form.set_name(name);
@@ -1292,7 +1320,7 @@ impl Pothi {
     /// drag back on the note it started from is no click.
     fn entry_clicked(&mut self, entry: Entry) -> Task<Message> {
         if self
-            .link_drag
+            .file_drag
             .take()
             .is_some_and(|drag| drag.dragged().is_some())
         {
@@ -1317,21 +1345,48 @@ impl Pothi {
     /// Follows a note pressed in the file tree (D45): the press becomes a
     /// drag once the pointer moves far enough, any release ends it, and a
     /// drop over the open note links the dragged note there, as one edit
-    /// that undoes in one step.
-    fn follow_link_drag(&mut self, step: TreeDrag) {
+    /// that undoes in one step. A release over a folder in the tree moves
+    /// the file there (D57), as the file dialog's move does, links
+    /// included; a folder that has an entry of that name says so.
+    fn follow_tree_drag(&mut self, step: TreeDrag) -> Option<Effect> {
         match step {
-            TreeDrag::Pressed(file) => self.link_drag = Some(LinkDrag::pressed(file)),
+            TreeDrag::Pressed(file) => self.file_drag = Some(FileDrag::pressed(file)),
             TreeDrag::Moved(x, y) => {
-                if let Some(drag) = &mut self.link_drag {
+                if let Some(drag) = &mut self.file_drag {
                     drag.moved((x, y));
                 }
             }
-            TreeDrag::Released => self.link_drag = None,
+            TreeDrag::OverRows(offset) => {
+                let pitch =
+                    ROW_HEIGHT + f32::from(cosmic::theme::active().cosmic().spacing.space_xxs);
+                let folder = DropFolder::under(self.explorer.entry_at(offset, pitch));
+                if let Some(drag) = &mut self.file_drag {
+                    drag.over(folder);
+                }
+            }
+            TreeDrag::LeftTree => {
+                if let Some(drag) = &mut self.file_drag {
+                    drag.left_tree();
+                }
+            }
+            TreeDrag::Released => {
+                let drag = self.file_drag.take()?;
+                match drag.released(self.explorer.tree())? {
+                    TreeDrop::Move(change) => return self.session.change_files(change),
+                    TreeDrop::Taken(path) => {
+                        let folder = path
+                            .parent()
+                            .map_or_else(|| fl!("vault-top"), |folder| folder.as_str().to_owned());
+                        self.session
+                            .fail(fl!("drop-taken", name = path.name(), folder = folder));
+                    }
+                }
+            }
             TreeDrag::Dropped(at) => {
-                let drag = self.link_drag.take();
+                let drag = self.file_drag.take();
                 let actions = drag
                     .as_ref()
-                    .and_then(LinkDrag::dragged)
+                    .and_then(FileDrag::dragged)
                     .zip(self.session.note())
                     .map(|(note, from)| link_drop(note, at, from, &self.index));
                 for action in actions.into_iter().flatten() {
@@ -1339,6 +1394,7 @@ impl Pothi {
                 }
             }
         }
+        None
     }
 
     /// One row of the file tree, in the navigation bar's style: indented
@@ -1838,7 +1894,7 @@ fn row_style(theme: &cosmic::Theme, shade: Option<f32>) -> button::Style {
     clippy::needless_pass_by_value,
     reason = "event::listen_with takes a fn that receives the event by value"
 )]
-fn link_drag_pointer(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+fn file_drag_pointer(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
     match event {
         Event::Mouse(mouse::Event::CursorMoved { position }) => {
             Some(Message::TreeDrag(TreeDrag::Moved(position.x, position.y)))
@@ -1846,6 +1902,9 @@ fn link_drag_pointer(event: Event, _: event::Status, _: window::Id) -> Option<Me
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some(Message::TreeDrag(TreeDrag::Released))
         }
+        // No widget hears the pointer leave the window, so a file held
+        // over a folder would still move there when let go outside.
+        Event::Mouse(mouse::Event::CursorLeft) => Some(Message::TreeDrag(TreeDrag::LeftTree)),
         _ => None,
     }
 }

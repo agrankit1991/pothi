@@ -58,6 +58,7 @@ problem-slash = A name can't contain /.
 problem-control = A name can't contain line breaks or other control characters.
 problem-hidden = A name starting with . would hide it.
 problem-taken = That folder already has something with this name.
+drop-taken = { $folder } already has something named { $name }, so it was not moved.
 backlinks = Backlinks
 backlinks-no-note = Open a note to see which notes link to it.
 backlinks-none = No other note links here.

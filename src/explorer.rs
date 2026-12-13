@@ -43,6 +43,20 @@ impl Explorer {
         self.tree.visible(&self.expanded)
     }
 
+    /// The shown entry whose row lies `offset` below the top of the first
+    /// row, with rows `pitch` apart from top to top, for telling what the
+    /// pointer is over (D57). `None` under the last row; an offset above
+    /// the first row counts as the first.
+    pub(crate) fn entry_at(&self, offset: f32, pitch: f32) -> Option<&Entry> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the quotient is clamped to zero or more, and a float cast saturates"
+        )]
+        let row = (offset / pitch).max(0.0) as usize;
+        self.visible().nth(row)
+    }
+
     /// Whether `folder` is open.
     pub(crate) fn is_expanded(&self, folder: &VaultPath) -> bool {
         self.expanded.contains(folder)
