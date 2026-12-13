@@ -21,6 +21,6 @@ mod markdown;
 mod suggestions;
 mod widget;
 
-pub use document::{Action, Document, Motion, Position, TextId};
+pub use document::{Action, Document, DocumentId, Motion, Position, TextId};
 pub use suggestions::{Suggestion, SuggestionEvent};
 pub use widget::{LivePreview, live_preview};

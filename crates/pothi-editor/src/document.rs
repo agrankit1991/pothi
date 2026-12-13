@@ -101,12 +101,12 @@ pub enum Action {
     Redo,
 }
 
-/// Tells documents apart, so a view that is handed another document can
-/// start afresh rather than keep the last one's scroll position. Every
-/// [`Document::new`] gets an id no other document in this run has; a clone
-/// keeps its original's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DocumentId(u64);
+/// Tells documents apart, so state made for one document (a view's scroll
+/// position, the suggestions offered while a link is typed) is never used
+/// for another. Every [`Document::new`] gets an id no other document in this
+/// run has; a clone keeps its original's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocumentId(u64);
 
 /// The last [`DocumentId`] given out.
 static LAST_DOCUMENT_ID: AtomicU64 = AtomicU64::new(0);
@@ -230,7 +230,8 @@ impl Document {
     }
 
     /// Which document this is; see [`DocumentId`].
-    pub(crate) fn id(&self) -> DocumentId {
+    #[must_use]
+    pub fn id(&self) -> DocumentId {
         self.id
     }
 
