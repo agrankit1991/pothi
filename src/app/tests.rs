@@ -509,19 +509,19 @@ fn a_new_note_from_the_header_is_created_listed_and_opened() {
     send(&mut pothi, Message::FormSubmit);
     assert!(pothi.form.is_none());
     assert_eq!(
-        fs::read_to_string(folder.path().join("ideas.md")).unwrap(),
+        fs::read_to_string(folder.path().join("projects/ideas.md")).unwrap(),
         ""
     );
     assert_eq!(
         pothi.session.note(),
-        Some(&VaultPath::new("ideas.md").unwrap())
+        Some(&VaultPath::new("projects/ideas.md").unwrap())
     );
     assert_eq!(
         listed(&pothi),
         [
             ("projects".into(), 0),
+            ("ideas".into(), 1),
             ("old".into(), 1),
-            ("ideas".into(), 0),
             ("plan".into(), 0)
         ]
     );
@@ -751,4 +751,42 @@ fn a_slow_vault_never_replaces_one_chosen_after_it() {
     assert!(listed(&pothi).iter().any(|(name, _)| name == "chosen"));
     send(&mut pothi, Message::VaultOpened(late, Err("late".into())));
     assert_eq!(pothi.session.error(), None);
+}
+
+/// The folder the open file dialog puts its entry in, as the vault path's
+/// text; "" is the vault's top level.
+fn form_folder(pothi: &Pothi) -> String {
+    let form = pothi.form.as_ref().expect("the dialog is showing");
+    let tree = pothi.explorer.tree();
+    let index = form.folder_index(tree).expect("the folder is listed");
+    form.folder_choices(tree)[index]
+        .as_ref()
+        .map_or_else(String::new, |folder| folder.as_str().to_owned())
+}
+
+#[test]
+fn new_entries_go_where_the_user_is_working() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    // Nothing open or selected: the top of the vault.
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert_eq!(form_folder(&pothi), "");
+    send(&mut pothi, Message::FormCancel);
+
+    // A clicked folder is selected and highlighted, open or closed.
+    select(&mut pothi, "projects");
+    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("projects"));
+    send(&mut pothi, Message::NewFolder);
+    assert_eq!(form_folder(&pothi), "projects");
+    send(&mut pothi, Message::FormCancel);
+    select(&mut pothi, "projects");
+    send(&mut pothi, Message::NewNote);
+    assert_eq!(form_folder(&pothi), "projects");
+    send(&mut pothi, Message::FormCancel);
+
+    // Opening a note moves the selection to it: its folder is used.
+    select(&mut pothi, "plan");
+    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("plan"));
+    send(&mut pothi, Message::NewNote);
+    assert_eq!(form_folder(&pothi), "");
 }

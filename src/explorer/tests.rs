@@ -136,3 +136,73 @@ fn only_the_newest_scan_reports_its_failure() {
     );
     assert_eq!(shown(&explorer), ["projects", "plan.md"]);
 }
+
+fn folder(text: &str) -> Entry {
+    Entry {
+        path: path(text),
+        kind: EntryKind::Folder,
+    }
+}
+
+fn note(text: &str) -> Entry {
+    Entry {
+        path: path(text),
+        kind: EntryKind::Note,
+    }
+}
+
+#[test]
+fn new_entries_go_to_the_selected_folder_else_the_open_notes_else_the_top() {
+    let mut explorer = explorer();
+    assert_eq!(explorer.working_folder(None), None);
+    assert_eq!(explorer.highlighted(None), None);
+    let old = path("projects/archive/old.md");
+    assert_eq!(
+        explorer.working_folder(Some(&old)),
+        Some(path("projects/archive"))
+    );
+    assert_eq!(explorer.highlighted(Some(&old)), Some(&old));
+
+    explorer.select(&folder("projects"), Some(&old));
+    assert_eq!(explorer.working_folder(Some(&old)), Some(path("projects")));
+    assert_eq!(explorer.highlighted(Some(&old)), Some(&path("projects")));
+
+    // Clicking a note moves the selection to it.
+    explorer.select(&note("plan.md"), Some(&old));
+    assert_eq!(
+        explorer.working_folder(Some(&old)),
+        Some(path("projects/archive"))
+    );
+}
+
+#[test]
+fn a_folder_stays_selected_only_while_the_same_note_is_open() {
+    let mut explorer = explorer();
+    explorer.select(&folder("projects"), None);
+    assert_eq!(explorer.working_folder(None), Some(path("projects")));
+    let plan = path("plan.md");
+    assert_eq!(explorer.working_folder(Some(&plan)), None);
+    assert_eq!(explorer.highlighted(Some(&plan)), Some(&plan));
+}
+
+#[test]
+fn the_selection_follows_renames_and_goes_with_the_trash_or_a_new_vault() {
+    let mut explorer = explorer();
+    let old = path("projects/archive/old.md");
+    explorer.select(&folder("projects/archive"), Some(&old));
+    explorer.follow(&FileChange::Rename {
+        from: path("projects"),
+        to: path("work"),
+    });
+    let moved = path("work/archive/old.md");
+    assert_eq!(
+        explorer.working_folder(Some(&moved)),
+        Some(path("work/archive"))
+    );
+    explorer.follow(&FileChange::Trash(path("work/archive")));
+    assert_eq!(explorer.working_folder(None), None);
+
+    explorer.select(&folder("projects"), None);
+    explorer.reset(Tree::default());
+    assert_eq!(explorer.working_folder(None), None);
+}

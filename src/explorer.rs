@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The file tree as the user sees it: the vault's listing, which folders are
-//! open, and which background scan the listing is waiting for.
+//! open, which folder is selected, and which background scan the listing is
+//! waiting for.
 
 use crate::file_change::FileChange;
-use pothi_vault::{Entry, Tree, VaultPath};
+use pothi_vault::{Entry, EntryKind, Tree, VaultPath};
 use std::collections::BTreeSet;
 use std::mem;
 
@@ -12,11 +13,21 @@ use std::mem;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScanTicket(u64);
 
-/// The vault's listing and the folders open in it.
+/// A folder the user clicked, and the note open at the time. The folder
+/// stays selected only while that note stays open: opening another note
+/// moves the selection to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FolderSelection {
+    folder: VaultPath,
+    open_note: Option<VaultPath>,
+}
+
+/// The vault's listing, the folders open in it and the selected folder.
 #[derive(Debug, Default)]
 pub(crate) struct Explorer {
     tree: Tree,
     expanded: BTreeSet<VaultPath>,
+    selection: Option<FolderSelection>,
     /// The newest scan asked for; listings from older scans are dropped.
     last_scan: u64,
 }
@@ -44,6 +55,43 @@ impl Explorer {
         }
     }
 
+    /// Takes in a click on `entry`, with `open_note` open: a folder becomes
+    /// the selected one, and a note moves the selection to itself.
+    pub(crate) fn select(&mut self, entry: &Entry, open_note: Option<&VaultPath>) {
+        self.selection = (entry.kind == EntryKind::Folder).then(|| FolderSelection {
+            folder: entry.path.clone(),
+            open_note: open_note.cloned(),
+        });
+    }
+
+    /// The folder the user is working in, where new notes and folders from
+    /// the header go: the selected folder, else the open note's folder;
+    /// `None` is the vault's top level.
+    pub(crate) fn working_folder(&self, open_note: Option<&VaultPath>) -> Option<VaultPath> {
+        match self.selected_folder(open_note) {
+            Some(folder) => Some(folder.clone()),
+            None => open_note.and_then(VaultPath::parent),
+        }
+    }
+
+    /// The entry the tree highlights: the selected folder, else the open
+    /// note.
+    pub(crate) fn highlighted<'a>(
+        &'a self,
+        open_note: Option<&'a VaultPath>,
+    ) -> Option<&'a VaultPath> {
+        self.selected_folder(open_note).or(open_note)
+    }
+
+    /// The selected folder, while the note open when it was clicked is
+    /// still the open one.
+    fn selected_folder(&self, open_note: Option<&VaultPath>) -> Option<&VaultPath> {
+        self.selection
+            .as_ref()
+            .filter(|selection| selection.open_note.as_ref() == open_note)
+            .map(|selection| &selection.folder)
+    }
+
     /// Opens every folder above `path`, so that it shows.
     pub(crate) fn reveal(&mut self, path: &VaultPath) {
         let mut above = path.parent();
@@ -53,15 +101,23 @@ impl Explorer {
         }
     }
 
-    /// Keeps the tree in line with a change made on disk: an open folder
-    /// stays open under its new name, a trashed one is forgotten, and a
-    /// created or moved entry shows. The listing itself changes with the
-    /// next scan.
+    /// Keeps the tree in line with a change made on disk: an open or selected
+    /// folder keeps its state under its new name, a trashed one is
+    /// forgotten, and a created or moved entry shows. The listing itself
+    /// changes with the next scan.
     pub(crate) fn follow(&mut self, change: &FileChange) {
         self.expanded = mem::take(&mut self.expanded)
             .into_iter()
             .filter_map(|folder| change.follow(&folder))
             .collect();
+        // The open note follows the same change in the session, so the
+        // note recorded with the selection follows it too.
+        self.selection = self.selection.take().and_then(|selection| {
+            Some(FolderSelection {
+                folder: change.follow(&selection.folder)?,
+                open_note: selection.open_note.and_then(|note| change.follow(&note)),
+            })
+        });
         match change {
             FileChange::CreateNote(path)
             | FileChange::CreateFolder(path)
@@ -96,11 +152,13 @@ impl Explorer {
         Ok(true)
     }
 
-    /// Starts over with another vault's `tree`, every folder closed. Scans
+    /// Starts over with another vault's `tree`, every folder closed and none
+    /// selected. Scans
     /// of the previous vault still on their way are dropped.
     pub(crate) fn reset(&mut self, tree: Tree) {
         self.tree = tree;
         self.expanded.clear();
+        self.selection = None;
         self.last_scan += 1;
     }
 }

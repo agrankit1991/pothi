@@ -96,9 +96,9 @@ pub(crate) enum Message {
     VaultOpened(Ticket, Result<OpenedVault, String>),
     /// A listing of the vault arrived, or why it failed.
     Scanned(ScanTicket, Result<Tree, String>),
-    /// Ask for a new note, at the vault's top level.
+    /// Ask for a new note, in the folder the user is working in.
     NewNote,
-    /// Ask for a new folder, at the vault's top level.
+    /// Ask for a new folder, in the folder the user is working in.
     NewFolder,
     /// A choice from a navigation entry's menu.
     Entry(EntryAction),
@@ -221,6 +221,7 @@ impl cosmic::Application for Pothi {
         let Some(entry) = self.nav.data::<Entry>(id).cloned() else {
             return Task::none();
         };
+        self.explorer.select(&entry, self.session.note());
         match entry.kind {
             EntryKind::Folder => {
                 self.explorer.toggle(entry.path);
@@ -296,10 +297,12 @@ impl cosmic::Application for Pothi {
             }
             Message::Key(_) | Message::FolderChosen(None) => None,
             Message::NewNote => {
-                return self.open_form(FileForm::new_note(None));
+                let folder = self.explorer.working_folder(self.session.note());
+                return self.open_form(FileForm::new_note(folder));
             }
             Message::NewFolder => {
-                return self.open_form(FileForm::new_folder(None));
+                let folder = self.explorer.working_folder(self.session.note());
+                return self.open_form(FileForm::new_folder(folder));
             }
             Message::Entry(action) => return self.picked_from_menu(action),
             Message::FormName(name) => {
@@ -439,9 +442,10 @@ impl Pothi {
     }
 
     /// Lists the visible part of the vault in the navigation bar, with the
-    /// open note selected.
+    /// selected folder, else the open note, highlighted.
     fn rebuild_nav(&mut self) {
         self.nav.clear();
+        let highlighted = self.explorer.highlighted(self.session.note());
         for entry in self.explorer.visible() {
             let icon_name = match entry.kind {
                 EntryKind::Folder if self.explorer.is_expanded(&entry.path) => {
@@ -457,7 +461,7 @@ impl Pothi {
                 .icon(icon::from_name(icon_name))
                 .indent(u16::try_from(entry.path.depth()).unwrap_or(u16::MAX))
                 .data(entry.clone());
-            if self.session.note() == Some(&entry.path) {
+            if highlighted == Some(&entry.path) {
                 item.activate();
             }
         }
