@@ -379,3 +379,37 @@ fn a_large_file_is_listed_by_reading_its_start_and_renamed_whole() {
     assert_eq!(names(&layout, root), ["Dusk.png"]);
     assert_eq!(layout.contents(fs::read(&cut).unwrap()).unwrap(), image);
 }
+
+#[test]
+fn a_folder_of_many_entries_is_listed_whole_whichever_were_told_before() {
+    let (folder, layout) = layout();
+    let root = folder.path();
+    let mut expected = Vec::new();
+    for number in 0..300 {
+        let name = format!("Note {number:03}.md");
+        let sealed = layout.stored(&name, name.as_bytes()).unwrap();
+        fs::write(root.join(random_name().unwrap()), sealed).unwrap();
+        expected.push(name);
+    }
+    // Entries that tell no name, spread among the others.
+    for letter in ["a", "m", "z"] {
+        fs::write(root.join(letter.repeat(24)), "not sealed").unwrap();
+    }
+    assert_eq!(names(&layout, root), expected);
+    for item in layout.entries(root).unwrap() {
+        let contents = layout.contents(fs::read(&item.path).unwrap()).unwrap();
+        assert_eq!(
+            contents,
+            item.name.as_bytes(),
+            "each name with its own file"
+        );
+    }
+
+    // Told once, most are not told again; the new ones are.
+    for number in 300..400 {
+        let name = format!("Note {number:03}.md");
+        store(&layout, root, &name, b"");
+        expected.push(name);
+    }
+    assert_eq!(names(&layout, root), expected);
+}

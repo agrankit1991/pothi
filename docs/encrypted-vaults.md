@@ -81,13 +81,13 @@ Built 2026-12-13 in `crates/pothi-vault` (rules: `.claude/rules/vault.md`):
 | Step | Encrypted, 5,000 notes | Encrypted, 20,000 notes | Plain, 20,000 notes |
 |---|---|---|---|
 | Create or unlock (password stretching) | 1.70 s | 1.70 s | - |
-| First listing after opening | 0.69 s | 2.77 s | 22 ms |
+| First listing after opening | 0.20 s | 0.59 s | 22 ms |
 | Listing again | 16 ms | 67 ms | 21 ms |
 | Read one note | 0.17 ms | 0.18 ms | 0.03 ms |
 | Save one note | 0.58 ms | 0.62 ms | 0.06 ms |
 | Create and write every note | 5.4 s | 37.7 s | 0.77 s |
 
-- **The first listing** opens every file to learn its name, on one core, at 0.14 ms a file, nearly all of it the post-quantum key step. It can be spread over the cores. Only the start of each file is read and decrypted for its name (2026-12-14), so size does not matter: 100 files of 2 MiB list in 20 ms, the cost of 100 short notes. (What that took when files were decrypted whole was not measured.)
+- **The first listing** opens every file to learn its name, at 0.14 ms a file on one core, nearly all of it the post-quantum key step; the names are told on every core (D64, 12 threads here), which brought 20,000 notes from 2.63 s to 0.59 s. Only the start of each file is read and decrypted for its name (2026-12-14), so size does not matter: 100 files of 2 MiB list in 20 ms, the cost of 100 short notes. (What that took when files were decrypted whole was not measured.)
 - **Creating notes in bulk** grows faster than the count (1.1 ms a note at 5,000, 1.9 ms at 20,000): each new name is checked against its folder on disk, which lists the folder again. One note at a time this is under a millisecond in a folder of 400; it matters only for importing many notes at once, which Pothi has no feature for yet.
 - **Everyday work** (reading, saving, listing again) stays under a millisecond per note.
 
@@ -108,7 +108,7 @@ Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sourc
 
 ## Not built yet
 
-1. **Storage on the tree layout (D62):** built, see above. Still to do there: spreading the first listing over the cores, and a way to bring an existing file (an image, a note from a plain vault) into an encrypted vault.
+1. **Storage on the tree layout (D62):** built, see above. Still to do there: a way to bring an existing file (an image, a note from a plain vault) into an encrypted vault.
 2. **The app:** creating an encrypted vault (password, the recovery key shown once), unlocking, a Lock button.
 3. **Locking:** on close and after 15 minutes idle; unsaved edits saved first, then keys and notes dropped from memory.
 4. **Memory:** marking the process not dumpable while a vault is open.

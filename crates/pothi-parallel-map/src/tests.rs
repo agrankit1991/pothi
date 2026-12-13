@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Unit tests for `parallel_map.rs`. As its child module they reach its
+//! Unit tests for the crate root. As its child module they reach its
 //! private items.
 
 use super::*;
@@ -45,7 +45,7 @@ fn a_long_list_is_shared_between_threads_and_a_short_one_is_not() {
 #[test]
 #[should_panic(expected = "item 70 failed")]
 fn a_panic_in_the_work_reaches_the_caller() {
-    let items: Vec<usize> = (0..4 * SHARE).collect();
+    let items: Vec<usize> = (0..70 + 4 * SHARE).collect();
     mapped_on(2, &items, |item| {
         assert!(*item != 70, "item 70 failed");
     });

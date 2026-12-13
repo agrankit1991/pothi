@@ -21,6 +21,7 @@ pothi-highlight = { path = "crates/pothi-highlight" }
 pothi-index = { path = "crates/pothi-index" }
 pothi-keymap = { path = "crates/pothi-keymap" }
 pothi-markdown = { path = "crates/pothi-markdown" }
+pothi-parallel-map = { path = "crates/pothi-parallel-map" }
 pothi-vault = { path = "crates/pothi-vault" }
 
 # The quality bar, enforced by the compiler rather than by memory. Every crate

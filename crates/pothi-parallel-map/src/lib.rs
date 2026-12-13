@@ -2,16 +2,18 @@
 
 //! One piece of work done for every item of a list on all of the machine's
 //! cores, so reading a large vault takes a fraction of the time one core
-//! needs (D63). The standard library's scoped threads do it; no thread
-//! outlives a call.
+//! needs (D63): the index parses notes with it, and an encrypted vault
+//! tells its entries' names with it. The standard library's scoped threads
+//! do it; no thread outlives a call.
 
 use std::num::NonZero;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-/// How many items a thread takes at a time: few enough that a run of large
-/// notes is shared out, many enough that taking them costs nothing.
-const SHARE: usize = 64;
+/// How many items a thread takes at a time: few enough that a folder of a
+/// hundred sealed names or a run of large notes is shared out between the
+/// cores, many enough that taking them costs nothing.
+const SHARE: usize = 16;
 
 /// What `work` gives for each of `items`, in their order, computed on as
 /// many threads as the machine has cores. A short list is done on the
@@ -20,7 +22,7 @@ const SHARE: usize = 64;
 /// # Panics
 ///
 /// When `work` panics, with its panic.
-pub(crate) fn mapped<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn mapped<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
     mapped_on(threads, items, work)
 }

@@ -55,13 +55,13 @@ Not measured: how long a redraw takes with thousands of rows open in the file tr
 | Step | Encrypted, 5,000 | Encrypted, 20,000 | Plain, 20,000 |
 |---|---|---|---|
 | Create or unlock (password stretching) | 1.70 s | 1.70 s | - |
-| First listing after opening | 0.69 s | 2.77 s | 22 ms |
+| First listing after opening | 0.20 s | 0.59 s | 22 ms |
 | Listing again | 16 ms | 67 ms | 21 ms |
 | Read one note | 0.17 ms | 0.18 ms | 0.03 ms |
 | Save one note | 0.58 ms | 0.62 ms | 0.06 ms |
 | Create and write every note | 5.4 s | 37.7 s | 0.77 s |
 
-The first listing decrypts every file for its name on one core (0.14 ms a file). Indexing an encrypted vault was not measured: the app does not open one yet.
+The first listing opens the start of every file for its name (0.14 ms a file on one core) on every core (D64); on one core it took 0.65 s and 2.63 s. File size does not matter: 100 files of 2 MiB list in 5 ms. Indexing an encrypted vault was not measured: the app does not open one yet.
 
 ## After D63
 
@@ -85,6 +85,6 @@ What a read after a change still costs is reading every file (told apart by fing
 Proposals 1 and 2 are built (D63); 3 and 4 are open.
 
 1. **Index only what changed.** Each note's parsed contents are kept and shared with the next index when its text is the same, and its resolved links too when no file came, went or moved; a save then costs reading the files and one note's parse.
-2. **Use every core.** Parsing notes and resolving their links are independent per note, so they are spread over the machine's threads with the standard library's scoped threads (no new crate). Telling the names in an encrypted vault's first listing (2.8 s for 20,000 notes on one core) can be spread the same way and is not yet.
+2. **Use every core.** Parsing notes and resolving their links are independent per note, so they are spread over the machine's threads with the standard library's scoped threads (no new crate). The names in an encrypted vault's first listing are told the same way (D64).
 3. **Hold less per link.** Each backlink keeps a copy of its line of context and of the linking note's path; reading the context when the panel shows it, and sharing paths, would cut memory several times (estimate, not measured).
 4. **Draw only the rows in view** in the file tree, once a folder with thousands of notes is opened and felt to be slow.

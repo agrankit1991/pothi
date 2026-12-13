@@ -4471,6 +4471,7 @@ name = "pothi-index"
 version = "0.1.0"
 dependencies = [
  "pothi-markdown",
+ "pothi-parallel-map",
  "pothi-vault",
  "tempfile",
 ]
@@ -4494,11 +4495,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pothi-parallel-map"
+version = "0.1.0"
+
+[[package]]
 name = "pothi-vault"
 version = "0.1.0"
 dependencies = [
  "notify",
  "pothi-encryption",
+ "pothi-parallel-map",
  "rustix 1.1.6",
  "tempfile",
  "thiserror 2.0.21",

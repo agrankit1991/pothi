@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 pothi-markdown = { workspace = true }
+# Parses notes and resolves their links on every core (D63).
+pothi-parallel-map = { workspace = true }
 pothi-vault = { workspace = true }
 
 # Timing probe: a plain program (no bench harness, so stable Rust runs it)

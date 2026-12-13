@@ -10,7 +10,6 @@
 
 mod file_moves;
 mod index;
-mod parallel_map;
 mod resolution;
 
 pub use file_moves::{FileMoves, Retargeted, TargetEdit, apply};

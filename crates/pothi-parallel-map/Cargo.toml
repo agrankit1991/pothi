@@ -1,0 +1,11 @@
+[package]
+name = "pothi-parallel-map"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's parallel map: one piece of work done for every item of a list on all of the machine's cores"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true

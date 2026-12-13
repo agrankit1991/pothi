@@ -4,11 +4,11 @@
 //! with lookups by path and by name so resolving a link costs the same in a
 //! vault of ten notes or ten thousand.
 
-use crate::parallel_map::mapped;
 use crate::resolution::{
     ends_with_parts, file_paths, file_suffixes, last_part, relative_path, without_md,
 };
 use pothi_markdown::{Link, Outline, outline};
+use pothi_parallel_map::mapped;
 use pothi_vault::{Entry, EntryKind, Fingerprint, Tree, Vault, VaultPath};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;

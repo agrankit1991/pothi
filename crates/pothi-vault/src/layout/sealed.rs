@@ -17,6 +17,7 @@
 use super::{Layout, Listed, rename_without_replacing};
 use crate::vault::MAX_STORED_BYTES;
 use pothi_encryption::{EncryptionError, VaultKey};
+use pothi_parallel_map::mapped;
 use rustix::rand::{GetRandomFlags, getrandom};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -61,6 +62,20 @@ struct Names {
 struct Told {
     stamp: Stamp,
     name: String,
+}
+
+/// An entry found on disk while listing a folder.
+struct Found {
+    /// Its random name.
+    disk: String,
+    kind: fs::FileType,
+    path: PathBuf,
+    /// The file its name is sealed in: itself, or a folder's name file.
+    named_in: PathBuf,
+    /// What that file looks like now.
+    stamp: Stamp,
+    /// Its name, when it was told before and the file is unchanged.
+    name: Option<String>,
 }
 
 /// What tells a file on disk from a later one at the same path: a save or
@@ -178,53 +193,83 @@ impl Layout for Sealed {
             .collect();
         on_disk.sort_by(|one, other| one.0.cmp(&other.0));
 
+        // What each entry's name is read from, and what that file looks
+        // like now.
+        let found: Vec<Found> = on_disk
+            .into_iter()
+            .filter_map(|(disk, kind)| {
+                let path = folder.join(&disk);
+                let named_in = if kind.is_dir() {
+                    path.join(FOLDER_NAME_FILE)
+                } else if kind.is_file() {
+                    path.clone()
+                } else {
+                    return None;
+                };
+                let metadata = fs::symlink_metadata(&named_in).ok()?;
+                let stamp = metadata.is_file().then(|| Stamp::of(&metadata))?;
+                let name = before
+                    .told
+                    .get(&disk)
+                    .filter(|told| told.stamp == stamp)
+                    .map(|told| told.name.clone());
+                Some(Found {
+                    disk,
+                    kind,
+                    path,
+                    named_in,
+                    stamp,
+                    name,
+                })
+            })
+            .collect();
+        // Telling a name costs a key step, so the names not yet told are
+        // told on every core.
+        let untold: Vec<&Found> = found.iter().filter(|entry| entry.name.is_none()).collect();
+        let mut told = mapped(&untold, |entry| match self.name_in(&entry.named_in) {
+            Ok(name) => Some(name),
+            Err(error) => {
+                let disk = &entry.disk;
+                tracing::debug!(
+                    target: "pothi::vault",
+                    "the sealed entry {disk} is left out: {error}"
+                );
+                None
+            }
+        })
+        .into_iter();
+
         let mut names = Names::default();
         let mut listed = Vec::new();
-        for (disk, kind) in on_disk {
-            let path = folder.join(&disk);
-            let named_in = if kind.is_dir() {
-                path.join(FOLDER_NAME_FILE)
-            } else if kind.is_file() {
-                path.clone()
-            } else {
-                continue;
+        for entry in &found {
+            let name = match &entry.name {
+                Some(name) => Some(name.clone()),
+                None => told.next().flatten(),
             };
-            let Some(stamp) = fs::symlink_metadata(&named_in)
-                .ok()
-                .filter(fs::Metadata::is_file)
-                .map(|metadata| Stamp::of(&metadata))
-            else {
+            let Some(name) = name else {
                 continue;
-            };
-            let name = match before.told.get(&disk) {
-                Some(told) if told.stamp == stamp => told.name.clone(),
-                _ => match self.name_in(&named_in) {
-                    Ok(name) => name,
-                    Err(error) => {
-                        tracing::debug!(
-                            target: "pothi::vault",
-                            "the sealed entry {disk} is left out: {error}"
-                        );
-                        continue;
-                    }
-                },
             };
             if names.by_name.contains_key(&name) {
+                let disk = &entry.disk;
                 tracing::warn!(
                     target: "pothi::vault",
                     "the sealed entry {disk} has the name of another in its folder and is left out"
                 );
                 continue;
             }
-            names.by_name.insert(name.clone(), disk.clone());
+            names.by_name.insert(name.clone(), entry.disk.clone());
             names.told.insert(
-                disk,
+                entry.disk.clone(),
                 Told {
-                    stamp,
+                    stamp: entry.stamp,
                     name: name.clone(),
                 },
             );
-            listed.push(Listed { name, path, kind });
+            listed.push(Listed {
+                name,
+                path: entry.path.clone(),
+                kind: entry.kind,
+            });
         }
         self.folders().insert(folder.to_path_buf(), names);
         Ok(listed)

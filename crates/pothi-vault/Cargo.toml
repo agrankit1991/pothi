@@ -14,6 +14,8 @@ workspace = true
 # Locks an encrypted vault's key and seals its files (D56, D60); the vault
 # stores what it returns.
 pothi-encryption = { workspace = true }
+# Tells the names of an encrypted vault's entries on every core.
+pothi-parallel-map = { workspace = true }
 # Uniquely named temporary files in the note's own folder, renamed into
 # place: the atomic write. Already in the build through libcosmic.
 tempfile = "3.27"
