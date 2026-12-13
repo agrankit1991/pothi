@@ -11,11 +11,13 @@
 
 use crate::display::{DisplayLine, LineView, TASK_BOX};
 use crate::document::{Action, Document, DocumentId, Motion, Position};
+use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
 use crate::markdown::{CodeLine, ListMarker, TaskBox, TextStyle};
 use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use cosmic::iced::advanced::Shell;
 use cosmic::iced::advanced::clipboard::{self, Clipboard};
+use cosmic::iced::advanced::image::{self, Renderer as _};
 use cosmic::iced::advanced::input_method::{self, InputMethod};
 use cosmic::iced::advanced::layout::{self, Layout};
 use cosmic::iced::advanced::mouse;
@@ -31,9 +33,13 @@ use cosmic::iced::{
 };
 use pothi_highlight::TokenKind;
 use pothi_keymap::Chord;
+use pothi_markdown::Embed;
 
 /// The paragraph type of libcosmic's renderer.
 type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
+
+/// How the app says each embed shows (D55).
+type EmbedViewFn<'a> = dyn Fn(&Embed) -> EmbedView + 'a;
 
 /// Line height as a multiple of the font size.
 pub(crate) const LINE_HEIGHT: f32 = 1.5;
@@ -74,8 +80,12 @@ pub fn live_preview<Message>(document: &Document) -> LivePreview<'_, Message> {
 /// Links are followed as in Obsidian, through
 /// [`on_follow`](Self::on_follow): a click on a link in a rendered line, or a
 /// Ctrl+click on a link in any line.
+///
+/// Images and embeds show under the line they are written on, as the app
+/// hands them in through [`embeds`](Self::embeds) (D55).
 pub struct LivePreview<'a, Message> {
     document: &'a Document,
+    embed_view: Option<Box<EmbedViewFn<'a>>>,
     on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
     on_follow: Option<Box<dyn Fn(Position) -> Message + 'a>>,
     on_link_drop: Option<Box<dyn Fn(Position) -> Message + 'a>>,
@@ -94,6 +104,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     pub fn new(document: &'a Document) -> Self {
         Self {
             document,
+            embed_view: None,
             on_action: None,
             on_follow: None,
             on_link_drop: None,
@@ -104,6 +115,15 @@ impl<'a, Message> LivePreview<'a, Message> {
             text_size: 16.0,
             padding: Padding::from(16.0),
         }
+    }
+
+    /// Shows the note's images and embeds (D55): `embed_view` says how each
+    /// shows, an image the app decoded or a notice in its place. Without
+    /// it, embeds take no room and only their syntax shows, at the caret.
+    #[must_use]
+    pub fn embeds(mut self, embed_view: impl Fn(&Embed) -> EmbedView + 'a) -> Self {
+        self.embed_view = Some(Box::new(embed_view));
+        self
     }
 
     /// Makes the editor editable: `on_action` turns each requested change
@@ -274,14 +294,45 @@ impl<'a, Message> LivePreview<'a, Message> {
             self.document.line_styles(index),
             self.view_of(index),
         );
-        if matches!(&state.lines[index], Some(laid) if laid.display == display) {
+        let views: Vec<(EmbedView, Option<u32>)> = self
+            .document
+            .line_embeds(index)
+            .iter()
+            .map(|embed| {
+                let view = self
+                    .embed_view
+                    .as_ref()
+                    .map_or(EmbedView::Pending, |view| view(embed));
+                (view, embed.width)
+            })
+            .collect();
+        let embed_keys: Vec<EmbedKey> = views
+            .iter()
+            .map(|(view, asked)| EmbedKey::of(view, *asked))
+            .collect();
+        if matches!(&state.lines[index], Some(laid)
+            if laid.display == display && laid.embed_keys == embed_keys)
+        {
             return;
         }
         let paragraph = shape(&display, &look, state.text_width);
-        let height = paragraph.min_bounds().height.max(look.row_height());
+        // A rendered line that is only embeds shows them in its place.
+        let shows_embeds = views
+            .iter()
+            .any(|(view, _)| !matches!(view, EmbedView::Pending));
+        let text_height = if shows_embeds && display.text().is_empty() {
+            0.0
+        } else {
+            paragraph.min_bounds().height.max(look.row_height())
+        };
+        let (embeds, height) =
+            embed_view::lay_out(&views, text_height, state.text_width, look.text_size);
         state.lines[index] = Some(LaidOutLine {
             display,
             paragraph,
+            text_height,
+            embed_keys,
+            embeds,
             height,
         });
     }
@@ -1096,6 +1147,8 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     );
                 }
 
+                draw_embeds(renderer, &laid.embeds, origin, look.syntax, text_area);
+
                 if let Some(target) = drop_target.filter(|target| target.line == index) {
                     let (corner, height) = caret_in_line(laid, target.byte, &look);
                     fill(
@@ -1238,6 +1291,14 @@ struct ScrollTop {
 struct LaidOutLine {
     display: DisplayLine,
     paragraph: Paragraph,
+    /// The height of the line's text at its top: none for a rendered line
+    /// that shows only embeds.
+    text_height: f32,
+    /// What each of the line's embeds showed when it was laid out.
+    embed_keys: Vec<EmbedKey>,
+    /// The line's embeds, under its text (D55).
+    embeds: Vec<LaidEmbed>,
+    /// The whole line's height: its text and its embeds.
     height: f32,
 }
 
@@ -1411,10 +1472,14 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
     let Some(laid) = &state.lines[index] else {
         return Position::new(index, 0);
     };
-    let shown = laid
-        .paragraph
-        .hit_test(local)
-        .map_or(laid.display.text().len(), text::Hit::cursor);
+    // Below the text, on the line's embeds, is the end of the line.
+    let shown = if local.y >= laid.text_height {
+        laid.display.text().len()
+    } else {
+        laid.paragraph
+            .hit_test(local)
+            .map_or(laid.display.text().len(), text::Hit::cursor)
+    };
     Position::new(index, laid.display.to_source(shown))
 }
 
@@ -1480,6 +1545,31 @@ fn caret_in_line(laid: &LaidOutLine, byte: usize, look: &Look) -> (Point, f32) {
         .unwrap_or(Point::ORIGIN);
     let height = look.size_of(laid.display.style_before(shown)) * LINE_HEIGHT;
     (corner, height)
+}
+
+/// Draws a line's `embeds` under its text, the line's top-left corner at
+/// `origin`: images scaled to their laid-out size, notices in
+/// `notice_colour`, all clipped to `text_area`.
+fn draw_embeds(
+    renderer: &mut cosmic::Renderer,
+    embeds: &[LaidEmbed],
+    origin: Point,
+    notice_colour: Color,
+    text_area: Rectangle,
+) {
+    for embed in embeds {
+        let area = Rectangle::new(Point::new(origin.x, origin.y + embed.top), embed.size);
+        match &embed.shown {
+            Shown::Image(handle) => renderer.draw_image(
+                image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear),
+                area,
+                text_area,
+            ),
+            Shown::Notice(paragraph) => {
+                renderer.fill_paragraph(paragraph, area.position(), notice_colour, text_area);
+            }
+        }
+    }
 }
 
 /// Fills a rectangle with a solid colour.

@@ -13,7 +13,8 @@ pub(crate) use list_items::{ListItem, indentation};
 
 use list_items::FoundItem;
 use pothi_highlight::{CodeBlock, CodeHighlights, TokenKind};
-use pothi_markdown::pulldown_cmark::{CodeBlockKind, Event, Tag};
+use pothi_markdown::pulldown_cmark::{CodeBlockKind, Event, LinkType, Tag};
+use pothi_markdown::{Embed, embed};
 use std::ops::Range;
 
 /// How one byte of the source text is styled.
@@ -105,6 +106,13 @@ enum Role {
     CodeBlock(CodeKind),
     /// A list item, by its index among the items found so far.
     Item(usize),
+    /// An image or embed (D55): how it names its file, and its label as
+    /// read so far (a wikilink's text after `|`, or a markdown alt text).
+    Image {
+        link_type: LinkType,
+        destination: String,
+        label: String,
+    },
     /// Any other element.
     Other,
 }
@@ -148,6 +156,10 @@ pub(crate) struct Styling {
     pub(crate) code_lines: Vec<Option<CodeLine>>,
     /// One entry per line: the list item whose marker it holds, if any.
     pub(crate) items: Vec<Option<ListItem>>,
+    /// One entry per line: the images and embeds that start on it (D55),
+    /// in the order written. Their syntax is markup, hidden away from the
+    /// caret, and the widget shows each under its line.
+    pub(crate) embeds: Vec<Vec<Embed>>,
 }
 
 /// A style that inline elements give their whole range, and that can nest
@@ -188,29 +200,20 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     let mut spans: Vec<(Range<usize>, Span)> = Vec::new();
     let mut blocks: Vec<FoundBlock> = Vec::new();
     let mut found_items: Vec<FoundItem> = Vec::new();
+    let starts = line_starts(lines);
+    let mut embeds: Vec<Vec<Embed>> = vec![Vec::new(); lines.len()];
+    // Where the open images sit in `open`, innermost last, so a text event
+    // finds its image in one step however deeply other elements nest.
+    let mut open_images: Vec<usize> = Vec::new();
 
     for (event, range) in pothi_markdown::parse(&text) {
         let finished = match event {
             Event::Start(tag) => {
                 let hides_syntax = apply_tag(&tag, &range, &mut styles, &mut spans);
-                let role = match &tag {
-                    Tag::CodeBlock(CodeBlockKind::Fenced(info)) => {
-                        Role::CodeBlock(CodeKind::Fenced(info.to_string()))
-                    }
-                    Tag::CodeBlock(CodeBlockKind::Indented) => Role::CodeBlock(CodeKind::Indented),
-                    Tag::Item => {
-                        // The list around the item holds every item that
-                        // ended before this one.
-                        let is_first = open.last().is_none_or(|list| list.children.is_empty());
-                        found_items.push(FoundItem {
-                            range: range.clone(),
-                            is_first,
-                            task: None,
-                        });
-                        Role::Item(found_items.len() - 1)
-                    }
-                    _ => Role::Other,
-                };
+                let role = role_of(&tag, &range, &open, &mut found_items);
+                if matches!(role, Role::Image { .. }) {
+                    open_images.push(open.len());
+                }
                 open.push(OpenElement {
                     range,
                     hides_syntax,
@@ -229,10 +232,37 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
                 }
                 range
             }
+            Event::Text(words) => {
+                // An image's text is its label: a width, a caption or alt
+                // text, never shown in place of the image.
+                if let Some(&image) = open_images.last()
+                    && let Some(OpenElement {
+                        role: Role::Image { label, .. },
+                        ..
+                    }) = open.get_mut(image)
+                {
+                    label.push_str(&words);
+                }
+                range
+            }
             Event::End(_) => {
                 let Some(element) = open.pop() else { continue };
+                if open_images.last() == Some(&open.len()) {
+                    open_images.pop();
+                }
                 if element.hides_syntax {
                     mark_syntax(&text, &mut styles, &element.range, &element.children);
+                }
+                if let Role::Image {
+                    link_type,
+                    destination,
+                    label,
+                } = &element.role
+                    && let Some(found) = embed(*link_type, destination, label)
+                {
+                    // The image shows in place of all of its syntax.
+                    mark_syntax(&text, &mut styles, &element.range, &[]);
+                    embeds[line_of(&starts, element.range.start)].push(found);
                 }
                 if let Role::CodeBlock(code) = element.role {
                     blocks.push(FoundBlock {
@@ -266,7 +296,6 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     }
 
     apply_spans(&mut styles, &spans);
-    let starts = line_starts(lines);
     let items = list_items::mark(&text, &starts, &found_items, &mut styles);
     let code_lines = mark_code_blocks(&text, &starts, &blocks, &mut styles);
     highlight_code(&text, &starts, &blocks, highlights, &mut styles);
@@ -274,6 +303,45 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
         bytes: split_into_lines(lines, &styles),
         code_lines,
         items,
+        embeds,
+    }
+}
+
+/// What an element opened by `tag` at `range` is, for the elements styling
+/// treats specially; a list item is recorded in `found_items`, inside the
+/// elements still `open` around it.
+fn role_of(
+    tag: &Tag<'_>,
+    range: &Range<usize>,
+    open: &[OpenElement],
+    found_items: &mut Vec<FoundItem>,
+) -> Role {
+    match tag {
+        Tag::CodeBlock(CodeBlockKind::Fenced(info)) => {
+            Role::CodeBlock(CodeKind::Fenced(info.to_string()))
+        }
+        Tag::CodeBlock(CodeBlockKind::Indented) => Role::CodeBlock(CodeKind::Indented),
+        Tag::Item => {
+            // The list around the item holds every item that ended before
+            // this one.
+            let is_first = open.last().is_none_or(|list| list.children.is_empty());
+            found_items.push(FoundItem {
+                range: range.clone(),
+                is_first,
+                task: None,
+            });
+            Role::Item(found_items.len() - 1)
+        }
+        Tag::Image {
+            link_type,
+            dest_url,
+            ..
+        } => Role::Image {
+            link_type: *link_type,
+            destination: dest_url.to_string(),
+            label: String::new(),
+        },
+        _ => Role::Other,
     }
 }
 

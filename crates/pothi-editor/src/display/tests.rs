@@ -96,6 +96,11 @@ fn pathological_notes() -> Vec<String> {
         "- ".repeat(5_000) + "deep\n" + &"lazy\n".repeat(5_000),
         "- ".repeat(5_000) + "deep" + &"\n".repeat(5_000),
         "- [ ] a\n".to_owned() + &"    - \n".repeat(5_000),
+        // Images: thousands on one line, and nested inside each other's alt
+        // text (D55).
+        "![[a.png|1]]".repeat(5_000),
+        "![".repeat(5_000) + &"](a.png)".repeat(5_000),
+        "**a ".repeat(5_000) + &"![x](a.png)".repeat(5_000),
     ];
     notes.push((0..5_000).fold(String::new(), |mut note, depth| {
         note.push_str(&"  ".repeat(depth % 200));
@@ -165,7 +170,7 @@ fn pathological_notes_style_and_display_without_breaking() {
 /// note holds, styling and display keep their contracts.
 #[test]
 fn random_notes_keep_every_display_invariant() {
-    const TOKENS: [&str; 36] = [
+    const TOKENS: [&str; 40] = [
         "*",
         "**",
         "_",
@@ -202,6 +207,10 @@ fn random_notes_keep_every_display_invariant() {
         "word",
         "स्ते",
         "e\u{301}👍🏽",
+        "![[",
+        "|300",
+        "a.png",
+        "](b.png)",
     ];
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = |bound: usize| {

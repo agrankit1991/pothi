@@ -10,6 +10,7 @@
 use cosmic::Element;
 use cosmic::iced::advanced::InputMethod;
 use cosmic::iced::advanced::clipboard;
+use cosmic::iced::advanced::image;
 use cosmic::iced::advanced::input_method;
 use cosmic::iced::advanced::renderer::Headless;
 use cosmic::iced::keyboard::{self, Key, Modifiers, key::Named};
@@ -18,7 +19,8 @@ use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
 use pothi_editor::{
-    Action, Document, Motion, Position, Shortcuts, Suggestion, SuggestionEvent, live_preview,
+    Action, Document, EmbedImage, EmbedView, Motion, Position, Shortcuts, Suggestion,
+    SuggestionEvent, live_preview,
 };
 use std::sync::LazyLock;
 
@@ -1529,4 +1531,85 @@ fn checkboxes_and_bullets_draw_their_marks() {
             .expect("the snapshot is compared");
         assert!(!matches, "{other:?} looks the same as an open task");
     }
+}
+
+/// A 200 by 100 white image, as the app hands decoded images in.
+fn white_image() -> EmbedImage {
+    EmbedImage {
+        handle: image::Handle::from_rgba(200, 100, vec![255_u8; 200 * 100 * 4]),
+        width: 200,
+        height: 100,
+    }
+}
+
+/// An editable editor over `document` showing every embed as `view`.
+fn editor_showing<'a>(document: &'a Document, view: &'a EmbedView) -> Editor<'a> {
+    let element: Element<'_, Action> = live_preview(document)
+        .on_action(|action| action)
+        .embeds(move |_| view.clone())
+        .into();
+    Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+}
+
+#[test]
+fn an_image_shows_under_its_line_and_a_click_on_it_lands_on_that_line() {
+    // Line 1 renders away from the caret: only its image, 100 px tall from
+    // y = 40, so y = 90 is on the image, where plain text would have been
+    // below the last line.
+    let document = Document::new("start\n![[a.png]]\nafter");
+    let image = EmbedView::Image(white_image());
+    for (view, expected) in [
+        (&image, moved_to(1, 10, false)),
+        (&EmbedView::Pending, moved_to(2, 5, false)),
+    ] {
+        let mut ui = editor_showing(&document, view);
+        ui.point_at(Point::new(700.0, 90.0));
+        ui.simulate(simulator::click());
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [expected],
+            "{view:?}"
+        );
+    }
+    // Under the image is the next line.
+    let mut ui = editor_showing(&document, &image);
+    ui.point_at(Point::new(700.0, 152.0));
+    ui.simulate(simulator::click());
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [moved_to(2, 5, false)]
+    );
+}
+
+#[test]
+fn a_shown_image_is_drawn_and_a_pending_one_is_not() {
+    let document = Document::new("start\n![[a.png]]");
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live_preview");
+    let path = directory.join("pending-image");
+    if let Ok(entries) = std::fs::read_dir(&directory) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("pending-image")
+            {
+                std::fs::remove_file(entry.path()).expect("stale snapshot removable");
+            }
+        }
+    }
+    let pending = EmbedView::Pending;
+    assert!(
+        editor_showing(&document, &pending)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(&path)
+            .expect("the snapshot is written")
+    );
+    let image = EmbedView::Image(white_image());
+    let matches = editor_showing(&document, &image)
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(&path)
+        .expect("the snapshot is compared");
+    assert!(!matches, "a shown image changes what is drawn");
 }

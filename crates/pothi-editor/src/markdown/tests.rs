@@ -90,6 +90,39 @@ fn wikilink_shows_target_or_alias() {
 }
 
 #[test]
+fn an_image_hides_all_of_its_syntax_and_is_kept_with_its_line() {
+    assert_eq!(syntax_mask("![[Shot.png|300]]"), "^".repeat(17));
+    assert_eq!(syntax_mask("see ![a](b.png) here"), "....^^^^^^^^^^^.....");
+    let (lines, styling) =
+        styling_of("# Shots\n![[a.png]] and ![b|40](pics/b.png)\n\n> ![](https://x.org/c.png)");
+    assert_eq!(lines.len(), 4);
+    let in_vault = |target: &str, width| Embed {
+        source: pothi_markdown::EmbedSource::Vault(target.to_owned()),
+        width,
+    };
+    assert_eq!(styling.embeds[0], []);
+    assert_eq!(
+        styling.embeds[1],
+        [in_vault("a.png", None), in_vault("pics/b.png", Some(40))]
+    );
+    assert_eq!(
+        styling.embeds[3],
+        [Embed {
+            source: pothi_markdown::EmbedSource::Outside("https://x.org/c.png".to_owned()),
+            width: None,
+        }]
+    );
+}
+
+#[test]
+fn an_image_that_names_no_file_keeps_its_text_and_is_no_embed() {
+    // A heading of the same note names no file: it shows as written.
+    assert_eq!(syntax_mask("![[#Part]]"), "..........");
+    let (_, styling) = styling_of("![[#Part]]");
+    assert_eq!(styling.embeds, [Vec::<Embed>::new()]);
+}
+
+#[test]
 fn code_span_hides_backticks_and_is_code() {
     assert_eq!(syntax_mask("`x`"), "^.^");
     assert_eq!(syntax_mask("``a`b``"), "^^...^^");

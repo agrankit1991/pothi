@@ -62,6 +62,15 @@ fn main() {
             "5,000 empty nested items",
             "- [ ] a\n".to_owned() + &"    - \n".repeat(5_000),
         ),
+        ("5,000 embeds on one line", "![[a.png|1]]".repeat(5_000)),
+        (
+            "5,000 images nested in alt text",
+            "![".repeat(5_000) + &"](a.png)".repeat(5_000),
+        ),
+        (
+            "5,000 images inside 5,000 nested strong",
+            "**a ".repeat(5_000) + &"![x](a.png)".repeat(5_000),
+        ),
     ] {
         let started = Instant::now();
         let _ = Document::new(&note);

@@ -7,6 +7,7 @@ use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, TextStyle};
 use pothi_highlight::CodeHighlights;
+use pothi_markdown::Embed;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
@@ -245,6 +246,22 @@ impl Document {
     /// If `index >= line_count()`.
     pub(crate) fn line_styles(&self, index: usize) -> &[TextStyle] {
         &self.styling.bytes[index]
+    }
+
+    /// The images and embeds that start on line `index` (D55), for the
+    /// widget to show under it.
+    ///
+    /// # Panics
+    ///
+    /// If `index >= line_count()`.
+    pub(crate) fn line_embeds(&self, index: usize) -> &[Embed] {
+        &self.styling.embeds[index]
+    }
+
+    /// Every image and embed in the note (D55), in the order written: what
+    /// the app loads for the widget to show.
+    pub fn embeds(&self) -> impl Iterator<Item = &Embed> {
+        self.styling.embeds.iter().flatten()
     }
 
     /// Where line `index` sits in a code block, if it is in one, so the
