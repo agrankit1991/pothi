@@ -142,8 +142,36 @@ fn link(
     destination: &CowStr<'_>,
     range: Range<usize>,
 ) -> Option<Link> {
+    let (target, heading) = target_and_heading(link_type, destination)?;
+    if target.is_empty() && heading.is_none() {
+        return None;
+    }
+    // Kept only when the written text reads back as this target, so a
+    // rewrite in place can never land on the wrong bytes.
+    let written = written_target(text, &range, link_type, destination).filter(|written| {
+        text.get(written.range.clone())
+            .is_some_and(|spelled| reads_as(spelled, written.spelling, &target))
+    });
+    Some(Link {
+        target,
+        heading,
+        form,
+        range,
+        written,
+    })
+}
+
+/// The file a parsed destination names, as links and embeds read it: its
+/// target and the part after `#`, each trimmed, percent-decoded for markdown
+/// links, and with an empty part after `#` dropped. `None` for a web or mail
+/// link (any destination with a scheme), and for percent-encoding that is
+/// not UTF-8.
+pub(crate) fn target_and_heading(
+    link_type: LinkType,
+    destination: &str,
+) -> Option<(String, Option<String>)> {
     let written = match link_type {
-        LinkType::WikiLink { .. } => std::borrow::Cow::Borrowed(destination.as_ref()),
+        LinkType::WikiLink { .. } => std::borrow::Cow::Borrowed(destination),
         LinkType::Autolink | LinkType::Email => return None,
         _ if has_scheme(destination) => return None,
         _ => urlencoding::decode(destination).ok()?,
@@ -153,22 +181,7 @@ fn link(
         None => (written.trim(), None),
     };
     let heading = heading.filter(|heading| !heading.is_empty());
-    if target.is_empty() && heading.is_none() {
-        return None;
-    }
-    // Kept only when the written text reads back as this target, so a
-    // rewrite in place can never land on the wrong bytes.
-    let written = written_target(text, &range, link_type, destination).filter(|written| {
-        text.get(written.range.clone())
-            .is_some_and(|spelled| reads_as(spelled, written.spelling, target))
-    });
-    Some(Link {
-        target: target.to_owned(),
-        heading: heading.map(str::to_owned),
-        form,
-        range,
-        written,
-    })
+    Some((target.to_owned(), heading.map(str::to_owned)))
 }
 
 /// Whether `spelled`, written with `spelling`, reads as `target`.
@@ -181,7 +194,7 @@ fn reads_as(spelled: &str, spelling: Spelling, target: &str) -> bool {
 
 /// Whether `destination` starts with a URL scheme (`https:`, `mailto:`,
 /// `obsidian:`), which marks a link that leaves the vault.
-fn has_scheme(destination: &str) -> bool {
+pub(crate) fn has_scheme(destination: &str) -> bool {
     let Some((scheme, _)) = destination.split_once(':') else {
         return false;
     };

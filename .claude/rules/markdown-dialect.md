@@ -15,6 +15,7 @@ paths:
 - Only this crate sets up the markdown parser. Other crates call `pothi_markdown::parse` and read events through the `pothi_markdown::pulldown_cmark` re-export, so they share one parser version. `deny.toml` enforces it: `pulldown-cmark` is banned everywhere but here (`wrappers`), so a direct dependency anywhere else fails `just deny`.
 - Syntax that pulldown-cmark does not know (tags, later aliases and block ids) is recognised here too, never in the editor or the index.
 - **Where a link's target is written** (`Link::written`) and **how a target is spelled** (`spell`) are the dialect's too (D54). A target's place is recorded only when its bytes read back as the parsed target, so a rewrite in place never lands on the wrong bytes; `spell` refuses any target no link can hold. `spelled_targets_read_back_as_written` checks the two against `outline` and runs with every dialect change.
+- **What an image or embed shows** (`embed`, D55) is the dialect's too: a file in the vault, read from the destination by the same step as a link's target (`target_and_heading`), or an address outside the vault, which Pothi never loads; and the width a `|300` or `|300x200` after the label asks for.
 - **Where Pothi reads a note differently from the parser, `Events` does it,** so both readers see the same: inside a list item, a lone `-` under the item's text is an empty nested item, never a heading underline (D51). Each such difference has tests in `dialect/tests.rs`, and keeps every event's byte range.
 
 ## Changing the dialect
