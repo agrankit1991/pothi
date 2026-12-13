@@ -75,26 +75,37 @@ fn send(pothi: &mut Pothi, message: Message) -> bool {
     drive(pothi, task)
 }
 
-/// Selects the navigation entry named `name`, as a click would.
-fn select(pothi: &mut Pothi, name: &str) {
-    let id = pothi
-        .nav
-        .iter()
-        .find(|&id| pothi.nav.text(id) == Some(name))
-        .unwrap_or_else(|| panic!("{name} is listed"));
-    let task = pothi.on_nav_select(id);
-    drive(pothi, task);
+/// The entry the file tree lists under the name `name`.
+fn entry_named(pothi: &Pothi, name: &str) -> Entry {
+    pothi
+        .explorer
+        .visible()
+        .find(|entry| entry.path.stem() == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("{name} is listed"))
 }
 
-fn listed(pothi: &Pothi) -> Vec<(String, u16)> {
+/// Clicks the file tree's entry named `name`.
+fn select(pothi: &mut Pothi, name: &str) {
+    let entry = entry_named(pothi, name);
+    send(pothi, Message::EntryClicked(entry));
+}
+
+/// The file tree's rows: each entry's name and depth.
+fn listed(pothi: &Pothi) -> Vec<(String, usize)> {
     pothi
-        .nav
-        .iter()
-        .map(|id| {
-            let text = pothi.nav.text(id).unwrap_or_default().to_owned();
-            (text, pothi.nav.indent(id).unwrap_or_default())
-        })
+        .explorer
+        .visible()
+        .map(|entry| (entry.path.stem().to_owned(), entry.path.depth()))
         .collect()
+}
+
+/// The name of the entry the file tree highlights.
+fn highlighted(pothi: &Pothi) -> Option<&str> {
+    pothi
+        .explorer
+        .highlighted(pothi.session.note())
+        .map(VaultPath::stem)
 }
 
 fn type_text(pothi: &mut Pothi, text: &str) {
@@ -118,9 +129,7 @@ fn ctrl(letter: &str, code: key::Code) -> Message {
 }
 
 /// Renders `element` headless at a desktop size.
-fn simulator(
-    element: Element<'_, Message>,
-) -> Simulator<'_, Message, cosmic::Theme, cosmic::Renderer> {
+fn simulator<M>(element: Element<'_, M>) -> Simulator<'_, M, cosmic::Theme, cosmic::Renderer> {
     Simulator::with_size(
         cosmic::iced::Settings::default(),
         Size::new(800.0, 600.0),
@@ -132,8 +141,8 @@ fn simulator(
 /// libcosmic text input's text through a selector panics (`todo!()` in
 /// its `operation::TextInput::text`), so text search by `find` or `click`
 /// can't be used on a view that holds one.
-fn text_at(
-    ui: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+fn text_at<M>(
+    ui: &mut Simulator<'_, M, cosmic::Theme, cosmic::Renderer>,
     wanted: &str,
 ) -> Option<Rectangle> {
     ui.find(|candidate: Candidate<'_>| match candidate {
@@ -150,7 +159,7 @@ fn text_at(
 /// Presses and releases the left button at `point`. `click(point)` clicks
 /// the centre of the first widget holding the point, which is often a
 /// container.
-fn press_at(ui: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>, point: Point) {
+fn press_at<M>(ui: &mut Simulator<'_, M, cosmic::Theme, cosmic::Renderer>, point: Point) {
     ui.point_at(point);
     ui.simulate([
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
@@ -178,7 +187,7 @@ fn click_button(buttons: Vec<Element<'_, Message>>, index: usize) -> Vec<Message
 fn without_a_path_the_welcome_note_shows_and_no_vault_is_open() {
     let pothi = start(None);
     assert_eq!(pothi.session.document().text(), WELCOME);
-    assert!(pothi.nav_model().is_none());
+    assert!(!pothi.nav_bar_enabled());
     assert_eq!(pothi.title, "Welcome - Pothi");
 }
 
@@ -186,7 +195,7 @@ fn without_a_path_the_welcome_note_shows_and_no_vault_is_open() {
 fn a_folder_opens_as_the_vault_and_lists_its_top_level() {
     let folder = notes();
     let pothi = start(Some(folder.path().to_path_buf()));
-    assert!(pothi.nav_model().is_some());
+    assert!(pothi.nav_bar_enabled());
     assert_eq!(listed(&pothi), [("projects".into(), 0), ("plan".into(), 0)]);
     assert_eq!(pothi.session.document().text(), WELCOME);
 }
@@ -197,8 +206,7 @@ fn a_note_opens_with_its_folder_as_the_vault() {
     let pothi = start(Some(folder.path().join("plan.md")));
     assert_eq!(pothi.session.document().text(), "plan");
     assert_eq!(pothi.title, "\u{2068}plan\u{2069} - Pothi");
-    let active = pothi.nav.active();
-    assert_eq!(pothi.nav.text(active), Some("plan"));
+    assert_eq!(highlighted(&pothi), Some("plan"));
 }
 
 #[test]
@@ -472,13 +480,8 @@ fn text_typed_with_no_note_open_is_discarded_only_when_the_user_says_so() {
 /// Right-clicks the navigation entry named `name`, then picks `action` from
 /// its menu.
 fn from_menu(pothi: &mut Pothi, name: &str, action: EntryAction) {
-    let id = pothi
-        .nav
-        .iter()
-        .find(|&id| pothi.nav.text(id) == Some(name))
-        .unwrap_or_else(|| panic!("{name} is listed"));
-    let task = pothi.on_nav_context(id);
-    drive(pothi, task);
+    let entry = entry_named(pothi, name);
+    send(pothi, Message::EntryMenu(entry));
     send(pothi, Message::Entry(action));
 }
 
@@ -541,7 +544,7 @@ fn a_new_note_from_the_header_is_created_listed_and_opened() {
             ("plan".into(), 0)
         ]
     );
-    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("ideas"));
+    assert_eq!(highlighted(&pothi), Some("ideas"));
 }
 
 #[test]
@@ -615,10 +618,13 @@ fn a_folder_made_from_a_folders_menu_goes_inside_it() {
 fn the_menu_is_offered_and_acts_on_the_entry_right_clicked() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
-    assert!(pothi.nav_context_menu().is_some());
-    // The menu's items render in an overlay that the simulator's search
-    // can't see, so the right-click and the pick are sent as libcosmic
-    // sends them; showing the menu is a manual check.
+    assert!(
+        entry_menu(EntryKind::Folder).len() > entry_menu(EntryKind::Note).len(),
+        "a folder's menu also creates in it"
+    );
+    // The menu's items render in a popup that the simulator's search can't
+    // see, so the right-click and the pick are sent as libcosmic sends
+    // them; showing the menu is a manual check.
     from_menu(&mut pothi, "plan", EntryAction::Rename);
     assert!(
         matches!(form_purpose(&pothi), Some(Purpose::Rename(entry)) if entry.path.as_str() == "plan.md")
@@ -651,7 +657,7 @@ fn renaming_the_open_note_into_a_folder_keeps_it_open() {
         fs::read_to_string(folder.path().join("projects/goals.md")).unwrap(),
         "my plan"
     );
-    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("goals"));
+    assert_eq!(highlighted(&pothi), Some("goals"));
 }
 
 #[test]
@@ -791,7 +797,7 @@ fn new_entries_go_where_the_user_is_working() {
 
     // A clicked folder is selected and highlighted, open or closed.
     select(&mut pothi, "projects");
-    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("projects"));
+    assert_eq!(highlighted(&pothi), Some("projects"));
     send(&mut pothi, Message::NewFolder);
     assert_eq!(form_folder(&pothi), "projects");
     send(&mut pothi, Message::FormCancel);
@@ -802,7 +808,7 @@ fn new_entries_go_where_the_user_is_working() {
 
     // Opening a note moves the selection to it: its folder is used.
     select(&mut pothi, "plan");
-    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("plan"));
+    assert_eq!(highlighted(&pothi), Some("plan"));
     send(&mut pothi, Message::NewNote);
     assert_eq!(form_folder(&pothi), "");
 }
@@ -1333,13 +1339,8 @@ fn clipboard_writes(task: Task<Message>) -> Vec<String> {
 /// Right-clicks the entry named `name` and returns the task its menu's
 /// `action` starts, without running it.
 fn menu_task(pothi: &mut Pothi, name: &str, action: EntryAction) -> Task<Message> {
-    let id = pothi
-        .nav
-        .iter()
-        .find(|&id| pothi.nav.text(id) == Some(name))
-        .unwrap_or_else(|| panic!("{name} is listed"));
-    let task = pothi.on_nav_context(id);
-    drive(pothi, task);
+    let entry = entry_named(pothi, name);
+    send(pothi, Message::EntryMenu(entry));
     pothi.update(Message::Entry(action))
 }
 
@@ -1584,4 +1585,314 @@ fn settings_that_cant_be_used_are_reported_and_the_rest_apply() {
     let pothi = start_with(None, Config::default(), Some("config.toml: bad".into()));
     let error = pothi.session.error().expect("the problem shows");
     assert!(error.contains("config.toml: bad"), "{error}");
+}
+
+/// The file tree as libcosmic shows it, in a simulator.
+fn tree(pothi: &Pothi) -> Simulator<'_, cosmic::Action<Message>, cosmic::Theme, cosmic::Renderer> {
+    simulator(pothi.nav_bar())
+}
+
+/// The app messages a click on the file tree's row named `name` publishes.
+fn click_row(pothi: &Pothi, name: &str) -> Vec<Message> {
+    let mut ui = tree(pothi);
+    let bounds = text_at(&mut ui, name).unwrap_or_else(|| panic!("{name} is listed"));
+    press_at(&mut ui, bounds.center());
+    ui.into_messages()
+        .filter_map(|action| match action {
+            cosmic::Action::App(message) => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_click_on_a_row_opens_its_note_or_its_folder() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let messages = click_row(&pothi, "plan");
+    assert!(matches!(
+        &messages[..],
+        [Message::TreeDrag(TreeDrag::Pressed(pressed)), Message::EntryClicked(clicked)]
+            if pressed.as_str() == "plan.md" && clicked.path.as_str() == "plan.md"
+    ));
+    for message in messages {
+        send(&mut pothi, message);
+    }
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    // A folder can't be linked, so pressing it starts no drag.
+    let messages = click_row(&pothi, "projects");
+    assert!(matches!(
+        &messages[..],
+        [Message::EntryClicked(clicked)] if clicked.path.as_str() == "projects"
+    ));
+    for message in messages {
+        send(&mut pothi, message);
+    }
+    assert_eq!(
+        listed(&pothi),
+        [
+            ("projects".into(), 0),
+            ("old".into(), 1),
+            ("plan".into(), 0)
+        ]
+    );
+    assert_eq!(highlighted(&pothi), Some("projects"));
+}
+
+#[test]
+fn without_a_vault_the_tree_shows_nothing() {
+    let pothi = start(None);
+    let mut ui = tree(&pothi);
+    assert!(text_at(&mut ui, "plan").is_none());
+}
+
+/// Presses the note at `note` in the file tree and moves the pointer far
+/// enough to drag it.
+fn drag(pothi: &mut Pothi, note: &str) {
+    send(
+        pothi,
+        Message::TreeDrag(TreeDrag::Pressed(VaultPath::new(note).unwrap())),
+    );
+    send(pothi, Message::TreeDrag(TreeDrag::Moved(10.0, 10.0)));
+    send(
+        pothi,
+        Message::TreeDrag(TreeDrag::Moved(10.0, 10.0 + crate::link_drag::THRESHOLD)),
+    );
+}
+
+#[test]
+fn a_note_dragged_into_the_open_note_is_linked_where_it_lands() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    drag(&mut pothi, "projects/old.md");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 4))),
+    );
+    assert_eq!(pothi.session.document().text(), "plan[[old]]");
+    assert!(pothi.link_drag.is_none());
+    assert_eq!(pothi.title, "*\u{2068}plan\u{2069} - Pothi");
+    // The release that ended the drop changes nothing more.
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert_eq!(pothi.session.document().text(), "plan[[old]]");
+}
+
+#[test]
+fn the_open_notes_editor_takes_the_drop_only_while_a_note_is_dragged() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let release = |pothi: &Pothi| {
+        let mut ui = simulator(pothi.view());
+        ui.point_at(Point::new(700.0, 28.0));
+        ui.simulate([Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))]);
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Pressed(VaultPath::new("plan.md").unwrap())),
+    );
+    assert!(release(&pothi).is_empty(), "a press is not yet a drag");
+    drag(&mut pothi, "projects/old.md");
+    assert!(matches!(
+        &release(&pothi)[..],
+        [Message::TreeDrag(TreeDrag::Dropped(_))]
+    ));
+}
+
+#[test]
+fn a_press_that_hardly_moves_stays_a_click() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Pressed(
+            VaultPath::new("projects/old.md").unwrap(),
+        )),
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Moved(10.0, 10.0)));
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Moved(12.0, 12.0)));
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 0))),
+    );
+    assert_eq!(pothi.session.document().text(), "plan");
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    assert_eq!(
+        pothi.session.note().map(VaultPath::as_str),
+        Some("projects/old.md")
+    );
+}
+
+#[test]
+fn a_drag_let_go_on_its_own_row_opens_nothing() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    select(&mut pothi, "projects");
+    drag(&mut pothi, "projects/old.md");
+    let old = entry_named(&pothi, "old");
+    send(&mut pothi, Message::EntryClicked(old));
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    assert!(pothi.link_drag.is_none());
+}
+
+#[test]
+fn escape_or_letting_go_elsewhere_ends_a_drag_without_linking() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    drag(&mut pothi, "projects/old.md");
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.link_drag.is_none());
+    drag(&mut pothi, "projects/old.md");
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert!(pothi.link_drag.is_none());
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 0))),
+    );
+    assert_eq!(pothi.session.document().text(), "plan");
+}
+
+#[test]
+fn a_note_dropped_with_no_note_open_links_nothing() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    drag(&mut pothi, "plan.md");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 0))),
+    );
+    assert_eq!(pothi.session.document().text(), WELCOME);
+}
+
+#[test]
+fn the_pointer_is_followed_and_the_release_reported_while_a_note_is_pressed() {
+    let at = Point::new(3.0, 4.0);
+    assert!(matches!(
+        link_drag_pointer(
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            event::Status::Ignored,
+            window::Id::NONE
+        ),
+        Some(Message::TreeDrag(TreeDrag::Moved(3.0, 4.0)))
+    ));
+    assert!(matches!(
+        link_drag_pointer(
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            event::Status::Captured,
+            window::Id::NONE
+        ),
+        Some(Message::TreeDrag(TreeDrag::Released))
+    ));
+    assert!(
+        link_drag_pointer(
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            event::Status::Ignored,
+            window::Id::NONE
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn a_right_click_on_a_row_opens_the_menu_for_that_entry() {
+    let folder = notes();
+    let pothi = start(Some(folder.path().to_path_buf()));
+    let mut ui = tree(&pothi);
+    let bounds = text_at(&mut ui, "plan").expect("plan is listed");
+    ui.point_at(bounds.center());
+    ui.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+    ]);
+    let opened: Vec<_> = ui
+        .into_messages()
+        .filter_map(|action| match action {
+            cosmic::Action::App(Message::EntryMenu(entry)) => Some(entry.path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [VaultPath::new("plan.md").unwrap()]);
+}
+
+#[test]
+fn a_drop_without_a_press_links_nothing() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Dropped(Position::new(0, 0))),
+    );
+    assert_eq!(pothi.session.document().text(), "plan");
+}
+
+/// How many sources Pothi's subscription is built from.
+fn subscription_sources(pothi: &Pothi) -> usize {
+    iced_test::futures::subscription::into_recipes(pothi.subscription()).len()
+}
+
+#[test]
+fn the_pointer_is_listened_to_only_while_a_note_is_pressed() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let resting = subscription_sources(&pothi);
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Pressed(VaultPath::new("plan.md").unwrap())),
+    );
+    assert_eq!(subscription_sources(&pothi), resting + 1);
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert_eq!(subscription_sources(&pothi), resting);
+}
+
+/// The file tree rendered to `path`, with the pointer at `pointer` when
+/// given; returns whether it matches what was rendered there before (the
+/// first render is written, and matches).
+fn tree_matches(pothi: &Pothi, path: &Path, pointer: Option<Point>) -> bool {
+    let mut ui = tree(pothi);
+    if let Some(point) = pointer {
+        ui.point_at(point);
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: point })]);
+    }
+    ui.snapshot(&cosmic::Theme::dark())
+        .expect("the tree renders")
+        .matches_image(path)
+        .expect("the snapshot is compared")
+}
+
+#[test]
+fn the_highlighted_and_the_hovered_rows_are_shaded() {
+    let folder = notes();
+    let images = TempDir::new().unwrap();
+    let plain = images.path().join("plain");
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    assert!(
+        tree_matches(&pothi, &plain, None),
+        "the first render is kept"
+    );
+    let row = {
+        let mut ui = tree(&pothi);
+        text_at(&mut ui, "plan").expect("plan is listed").center()
+    };
+    assert!(
+        !tree_matches(&pothi, &plain, Some(row)),
+        "the hovered row is shaded"
+    );
+    select(&mut pothi, "plan");
+    assert!(
+        !tree_matches(&pothi, &plain, None),
+        "the open note's row is shaded"
+    );
+}
+
+#[test]
+fn with_a_window_the_rows_menus_belong_to_it() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    pothi.core.set_main_window_id(Some(window::Id::unique()));
+    let mut ui = tree(&pothi);
+    assert!(text_at(&mut ui, "plan").is_some());
 }

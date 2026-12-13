@@ -13,6 +13,7 @@ use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::link_drag::{LinkDrag, link_drop};
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
 use crate::note_lookup::Scope;
@@ -22,10 +23,11 @@ use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
+use cosmic::cosmic_theme::palette::WithAlpha;
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key};
 use cosmic::iced::{
-    Alignment, Event, Length, Subscription, clipboard, event, mouse, stream, window,
+    Alignment, Background, Event, Length, Subscription, clipboard, event, mouse, stream, window,
 };
 use cosmic::prelude::*;
 use cosmic::widget::{
@@ -75,14 +77,16 @@ pub(crate) struct Pothi {
     session: Session,
     vault: Option<Vault>,
     explorer: Explorer,
-    nav: nav_bar::Model,
     /// The window title last set, so it is sent only when it changes.
     title: String,
     /// The file dialog showing, if any.
     form: Option<FileForm>,
-    /// The entry last right-clicked in the navigation bar, which its menu
-    /// acts on.
+    /// The entry last right-clicked in the file tree, which its menu acts
+    /// on.
     menu_entry: Option<Entry>,
+    /// A note pressed in the file tree, and dragged once the pointer moves
+    /// far enough to link it in the open note (D45).
+    link_drag: Option<LinkDrag>,
     /// The vault's index as last read; empty until the first read lands.
     index: Arc<Index>,
     /// The quick switcher, while it shows.
@@ -121,6 +125,22 @@ impl menu::Action for EntryAction {
     fn message(&self) -> cosmic::Action<Message> {
         cosmic::Action::App(Message::Entry(*self))
     }
+}
+
+/// The steps of dragging a note from the file tree into the open note to
+/// link it (D46).
+#[derive(Debug, Clone)]
+pub(crate) enum TreeDrag {
+    /// The user pressed a note in the file tree, which may become a drag.
+    Pressed(VaultPath),
+    /// The pointer moved, to this point in the window, while a note was
+    /// pressed.
+    Moved(f32, f32),
+    /// The left button came up, ending any press or drag.
+    Released,
+    /// The user let go of a dragged note over the open note, at this
+    /// position.
+    Dropped(Position),
 }
 
 /// Everything that changes Pothi's state.
@@ -169,8 +189,16 @@ pub(crate) enum Message {
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
     NewFolder,
-    /// A choice from a navigation entry's menu.
+    /// A choice from a file tree entry's menu.
     Entry(EntryAction),
+    /// The user clicked an entry in the file tree: a folder is selected and
+    /// opens or closes, a note opens.
+    EntryClicked(Entry),
+    /// The user right-clicked an entry in the file tree, opening its menu.
+    EntryMenu(Entry),
+    /// A step of pressing and dragging a note from the file tree to link it
+    /// (D46).
+    TreeDrag(TreeDrag),
     /// The name typed in the file dialog.
     FormName(String),
     /// The folder picked in the file dialog, by its place in the list.
@@ -216,10 +244,10 @@ impl cosmic::Application for Pothi {
             session: Session::new(WELCOME),
             vault: None,
             explorer: Explorer::default(),
-            nav: nav_bar::Model::default(),
             title: String::new(),
             form: None,
             menu_entry: None,
+            link_drag: None,
             index: Arc::default(),
             switcher: None,
             links: LinkSuggestions::default(),
@@ -319,86 +347,35 @@ impl cosmic::Application for Pothi {
         Some(bar.into())
     }
 
-    fn nav_model(&self) -> Option<&nav_bar::Model> {
-        self.vault.as_ref().map(|_| &self.nav)
+    fn nav_bar_enabled(&self) -> bool {
+        self.vault.is_some()
     }
 
-    fn nav_context_menu(&self) -> Option<Vec<menu::Tree<cosmic::Action<Message>>>> {
-        // libcosmic shows the menu at the clicked entry's place in this
-        // list, and asserts one menu per entry.
-        let menus = self
-            .nav
-            .iter()
-            .map(|id| {
-                let is_folder = self
-                    .nav
-                    .data::<Entry>(id)
-                    .is_some_and(|entry| entry.kind == EntryKind::Folder);
-                let mut items = Vec::new();
-                if is_folder {
-                    items.push(menu::Item::Button(
-                        fl!("new-note"),
-                        None,
-                        EntryAction::NewNote,
-                    ));
-                    items.push(menu::Item::Button(
-                        fl!("new-folder"),
-                        None,
-                        EntryAction::NewFolder,
-                    ));
-                    items.push(menu::Item::Divider);
-                }
-                items.push(menu::Item::Button(
-                    fl!("open-containing-folder"),
-                    None,
-                    EntryAction::ShowInFolder,
-                ));
-                items.push(menu::Item::Button(
-                    fl!("copy-full-path"),
-                    None,
-                    EntryAction::CopyFullPath,
-                ));
-                items.push(menu::Item::Button(
-                    fl!("copy-relative-path"),
-                    None,
-                    EntryAction::CopyRelativePath,
-                ));
-                items.push(menu::Item::Divider);
-                items.push(menu::Item::Button(fl!("rename"), None, EntryAction::Rename));
-                items.push(menu::Item::Button(
-                    fl!("move-to-trash"),
-                    None,
-                    EntryAction::Trash,
-                ));
-                items
-            })
-            .collect();
-        Some(menu::nav_context(&HashMap::new(), menus))
-    }
-
-    fn on_nav_context(&mut self, id: nav_bar::Id) -> Task<Message> {
-        self.menu_entry = self.nav.data::<Entry>(id).cloned();
-        Task::none()
-    }
-
-    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
-        let Some(entry) = self.nav.data::<Entry>(id).cloned() else {
-            return Task::none();
-        };
-        self.explorer.select(&entry, self.session.note());
-        match entry.kind {
-            EntryKind::Folder => {
-                self.explorer.toggle(entry.path);
-                self.rebuild_nav();
-                Task::none()
-            }
-            EntryKind::Note => {
-                let effect = self.session.request(Intent::Open(entry.path));
-                // Keep the open note selected until the new one has loaded.
-                self.rebuild_nav();
-                self.finish(effect)
-            }
+    /// The file tree, drawn by Pothi in the navigation bar's place so a note
+    /// can be dragged from it into the open note to be linked (D40, D45).
+    /// Each row is a button that opens or selects its entry on a click and
+    /// offers the entry's menu on a right-click; pressing a note's row
+    /// starts watching for a drag.
+    fn nav_bar(&self) -> Element<'_, cosmic::Action<Message>> {
+        if self.vault.is_none() {
+            return cosmic::iced::widget::space().into();
         }
+        let space = cosmic::theme::active().cosmic().spacing;
+        let highlighted = self.explorer.highlighted(self.session.note());
+        let rows = self
+            .explorer
+            .visible()
+            .map(|entry| self.tree_row(entry, highlighted == Some(&entry.path)));
+        let list = widget::column::with_children(rows.collect::<Vec<_>>())
+            .spacing(space.space_xxs)
+            .padding(space.space_xxs);
+        let scroll = widget::scrollable(list)
+            .class(cosmic::style::iced::Scrollable::Minimal)
+            .height(Length::Fill);
+        widget::container(scroll)
+            .height(Length::Fill)
+            .class(cosmic::theme::Container::custom(nav_bar::nav_bar_style))
+            .into()
     }
 
     fn on_app_exit(&mut self) -> Option<Message> {
@@ -406,7 +383,9 @@ impl cosmic::Application for Pothi {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
-        if self.session.prompt().is_some() {
+        if self.link_drag.take().is_some() {
+            Task::none()
+        } else if self.session.prompt().is_some() {
             self.update(Message::Answer(Answer::Cancel))
         } else if self.form.is_some() {
             self.update(Message::FormCancel)
@@ -432,6 +411,11 @@ impl cosmic::Application for Pothi {
             .vault
             .clone()
             .map(|vault| Subscription::run_with(vault, watch_changes));
+        // The pointer is followed only while a note in the tree is pressed.
+        let pointer = self
+            .link_drag
+            .as_ref()
+            .map(|_| event::listen_with(link_drag_pointer));
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
@@ -439,7 +423,8 @@ impl cosmic::Application for Pothi {
                 window::close_requests().map(|_| Message::CloseRequested),
             ]
             .into_iter()
-            .chain(watch),
+            .chain(watch)
+            .chain(pointer),
         )
     }
 
@@ -453,6 +438,17 @@ impl cosmic::Application for Pothi {
             )
             .shortcuts(&self.shortcuts)
             .covered(self.dialog().is_some());
+        // A dragged note can only be linked from an open note (D38).
+        let is_linking = self.session.note().is_some()
+            && self
+                .link_drag
+                .as_ref()
+                .is_some_and(|drag| drag.dragged().is_some());
+        let editor = if is_linking {
+            editor.on_link_drop(|at| Message::TreeDrag(TreeDrag::Dropped(at)))
+        } else {
+            editor
+        };
         match self.session.error() {
             Some(error) => cosmic::iced::widget::column![
                 widget::warning(error).on_close(Message::DismissError),
@@ -495,6 +491,15 @@ impl cosmic::Application for Pothi {
                 return self.open_form(FileForm::new_folder(folder));
             }
             Message::Entry(action) => return self.picked_from_menu(action),
+            Message::EntryClicked(entry) => return self.entry_clicked(entry),
+            Message::EntryMenu(entry) => {
+                self.menu_entry = Some(entry);
+                None
+            }
+            Message::TreeDrag(step) => {
+                self.follow_link_drag(step);
+                None
+            }
             Message::FormName(name) => {
                 if let Some(form) = &mut self.form {
                     form.set_name(name);
@@ -516,11 +521,7 @@ impl cosmic::Application for Pothi {
                 self.scanned(ticket, listing);
                 None
             }
-            Message::Answer(answer) => {
-                let effect = self.session.answer(answer);
-                self.rebuild_nav();
-                effect
-            }
+            Message::Answer(answer) => self.session.answer(answer),
             Message::ChooseFolder => return choose_folder(),
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
             Message::Done(outcome) => return self.work_done(outcome),
@@ -630,39 +631,11 @@ impl Pothi {
                 self.form = None;
                 self.menu_entry = None;
                 let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
-                self.rebuild_nav();
                 return Task::batch([self.rescan(), self.finish(effect)]);
             }
             _ => None,
         };
-        self.rebuild_nav();
         self.finish(effect)
-    }
-
-    /// Lists the visible part of the vault in the navigation bar, with the
-    /// selected folder, else the open note, highlighted.
-    fn rebuild_nav(&mut self) {
-        self.nav.clear();
-        let highlighted = self.explorer.highlighted(self.session.note());
-        for entry in self.explorer.visible() {
-            let icon_name = match entry.kind {
-                EntryKind::Folder if self.explorer.is_expanded(&entry.path) => {
-                    "folder-open-symbolic"
-                }
-                EntryKind::Folder => "folder-symbolic",
-                EntryKind::Note => "text-x-generic-symbolic",
-            };
-            let item = self
-                .nav
-                .insert()
-                .text(entry.path.stem().to_owned())
-                .icon(icon::from_name(icon_name))
-                .indent(u16::try_from(entry.path.depth()).unwrap_or(u16::MAX))
-                .data(entry.clone());
-            if highlighted == Some(&entry.path) {
-                item.activate();
-            }
-        }
     }
 
     /// The question about the open note's text, with its answers.
@@ -789,7 +762,6 @@ impl Pothi {
         if let Some(change) = self.session.take_made_change() {
             self.explorer.follow(&change);
         }
-        self.rebuild_nav();
         let scan = if changed_files {
             self.rescan()
         } else {
@@ -942,7 +914,6 @@ impl Pothi {
                 let tree = self.explorer.tree();
                 self.session
                     .forget_missing(|note| tree.kind_of(note) == Some(EntryKind::Note));
-                self.rebuild_nav();
             }
             Ok(false) => {}
             Err(error) => self.session.fail(error),
@@ -979,6 +950,103 @@ impl Pothi {
             AppCommand::GoBack => Message::Go(Direction::Back),
             AppCommand::GoForward => Message::Go(Direction::Forward),
         }
+    }
+
+    /// Carries out a click on an entry in the file tree: a folder is
+    /// selected and opens or closes, a note opens. A release that ends a
+    /// drag back on the note it started from is no click.
+    fn entry_clicked(&mut self, entry: Entry) -> Task<Message> {
+        if self
+            .link_drag
+            .take()
+            .is_some_and(|drag| drag.dragged().is_some())
+        {
+            return Task::none();
+        }
+        self.explorer.select(&entry, self.session.note());
+        match entry.kind {
+            EntryKind::Folder => {
+                self.explorer.toggle(entry.path);
+                Task::none()
+            }
+            EntryKind::Note => {
+                let effect = self.session.request(Intent::Open(entry.path));
+                self.finish(effect)
+            }
+        }
+    }
+
+    /// Follows a note pressed in the file tree (D45): the press becomes a
+    /// drag once the pointer moves far enough, any release ends it, and a
+    /// drop over the open note links the dragged note there, as one edit
+    /// that undoes in one step.
+    fn follow_link_drag(&mut self, step: TreeDrag) {
+        match step {
+            TreeDrag::Pressed(note) => self.link_drag = Some(LinkDrag::pressed(note)),
+            TreeDrag::Moved(x, y) => {
+                if let Some(drag) = &mut self.link_drag {
+                    drag.moved((x, y));
+                }
+            }
+            TreeDrag::Released => self.link_drag = None,
+            TreeDrag::Dropped(at) => {
+                let drag = self.link_drag.take();
+                let actions = drag
+                    .as_ref()
+                    .and_then(LinkDrag::dragged)
+                    .zip(self.session.note())
+                    .map(|(note, from)| link_drop(note, at, from, &self.index));
+                for action in actions.into_iter().flatten() {
+                    self.edit(action);
+                }
+            }
+        }
+    }
+
+    /// One row of the file tree, in the navigation bar's style: indented
+    /// by depth, with the entry's icon and name, shaded when `is_highlighted`
+    /// or hovered, and the entry's menu on a right-click.
+    fn tree_row(
+        &self,
+        entry: &Entry,
+        is_highlighted: bool,
+    ) -> Element<'_, cosmic::Action<Message>> {
+        let space = cosmic::theme::active().cosmic().spacing;
+        let icon_name = match entry.kind {
+            EntryKind::Folder if self.explorer.is_expanded(&entry.path) => "folder-open-symbolic",
+            EntryKind::Folder => "folder-symbolic",
+            EntryKind::Note => "text-x-generic-symbolic",
+        };
+        let depth = u16::try_from(entry.path.depth()).unwrap_or(u16::MAX);
+        let label = cosmic::iced::widget::row![
+            cosmic::iced::widget::space().width(INDENT * f32::from(depth)),
+            icon::from_name(icon_name).size(16).icon(),
+            text::body(entry.path.stem().to_owned())
+                .wrapping(cosmic::iced::widget::text::Wrapping::None),
+        ]
+        .spacing(space.space_xxs)
+        .align_y(Alignment::Center);
+        let content = widget::container(label)
+            .padding([0, space.space_s])
+            .height(ROW_HEIGHT)
+            .width(Length::Fill)
+            .align_y(Alignment::Center);
+        let mut row = button::custom(content)
+            .padding(0)
+            .width(Length::Fill)
+            .class(row_class(is_highlighted))
+            .on_press(Message::EntryClicked(entry.clone()));
+        if entry.kind == EntryKind::Note {
+            row = row.on_press_down(Message::TreeDrag(TreeDrag::Pressed(entry.path.clone())));
+        }
+        let row = Element::from(row).map(cosmic::Action::App);
+        let mut menu = widget::context_menu(row, Some(entry_menu(entry.kind)))
+            .on_open(cosmic::Action::App(Message::EntryMenu(entry.clone())))
+            .on_surface_action(|action| cosmic::Action::Surface(action.flatten()));
+        if let Some(window) = self.core.main_window_id() {
+            menu = menu.window_id(window);
+        }
+        menu.into()
     }
 
     /// `label` with the first shortcut that runs `command`, for a tooltip:
@@ -1270,6 +1338,97 @@ fn with_tooltip<'a>(
 /// filled. Pothi's own, since the COSMIC icon theme has no such icon;
 /// marked symbolic so it takes the theme's colours.
 const CONTEXT_PANEL_ICON: &[u8] = include_bytes!("../resources/icons/context-panel-symbolic.svg");
+
+/// How far each level of folders indents the file tree's rows, as in
+/// libcosmic's navigation bar.
+const INDENT: f32 = 16.0;
+
+/// The height of a row in the file tree, as in libcosmic's navigation bar.
+const ROW_HEIGHT: f32 = 32.0;
+
+/// The choices in the menu of an entry of `kind` in the file tree.
+fn entry_menu(kind: EntryKind) -> Vec<menu::Tree<cosmic::Action<Message>>> {
+    let mut items = Vec::new();
+    if kind == EntryKind::Folder {
+        items.push(menu::Item::Button(
+            fl!("new-note"),
+            None,
+            EntryAction::NewNote,
+        ));
+        items.push(menu::Item::Button(
+            fl!("new-folder"),
+            None,
+            EntryAction::NewFolder,
+        ));
+        items.push(menu::Item::Divider);
+    }
+    items.extend([
+        menu::Item::Button(
+            fl!("open-containing-folder"),
+            None,
+            EntryAction::ShowInFolder,
+        ),
+        menu::Item::Button(fl!("copy-full-path"), None, EntryAction::CopyFullPath),
+        menu::Item::Button(
+            fl!("copy-relative-path"),
+            None,
+            EntryAction::CopyRelativePath,
+        ),
+        menu::Item::Divider,
+        menu::Item::Button(fl!("rename"), None, EntryAction::Rename),
+        menu::Item::Button(fl!("move-to-trash"), None, EntryAction::Trash),
+    ]);
+    menu::items(&HashMap::new(), items)
+}
+
+/// A file tree row's look, after libcosmic's navigation bar: shaded when
+/// highlighted (the selected folder or the open note), more when hovered
+/// or pressed, in the accent colour while shaded.
+fn row_class(is_highlighted: bool) -> cosmic::theme::Button {
+    let resting = is_highlighted.then_some(0.2);
+    cosmic::theme::Button::Custom {
+        active: Box::new(move |_, theme| row_style(theme, resting)),
+        disabled: Box::new(move |theme| row_style(theme, resting)),
+        hovered: Box::new(|_, theme| row_style(theme, Some(0.3))),
+        pressed: Box::new(|_, theme| row_style(theme, Some(0.25))),
+    }
+}
+
+/// A file tree row's style, with the theme's neutral shade at `shade`
+/// opacity behind it, or none.
+fn row_style(theme: &cosmic::Theme, shade: Option<f32>) -> button::Style {
+    let cosmic = theme.cosmic();
+    let mut style = button::Style::new();
+    style.border_radius = cosmic.corner_radii.radius_m.into();
+    if let Some(alpha) = shade {
+        style.background = Some(Background::Color(
+            cosmic.palette.neutral_5.with_alpha(alpha).into(),
+        ));
+        let accent = cosmic.accent_text_color().into();
+        style.text_color = Some(accent);
+        style.icon_color = Some(accent);
+    }
+    style
+}
+
+/// Follows the pointer while a note in the file tree is pressed, so the
+/// press becomes a drag that links the note (D45), and ends the press when
+/// the left button comes up anywhere.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "event::listen_with takes a fn that receives the event by value"
+)]
+fn link_drag_pointer(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(Message::TreeDrag(TreeDrag::Moved(position.x, position.y)))
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::TreeDrag(TreeDrag::Released))
+        }
+        _ => None,
+    }
+}
 
 /// The mouse's back and forward buttons go back and forward between notes
 /// (D42), as in a browser.

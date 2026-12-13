@@ -17,6 +17,7 @@ mod file_change;
 mod file_form;
 mod fuzzy_match;
 mod i18n;
+mod link_drag;
 mod link_suggestions;
 mod navigation_history;
 mod note_lookup;
