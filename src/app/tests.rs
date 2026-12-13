@@ -2130,28 +2130,45 @@ fn the_tree_tells_when_the_pointer_leaves_it() {
 }
 
 #[test]
-fn the_folder_a_dragged_file_would_move_into_is_shaded() {
+fn a_dragged_file_shows_beside_the_pointer_and_shades_the_folder_it_would_move_into() {
     let folder = notes();
     let images = TempDir::new().unwrap();
     let plain = images.path().join("plain");
+    let held = images.path().join("held");
     let mut pothi = start(Some(folder.path().to_path_buf()));
     assert!(
         tree_matches(&pothi, &plain, None),
         "the first render is kept"
     );
-    drag(&mut pothi, "plan.md");
+    send(
+        &mut pothi,
+        Message::TreeDrag(TreeDrag::Pressed(VaultPath::new("plan.md").unwrap())),
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Moved(10.0, 10.0)));
     assert!(
         tree_matches(&pothi, &plain, None),
-        "a drag alone marks no row"
+        "a press alone shows nothing"
     );
+    drag(&mut pothi, "plan.md");
+    assert!(
+        !tree_matches(&pothi, &plain, None),
+        "the dragged file's name shows beside the pointer"
+    );
+    assert!(tree_matches(&pothi, &held, None));
     let over_projects = row_offset(&pothi, "projects");
     send(
         &mut pothi,
         Message::TreeDrag(TreeDrag::OverRows(over_projects)),
     );
     assert!(
-        !tree_matches(&pothi, &plain, None),
+        !tree_matches(&pothi, &held, None),
         "the folder under the pointer is shaded"
+    );
+    send(&mut pothi, Message::TreeDrag(TreeDrag::LeftTree));
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Released));
+    assert!(
+        tree_matches(&pothi, &plain, None),
+        "letting go takes the name away"
     );
 }
 

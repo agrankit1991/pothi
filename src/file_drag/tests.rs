@@ -175,3 +175,15 @@ fn a_folder_that_has_an_entry_of_that_name_keeps_the_file_out() {
         Some(TreeDrop::Taken(path("projects/pics/old.md")))
     );
 }
+
+#[test]
+fn a_dragged_file_is_held_where_the_pointer_last_was() {
+    let mut drag = FileDrag::pressed(path("plan.md"));
+    assert_eq!(drag.held(), None);
+    drag.moved((100.0, 50.0));
+    assert_eq!(drag.held(), None, "a press is no drag yet");
+    drag.moved((100.0, 50.0 + THRESHOLD));
+    assert_eq!(drag.held(), Some((&path("plan.md"), (100.0, 58.0))));
+    drag.moved((300.0, 200.0));
+    assert_eq!(drag.held(), Some((&path("plan.md"), (300.0, 200.0))));
+}

@@ -13,6 +13,7 @@ mod comparison;
 mod config_file;
 mod destination;
 mod diagnostic_log;
+mod drag_label;
 mod explorer;
 mod file_change;
 mod file_drag;

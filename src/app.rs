@@ -11,6 +11,7 @@ use crate::app_command::{AppCommand, is_known};
 use crate::comparison::{Comparison, Row};
 use crate::config_file::Config;
 use crate::destination::{Destination, destination};
+use crate::drag_label::drag_label;
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
@@ -484,7 +485,13 @@ impl cosmic::Application for Pothi {
         if is_pressed {
             tree = tree.on_exit(cosmic::Action::App(Message::TreeDrag(TreeDrag::LeftTree)));
         }
-        tree.into()
+        // The dragged file's name follows the pointer. It comes after the
+        // tree, so the tree keeps its place in the row and with it its
+        // state.
+        let held = self.file_drag.as_ref().and_then(FileDrag::held);
+        let label =
+            held.map(|(file, (x, y))| drag_label(file.stem(), cosmic::iced::Point::new(x, y)));
+        cosmic::iced::widget::row![tree].push_maybe(label).into()
     }
 
     fn on_app_exit(&mut self) -> Option<Message> {

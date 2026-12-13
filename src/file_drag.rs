@@ -24,6 +24,8 @@ pub(crate) struct FileDrag {
     /// Where the pointer was first seen after the press; the press itself
     /// arrives without a position.
     origin: Option<(f32, f32)>,
+    /// Where the pointer was last seen, in the window.
+    pointer: Option<(f32, f32)>,
     is_dragging: bool,
     /// The folder the pointer is over in the file tree, while it is over
     /// the tree.
@@ -76,6 +78,7 @@ impl FileDrag {
         Self {
             file,
             origin: None,
+            pointer: None,
             is_dragging: false,
             over: None,
         }
@@ -85,6 +88,7 @@ impl FileDrag {
     /// move sets where the drag is measured from, and a move [`THRESHOLD`]
     /// away from there starts the drag. A started drag stays started.
     pub(crate) fn moved(&mut self, to: (f32, f32)) {
+        self.pointer = Some(to);
         match self.origin {
             None => self.origin = Some(to),
             Some((x, y)) => {
@@ -97,6 +101,12 @@ impl FileDrag {
     /// The file being dragged, once the press has become a drag.
     pub(crate) fn dragged(&self) -> Option<&VaultPath> {
         self.is_dragging.then_some(&self.file)
+    }
+
+    /// The file being dragged and where the pointer holds it in the
+    /// window, for showing the file beside the pointer.
+    pub(crate) fn held(&self) -> Option<(&VaultPath, (f32, f32))> {
+        self.dragged().zip(self.pointer)
     }
 
     /// Takes in that the pointer is over `folder` in the file tree.
