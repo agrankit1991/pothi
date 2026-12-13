@@ -1316,3 +1316,125 @@ fn an_editor_without_shortcuts_runs_no_commands_from_the_keyboard() {
         [Action::Insert("x".into())]
     );
 }
+
+/// What an editor taking a link dragged from the app's tree publishes.
+#[derive(Debug, Clone, PartialEq)]
+enum Dragged {
+    Edit(Action),
+    Dropped(Position),
+}
+
+/// An editor over `document` while the app drags a link toward it.
+fn taking_a_link(document: &Document) -> Simulator<'_, Dragged, cosmic::Theme, cosmic::Renderer> {
+    let element: Element<'_, Dragged> = live_preview(document)
+        .on_action(Dragged::Edit)
+        .on_link_drop(Dragged::Dropped)
+        .into();
+    Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+}
+
+/// The pointer moving to `point` and the left button released there, as at
+/// the end of a drag that started outside the editor.
+fn release_at(ui: &mut Simulator<'_, Dragged, cosmic::Theme, cosmic::Renderer>, point: Point) {
+    ui.point_at(point);
+    ui.simulate([
+        Event::Mouse(mouse::Event::CursorMoved { position: point }),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+}
+
+#[test]
+fn a_dragged_link_lands_where_the_button_is_released() {
+    let document = Document::new("first\nsecond");
+    let mut ui = taking_a_link(&document);
+    release_at(&mut ui, Point::new(700.0, row(1)));
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Dragged::Dropped(Position::new(1, 6))]
+    );
+    let mut ui = taking_a_link(&document);
+    release_at(&mut ui, Point::new(17.0, row(0)));
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Dragged::Dropped(Position::new(0, 0))]
+    );
+}
+
+#[test]
+fn a_dragged_link_moving_over_the_editor_or_released_outside_publishes_nothing() {
+    let document = Document::new("first\nsecond");
+    let mut ui = taking_a_link(&document);
+    let over = Point::new(40.0, row(1));
+    ui.point_at(over);
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: over })]);
+    release_at(&mut ui, Point::new(900.0, 700.0));
+    assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn after_a_drop_the_editor_takes_the_keyboard() {
+    let document = Document::new("first");
+    let element: Element<'_, Dragged> = live_preview(&document)
+        .on_action(Dragged::Edit)
+        .on_link_drop(Dragged::Dropped)
+        .shortcuts(&SHORTCUTS)
+        .into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    release_at(&mut ui, Point::new(700.0, row(0)));
+    ui.simulate([press(Named::Enter, Modifiers::empty())]);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [
+            Dragged::Dropped(Position::new(0, 5)),
+            Dragged::Edit(Action::Enter)
+        ]
+    );
+}
+
+#[test]
+fn the_pointer_shows_a_copy_while_a_link_is_dragged_over_the_editor() {
+    let document = Document::new("first\n[[Plan]] here");
+    let mut renderer = headless_renderer();
+    let element: Element<'_, Dragged> = live_preview(&document)
+        .on_action(Dragged::Edit)
+        .on_link_drop(Dragged::Dropped)
+        .into();
+    let mut ui = UserInterface::build(
+        element,
+        SIZE,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    // Over a rendered link, where a click would follow it.
+    let point = Point::new(20.0, row(1));
+    let (state, _) = ui.update(
+        &[Event::Mouse(mouse::Event::CursorMoved { position: point })],
+        mouse::Cursor::Available(point),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    assert!(matches!(
+        state,
+        user_interface::State::Updated {
+            mouse_interaction: mouse::Interaction::Copy,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_mark_shows_where_a_dragged_link_would_land() {
+    let document = Document::new("first\nsecond");
+    let plain = render(&document, "without-drop-mark");
+    let mut ui = taking_a_link(&document);
+    let over = Point::new(40.0, row(1));
+    ui.point_at(over);
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: over })]);
+    let matches = ui
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(&plain)
+        .expect("the snapshot is compared");
+    assert!(!matches, "the mark shows where the link would land");
+}

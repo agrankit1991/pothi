@@ -37,6 +37,8 @@ type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
 pub(crate) const LINE_HEIGHT: f32 = 1.5;
 /// Width of the caret in pixels.
 const CARET_WIDTH: f32 = 1.5;
+/// Width of the mark showing where a dragged link would land.
+const DROP_MARK_WIDTH: f32 = 2.0;
 /// Lines kept laid out beyond the view, above and below, before being dropped.
 const KEEP_BEYOND_VIEW: usize = 200;
 /// How many lines to measure downwards when bringing the caret into view;
@@ -74,6 +76,7 @@ pub struct LivePreview<'a, Message> {
     document: &'a Document,
     on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
     on_follow: Option<Box<dyn Fn(Position) -> Message + 'a>>,
+    on_link_drop: Option<Box<dyn Fn(Position) -> Message + 'a>>,
     suggestions: &'a [Suggestion],
     on_suggestion: Option<Box<dyn Fn(SuggestionEvent) -> Message + 'a>>,
     shortcuts: Option<&'a Shortcuts>,
@@ -91,6 +94,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             document,
             on_action: None,
             on_follow: None,
+            on_link_drop: None,
             suggestions: &[],
             on_suggestion: None,
             shortcuts: None,
@@ -115,6 +119,20 @@ impl<'a, Message> LivePreview<'a, Message> {
     #[must_use]
     pub fn on_follow(mut self, on_follow: impl Fn(Position) -> Message + 'a) -> Self {
         self.on_follow = Some(Box::new(on_follow));
+        self
+    }
+
+    /// Takes a link the app is dragging from its file tree (D45), tracked
+    /// inside the app because the desktop's drag and drop stalls on some
+    /// compositors. While set, a mark follows the pointer over the editor
+    /// to show where the link would land, and releasing the left button
+    /// over the editor publishes `on_link_drop` with the position under the
+    /// pointer and focuses the editor. A release elsewhere publishes
+    /// nothing: the app ends the drag itself. The app sets it only while a
+    /// drag is under way.
+    #[must_use]
+    pub fn on_link_drop(mut self, on_link_drop: impl Fn(Position) -> Message + 'a) -> Self {
+        self.on_link_drop = Some(Box::new(on_link_drop));
         self
     }
 
@@ -629,6 +647,48 @@ impl<'a, Message> LivePreview<'a, Message> {
         link_under(state, index, local)
     }
 
+    /// Follows a link the app is dragging (D45): a move over the editor
+    /// marks where it would land, and a release over the editor publishes
+    /// the drop and focuses the editor. Returns whether the event belonged
+    /// to the drag, so the editor's own handling skips it.
+    fn follow_link_drag(
+        &self,
+        state: &mut State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, Message>,
+    ) -> bool {
+        let Some(on_link_drop) = &self.on_link_drop else {
+            // A drag the app ended while the pointer was away leaves no mark.
+            state.drop_target = None;
+            return false;
+        };
+        let origin = self.text_origin(bounds);
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.drop_target = cursor
+                    .position_over(bounds)
+                    .map(|point| self.position_at(state, point - (origin - Point::ORIGIN)));
+                shell.request_redraw();
+                true
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.drop_target = None;
+                state.is_dragging = false;
+                if let Some(point) = cursor.position_over(bounds) {
+                    let position = self.position_at(state, point - (origin - Point::ORIGIN));
+                    state.is_focused = true;
+                    shell.publish(on_link_drop(position));
+                    shell.capture_event();
+                }
+                shell.request_redraw();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Handles a key press. A shortcut chord (Ctrl, Alt or Super held, or a
     /// function key) runs the editor command it is bound to, is left to the
     /// app when another command has it, and otherwise types its text where
@@ -777,6 +837,10 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         let bounds = layout.bounds();
         let origin = self.text_origin(bounds);
 
+        if self.follow_link_drag(state, event, bounds, cursor, shell) {
+            return;
+        }
+
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(point) = cursor.position_over(bounds) {
@@ -886,6 +950,9 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
             .preedit
             .as_ref()
             .is_some_and(|p| !p.content.is_empty());
+        // A drag cancelled by a key leaves the target behind until the next
+        // event reaches the editor, so only a drag under way draws it.
+        let drop_target = self.on_link_drop.as_ref().and(state.drop_target);
 
         renderer.with_layer(bounds, |renderer| {
             let mut top = text_area.y - state.top.offset;
@@ -971,6 +1038,15 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     );
                 }
 
+                if let Some(target) = drop_target.filter(|target| target.line == index) {
+                    let (corner, height) = caret_in_line(laid, target.byte, &look);
+                    fill(
+                        renderer,
+                        at(Rectangle::new(corner, Size::new(DROP_MARK_WIDTH, height))),
+                        look.link,
+                    );
+                }
+
                 top += laid.height;
                 index += 1;
             }
@@ -1013,6 +1089,9 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         let Some(point) = cursor.position_over(bounds) else {
             return mouse::Interaction::default();
         };
+        if self.on_link_drop.is_some() {
+            return mouse::Interaction::Copy;
+        }
         let state = tree.state.downcast_ref::<State>();
         let origin = self.text_origin(bounds);
         let over_link = laid_line_at(state, point - (origin - Point::ORIGIN))
@@ -1060,6 +1139,8 @@ struct State {
     preedit: Option<input_method::Preedit>,
     /// The suggestion list's selection.
     suggestions: ListState,
+    /// Where a link dragged over the editor would land (D45).
+    drop_target: Option<Position>,
 }
 
 impl State {
