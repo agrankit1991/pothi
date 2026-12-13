@@ -8,6 +8,12 @@ use crate::resolution::{ends_with_parts, last_part, note_path, note_suffix};
 use pothi_markdown::{Link, Outline, outline};
 use pothi_vault::{EntryKind, Tree, Vault, VaultPath};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+
+/// How much of a link's line a backlink shows, in bytes on each side of the
+/// link: enough to read the sentence it sits in.
+const CONTEXT_BEFORE: usize = 80;
+const CONTEXT_AFTER: usize = 120;
 
 /// Every note's outline at one moment, and which note each link points to.
 #[derive(Debug, Default)]
@@ -17,11 +23,21 @@ pub struct Index {
     by_path: HashMap<String, Vec<VaultPath>>,
     /// Notes by their file name (`plan.md`), lowercased.
     by_name: HashMap<String, Vec<VaultPath>>,
-    /// For each note, the links in other notes that point to it, as the
-    /// linking note and the link's position in its outline. Resolved once
-    /// when the index is built, since listing backlinks would otherwise
+    /// For each note, the links in other notes that point to it. Resolved
+    /// once when the index is built, since listing backlinks would otherwise
     /// resolve every link in the vault each time.
-    linked_from: HashMap<VaultPath, Vec<(VaultPath, usize)>>,
+    linked_from: HashMap<VaultPath, Vec<Linked>>,
+}
+
+/// A link that points to another note, as the index keeps it.
+#[derive(Debug)]
+struct Linked {
+    /// The note the link is in.
+    from: VaultPath,
+    /// The link's position in that note's outline.
+    position: usize,
+    /// The link's line, for showing it without reading the note again.
+    context: String,
 }
 
 /// A link in one note that points to another, for a backlinks list.
@@ -31,14 +47,19 @@ pub struct Backlink<'a> {
     pub from: &'a VaultPath,
     /// The link, with its place in that note.
     pub link: &'a Link,
+    /// The line the link sits on, trimmed; a long line is cut to the part
+    /// around the link, with `...` where it was cut.
+    pub context: &'a str,
 }
 
 impl Index {
     /// Indexes `notes`, each a path and its text: the pure core of reading a
     /// vault, also used to index text that is not on disk.
     pub fn new<T: AsRef<str>>(notes: impl IntoIterator<Item = (VaultPath, T)>) -> Self {
+        // In path order, a path given twice keeping its last text.
+        let texts: BTreeMap<VaultPath, T> = notes.into_iter().collect();
         let mut index = Self::default();
-        for (path, text) in notes {
+        for (path, text) in &texts {
             let lower = path.as_str().to_lowercase();
             index
                 .by_name
@@ -46,16 +67,23 @@ impl Index {
                 .or_default()
                 .push(path.clone());
             index.by_path.entry(lower).or_default().push(path.clone());
-            index.notes.insert(path, outline(text.as_ref()));
+            index.notes.insert(path.clone(), outline(text.as_ref()));
         }
-        let mut linked_from: HashMap<VaultPath, Vec<(VaultPath, usize)>> = HashMap::new();
-        for (from, outline) in &index.notes {
+        // Links are resolved once every note is known, since a note listed
+        // later can change where an earlier note's link points. Walking the
+        // notes in path order lists each note's backlinks in that order.
+        let mut linked_from: HashMap<VaultPath, Vec<Linked>> = HashMap::new();
+        for (from, text) in &texts {
+            let Some(outline) = index.notes.get(from) else {
+                continue;
+            };
             for (position, link) in outline.links.iter().enumerate() {
                 if let Some(to) = index.resolve(&link.target, from).filter(|to| *to != from) {
-                    linked_from
-                        .entry(to.clone())
-                        .or_default()
-                        .push((from.clone(), position));
+                    linked_from.entry(to.clone()).or_default().push(Linked {
+                        from: from.clone(),
+                        position,
+                        context: context(text.as_ref(), &link.range),
+                    });
                 }
             }
         }
@@ -123,15 +151,40 @@ impl Index {
             .get(note)
             .into_iter()
             .flatten()
-            .filter_map(|(from, position)| {
-                let (from, outline) = self.notes.get_key_value(from)?;
+            .filter_map(|linked| {
+                let (from, outline) = self.notes.get_key_value(&linked.from)?;
                 Some(Backlink {
                     from,
-                    link: outline.links.get(*position)?,
+                    link: outline.links.get(linked.position)?,
+                    context: &linked.context,
                 })
             })
             .collect()
     }
+}
+
+/// The line of `text` holding `link`, trimmed; a long line keeps about
+/// [`CONTEXT_BEFORE`] bytes before the link and [`CONTEXT_AFTER`] after it,
+/// marked `...` where cut. A range off the text gives an empty context.
+fn context(text: &str, link: &Range<usize>) -> String {
+    let (Some(before), Some(after)) = (text.get(..link.start), text.get(link.end..)) else {
+        return String::new();
+    };
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = after
+        .find('\n')
+        .map_or(text.len(), |newline| link.end + newline);
+    let start = text.floor_char_boundary(link.start.saturating_sub(CONTEXT_BEFORE).max(line_start));
+    let end = text.ceil_char_boundary((link.end + CONTEXT_AFTER).min(line_end));
+    let mut shown = String::new();
+    if start > line_start {
+        shown.push_str("...");
+    }
+    shown.push_str(&text[start..end]);
+    if end < line_end {
+        shown.push_str("...");
+    }
+    shown.trim().to_owned()
 }
 
 /// The best of several notes a target matches: written in `written`'s

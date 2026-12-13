@@ -136,3 +136,58 @@ fn reading_a_vault_indexes_every_note_even_one_that_is_not_text() {
     assert_eq!(index.backlinks(&path("projects/Plan.md")).len(), 1);
     assert_eq!(index.backlinks(&path("Binary.md")).len(), 1);
 }
+
+#[test]
+fn a_backlink_shows_the_line_its_link_is_on() {
+    let index = index(&[
+        ("a.md", "# Title\n  Read [[Plan]] first.  \nlast"),
+        ("b.md", "[[Plan]]"),
+        ("Plan.md", ""),
+    ]);
+    let contexts: Vec<&str> = index
+        .backlinks(&path("Plan.md"))
+        .iter()
+        .map(|backlink| backlink.context)
+        .collect();
+    assert_eq!(contexts, ["Read [[Plan]] first.", "[[Plan]]"]);
+}
+
+#[test]
+fn a_long_line_is_cut_around_the_link() {
+    let before = "word ".repeat(40);
+    let after = "more ".repeat(40);
+    let text = format!("{before}[[Plan]]{after}");
+    let link = before.len()..before.len() + "[[Plan]]".len();
+    let shown = context(&text, &link);
+    assert!(shown.starts_with("..."), "{shown}");
+    assert!(shown.ends_with("..."), "{shown}");
+    assert!(shown.contains("[[Plan]]"));
+    assert!(shown.len() <= CONTEXT_BEFORE + CONTEXT_AFTER + "[[Plan]]".len() + 6);
+}
+
+#[test]
+fn a_cut_never_splits_a_character() {
+    // Each "खा" is six bytes, so a cut at a fixed byte count lands inside one.
+    let text = format!("{}[[Plan]]{}", "खा".repeat(30), "खा".repeat(30));
+    let start = "खा".repeat(30).len();
+    let shown = context(&text, &(start..start + 8));
+    assert!(shown.contains("[[Plan]]"));
+    assert!(
+        shown
+            .trim_matches('.')
+            .chars()
+            .all(|c| "खा[]Plan".contains(c))
+    );
+}
+
+#[test]
+fn a_range_off_the_text_has_no_context() {
+    assert_eq!(context("short", &(3..40)), "");
+}
+
+#[test]
+fn a_path_given_twice_keeps_its_last_text() {
+    let index = index(&[("a.md", "[[Plan]]"), ("a.md", "no links"), ("Plan.md", "")]);
+    assert_eq!(index.backlinks(&path("Plan.md")), [] as [Backlink<'_>; 0]);
+    assert_eq!(resolved(&index, "a", "Plan.md"), Some("a.md"));
+}
