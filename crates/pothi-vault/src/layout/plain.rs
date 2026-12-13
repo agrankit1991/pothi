@@ -3,7 +3,7 @@
 //! The layout of a plain vault: a folder of notes any program can read.
 
 use super::{Layout, Listed, rename_without_replacing};
-use pothi_encryption::EncryptionError;
+use pothi_encryption::{EncryptionError, VaultKey};
 use std::borrow::Cow;
 use std::fs;
 use std::io;
@@ -31,6 +31,10 @@ impl Layout for Plain {
 
     fn place(&self, folder: &Path, name: &str) -> io::Result<PathBuf> {
         Ok(folder.join(name))
+    }
+
+    fn key(&self) -> Option<&VaultKey> {
+        None
     }
 
     fn stored<'a>(

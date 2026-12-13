@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The layout of an encrypted vault (D62): the same tree of folders and
+//! files as its notes, every entry under a random name, with the name its
+//! user gave it sealed inside.
+//!
+//! A file's name travels in its ciphertext with its contents
+//! (`pothi_encryption::SealedFile`). A folder's name is in a small sealed
+//! file inside the folder, [`FOLDER_NAME_FILE`], so it moves with the
+//! folder. Other programs see the tree's shape, sizes and times, and no
+//! name or content.
+//!
+//! Telling a name means opening a file, so each folder's names are kept in
+//! memory once told, and told again only for entries that changed on disk.
+//! Nothing of it is written anywhere.
+
+use super::{Layout, Listed, rename_without_replacing};
+use crate::vault::MAX_STORED_BYTES;
+use pothi_encryption::{EncryptionError, VaultKey};
+use rustix::rand::{GetRandomFlags, getrandom};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The file inside a folder that holds the folder's sealed name. Its form
+/// can never be an entry's random name.
+pub(crate) const FOLDER_NAME_FILE: &str = "folder-name.age";
+
+/// How many letters and digits name an entry on disk: 120 random bits, so
+/// two entries never share a name by chance.
+const NAME_LENGTH: usize = 24;
+
+/// The alphabet of random names (RFC 4648 base32, lowercase): safe on
+/// every file system, whatever its letter case rules.
+const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// The largest folder-name file read: a name and what sealing adds.
+const MAX_NAME_FILE_BYTES: u64 = 64 * 1024;
+
+/// Every entry sits under a random name and every file holds sealed bytes.
+pub(crate) struct Sealed {
+    /// The vault's key, which seals and opens every name and file.
+    key: VaultKey,
+    /// The names told so far, by the folder's path on disk.
+    folders: Mutex<HashMap<PathBuf, Names>>,
+}
+
+/// The entries of one folder whose names have been told.
+#[derive(Debug, Clone, Default)]
+struct Names {
+    /// Each entry by its random name on disk.
+    told: HashMap<String, Told>,
+    /// The random name of the entry each user-given name belongs to.
+    by_name: HashMap<String, String>,
+}
+
+/// One entry's name, with what the file that holds it looked like when it
+/// was read.
+#[derive(Debug, Clone)]
+struct Told {
+    stamp: Stamp,
+    name: String,
+}
+
+/// What tells a file on disk from a later one at the same path: a save or
+/// a rename puts a new file there, with another inode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    inode: u64,
+    length: u64,
+    modified: (i64, i64),
+}
+
+impl Stamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            inode: metadata.ino(),
+            length: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+        }
+    }
+}
+
+impl std::fmt::Debug for Sealed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Sealed")
+    }
+}
+
+impl Sealed {
+    /// The layout of the vault whose files `key` opens.
+    pub(crate) fn new(key: VaultKey) -> Self {
+        Self {
+            key,
+            folders: Mutex::default(),
+        }
+    }
+
+    /// The names told so far. A panic elsewhere while they were held leaves
+    /// them usable: every change to them is one insert or one removal.
+    fn folders(&self) -> MutexGuard<'_, HashMap<PathBuf, Names>> {
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the entry called `name` is in `folder`, going by the names
+    /// told so far.
+    fn known(&self, folder: &Path, name: &str) -> Option<PathBuf> {
+        let folders = self.folders();
+        let disk = folders.get(folder)?.by_name.get(name)?;
+        Some(folder.join(disk))
+    }
+
+    /// The name told for the entry under the random name `disk` in
+    /// `folder`, when the folder was listed since it last changed.
+    fn told(&self, folder: &Path, disk: &std::ffi::OsStr) -> Option<String> {
+        let folders = self.folders();
+        let told = folders.get(folder)?.told.get(disk.to_str()?)?;
+        Some(told.name.clone())
+    }
+
+    /// Makes the next lookup in `folder` list it again.
+    fn forget(&self, folder: &Path) {
+        self.folders().remove(folder);
+    }
+
+    /// The name sealed in the file at `file`, read within `limit` bytes.
+    fn name_in(&self, file: &Path, limit: u64) -> io::Result<String> {
+        Ok(self.opened(file, limit)?.0)
+    }
+
+    /// The name and contents sealed in the file at `file`.
+    fn opened(&self, file: &Path, limit: u64) -> io::Result<(String, Vec<u8>)> {
+        let mut stored = Vec::new();
+        File::open(file)?.take(limit + 1).read_to_end(&mut stored)?;
+        if stored.len() as u64 > limit {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let opened = self.key.open(&stored).map_err(invalid)?;
+        Ok((opened.name, opened.contents))
+    }
+
+    /// Writes `name` and `contents`, sealed, to a temporary file in
+    /// `folder`, synced and ready to be renamed into place.
+    fn written(
+        &self,
+        folder: &Path,
+        name: &str,
+        contents: &[u8],
+    ) -> io::Result<tempfile::NamedTempFile> {
+        let sealed = self.key.seal(name, contents).map_err(invalid)?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".")
+            .suffix(".pothi-tmp")
+            .tempfile_in(folder)?;
+        temporary.write_all(&sealed)?;
+        temporary.as_file().sync_all()?;
+        Ok(temporary)
+    }
+}
+
+impl Layout for Sealed {
+    /// Entries Pothi did not make (any name that is not a random name),
+    /// links, folders with no name file and files this vault's key can't
+    /// open are left out. Of two entries with one name, the first by random
+    /// name is listed.
+    fn entries(&self, folder: &Path) -> io::Result<Vec<Listed>> {
+        let before = self.folders().get(folder).cloned().unwrap_or_default();
+        let mut on_disk: Vec<(String, fs::FileType)> = fs::read_dir(folder)?
+            .flatten()
+            .filter_map(|item| {
+                let disk = item.file_name().to_str()?.to_owned();
+                is_random_name(&disk).then_some((disk, item.file_type().ok()?))
+            })
+            .collect();
+        on_disk.sort_by(|one, other| one.0.cmp(&other.0));
+
+        let mut names = Names::default();
+        let mut listed = Vec::new();
+        for (disk, kind) in on_disk {
+            let path = folder.join(&disk);
+            let (named_in, limit) = if kind.is_dir() {
+                (path.join(FOLDER_NAME_FILE), MAX_NAME_FILE_BYTES)
+            } else if kind.is_file() {
+                (path.clone(), MAX_STORED_BYTES)
+            } else {
+                continue;
+            };
+            let Some(stamp) = fs::symlink_metadata(&named_in)
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .map(|metadata| Stamp::of(&metadata))
+            else {
+                continue;
+            };
+            let name = match before.told.get(&disk) {
+                Some(told) if told.stamp == stamp => told.name.clone(),
+                _ => match self.name_in(&named_in, limit) {
+                    Ok(name) => name,
+                    Err(error) => {
+                        tracing::debug!(
+                            target: "pothi::vault",
+                            "the sealed entry {disk} is left out: {error}"
+                        );
+                        continue;
+                    }
+                },
+            };
+            if names.by_name.contains_key(&name) {
+                tracing::warn!(
+                    target: "pothi::vault",
+                    "the sealed entry {disk} has the name of another in its folder and is left out"
+                );
+                continue;
+            }
+            names.by_name.insert(name.clone(), disk.clone());
+            names.told.insert(
+                disk,
+                Told {
+                    stamp,
+                    name: name.clone(),
+                },
+            );
+            listed.push(Listed { name, path, kind });
+        }
+        self.folders().insert(folder.to_path_buf(), names);
+        Ok(listed)
+    }
+
+    /// A name not among those told is looked for on disk once more before
+    /// it counts as free, since another program may have brought it.
+    fn place(&self, folder: &Path, name: &str) -> io::Result<PathBuf> {
+        if let Some(place) = self.known(folder, name) {
+            return Ok(place);
+        }
+        self.entries(folder)?;
+        match self.known(folder, name) {
+            Some(place) => Ok(place),
+            None => Ok(folder.join(random_name()?)),
+        }
+    }
+
+    fn key(&self) -> Option<&VaultKey> {
+        Some(&self.key)
+    }
+
+    fn stored<'a>(&self, name: &str, contents: &'a [u8]) -> Result<Cow<'a, [u8]>, EncryptionError> {
+        self.key.seal(name, contents).map(Cow::Owned)
+    }
+
+    fn contents(&self, stored: Vec<u8>) -> Result<Vec<u8>, EncryptionError> {
+        Ok(self.key.open(&stored)?.contents)
+    }
+
+    /// A folder that has a name keeps it.
+    fn name_folder(&self, folder: &Path, name: &str) -> io::Result<()> {
+        let placed = self
+            .written(folder, name, b"")?
+            .persist_noclobber(folder.join(FOLDER_NAME_FILE));
+        match placed {
+            Err(error) if error.error.kind() != io::ErrorKind::AlreadyExists => Err(error.error),
+            _ => Ok(()),
+        }
+    }
+
+    /// The entry keeps its random name: it moves first when `folder` is
+    /// another folder, then its sealed name is written again when `name` is
+    /// another name. A failure between the two leaves it moved under its
+    /// old name.
+    fn rename(&self, source: &Path, folder: &Path, name: &str) -> io::Result<()> {
+        let (Some(parent), Some(disk)) = (source.parent(), source.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let metadata = fs::symlink_metadata(source)?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.entries(folder)?;
+        if self
+            .known(folder, name)
+            .is_some_and(|taken| fs::symlink_metadata(taken).is_ok())
+        {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let keeps_its_name = self.told(parent, disk).as_deref() == Some(name);
+        let target = folder.join(disk);
+        if folder != parent {
+            rename_without_replacing(source, &target)?;
+            self.forget(parent);
+        }
+        self.forget(folder);
+        if keeps_its_name {
+            return Ok(());
+        }
+        let renamed = if metadata.is_dir() {
+            self.written(&target, name, b"")?
+                .persist(target.join(FOLDER_NAME_FILE))
+        } else {
+            let (_, contents) = self.opened(&target, MAX_STORED_BYTES)?;
+            let temporary = self.written(folder, name, &contents)?;
+            temporary
+                .as_file()
+                .set_permissions(metadata.permissions())?;
+            temporary.persist(&target)
+        };
+        renamed.map(drop).map_err(|error| error.error)
+    }
+
+    /// The folder's own name file goes with it, and comes back when the
+    /// folder can't be removed after all.
+    fn remove_empty_folder(&self, folder: &Path) -> io::Result<()> {
+        let name_file = folder.join(FOLDER_NAME_FILE);
+        if fs::read_dir(folder)?
+            .flatten()
+            .any(|item| item.file_name() != FOLDER_NAME_FILE)
+        {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        let name = self.name_in(&name_file, MAX_NAME_FILE_BYTES);
+        match fs::remove_file(&name_file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let removed = fs::remove_dir(folder);
+        if removed.is_err()
+            && let Ok(name) = name
+        {
+            self.name_folder(folder, &name).ok();
+        }
+        self.forget(folder);
+        removed
+    }
+}
+
+/// Whether `name` has the form of an entry's random name.
+fn is_random_name(name: &str) -> bool {
+    name.len() == NAME_LENGTH && name.bytes().all(|byte| ALPHABET.contains(&byte))
+}
+
+/// A new random name for an entry, from the operating system's random
+/// numbers.
+fn random_name() -> io::Result<String> {
+    let mut random = [0_u8; NAME_LENGTH];
+    let mut filled = 0;
+    while filled < random.len() {
+        filled += getrandom(&mut random[filled..], GetRandomFlags::empty())?;
+    }
+    Ok(random
+        .iter()
+        .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
+        .collect())
+}
+
+/// An encryption failure as an I/O failure: the file's bytes are not what
+/// this vault's key seals.
+fn invalid(error: EncryptionError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+#[cfg(test)]
+mod tests;

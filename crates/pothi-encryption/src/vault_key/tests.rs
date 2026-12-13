@@ -171,7 +171,7 @@ fn the_recovery_key_unlocks_the_key_and_no_other_does() {
 }
 
 #[test]
-fn a_file_is_sealed_with_its_path_and_opened_whole() {
+fn a_file_is_sealed_with_its_name_and_opened_whole() {
     let key = VaultKey::generate();
     let contents = "# Plan\n\nनमस्ते\n".repeat(20_000);
     let sealed = key.seal("projects/Plan.md", contents.as_bytes()).unwrap();
@@ -179,10 +179,10 @@ fn a_file_is_sealed_with_its_path_and_opened_whole() {
     let text = String::from_utf8_lossy(&sealed);
     assert!(
         !text.contains("Plan"),
-        "neither the path nor the text shows"
+        "neither the name nor the text shows"
     );
     let opened = key.open(&sealed).unwrap();
-    assert_eq!(opened.path, "projects/Plan.md");
+    assert_eq!(opened.name, "projects/Plan.md");
     assert_eq!(opened.contents, contents.as_bytes());
     assert_ne!(
         sealed,
@@ -190,7 +190,7 @@ fn a_file_is_sealed_with_its_path_and_opened_whole() {
         "the same file seals differently each time"
     );
     let empty = key.open(&key.seal("", b"").unwrap()).unwrap();
-    assert_eq!((empty.path.as_str(), empty.contents.len()), ("", 0));
+    assert_eq!((empty.name.as_str(), empty.contents.len()), ("", 0));
 }
 
 #[test]

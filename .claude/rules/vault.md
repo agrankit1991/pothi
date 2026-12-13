@@ -8,11 +8,11 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-13 (the layout seam, D62).
+> - **Last updated:** 2026-12-13 (the sealed layout and encrypted vaults, D62).
 
 ## Layout (D62)
 
-- **The vault's rules are written once, over disk paths; a `Layout` is the only thing that differs between kinds of vault** (`layout.rs`, a Strategy): under which name an entry sits in its folder (`place`, `entries`, `rename`, `name_folder`, `remove_empty_folder`) and which bytes its file holds (`stored`, `contents`). `Plain` keeps both as they are.
+- **The vault's rules are written once, over disk paths; a `Layout` is the only thing that differs between kinds of vault** (`layout.rs`, a Strategy): under which name an entry sits in its folder (`place`, `entries`, `rename`, `name_folder`, `remove_empty_folder`) and which bytes its file holds (`stored`, `contents`). `Plain` keeps both as they are; `Sealed` keeps both sealed with the vault's key (`key`, which a plain vault lacks).
 - No vault code joins a name onto a folder or reads a note's bytes itself: a name becomes a disk path through `layout.place` (`Vault::on_disk` for a whole `VaultPath`), a listing comes from `layout.entries`, and bytes pass through `layout.stored` on the way to disk and `layout.contents` on the way back.
 - `place` gives where an entry is or, when the name is free, where a new one goes, so reads find nothing at a free name and creates that refuse to replace (`create_new`, `persist_noclobber`, `create_dir`) fail at a taken one. The checks on disk paths (canonical, inside the vault, never through a link) stay the vault's and apply to every layout.
 - A fingerprint is of what a file holds (`contents`), never of the bytes a layout stores, so it means the same in every kind of vault.
@@ -55,16 +55,17 @@ paths:
 - **Same safety as notes:** every folder from the vault down is checked to be a real folder, never a link (`Symlink`, `NotAFolder`), and the vault folder must still resolve where it was opened; folders are made `0700`, versions written atomically as `0600` and never replace another (a clash takes the next free millisecond). Reading a version refuses links, non-files and non-UTF-8.
 - **Renames move history:** `rename` moves the versions of the note, or of every note in a folder, to the new path; when the new path already has versions, the two histories join, and entries that would replace another stay where they were. The merge walks folders with a list, never recursion. Trashed and deleted notes keep their versions.
 
-## Encrypted vault folders (D61)
+## Encrypted vaults (D62)
 
-The layout below is the first, flat one. D62 (user, 2026-12-13) replaces it with the notes' own folder tree under random names; until `SealedFolder` is rebuilt, these rules describe the code as it is.
-
-- **Layout:** `vault-key.age` (its presence marks an encrypted vault), `vault-key.recovery.age`, and `files/<24 letters and digits>.age`, one sealed file each. `SealedFolder` is the only code that reads or writes them; all encryption is `pothi-encryption`'s (`.claude/rules/encryption.md`).
-- **Made only in a new or empty folder** (`NotEmpty` otherwise), folders `0700`, files `0600`, the key file last: a crash before it leaves a folder Pothi takes for no vault.
-- **Same write safety as notes:** a temporary file in the same folder, synced, renamed into place; `add` never replaces (`persist_noclobber`), `replace` checks the file on disk last, by the ciphertext's fingerprint (`Changed`, `Deleted`).
-- **Checked at the moment of use:** the vault folder must still resolve where it was opened, `files` must be a real folder, and a sealed file a regular file; links are refused, never followed. Reads are bounded (`MAX_SEALED_BYTES`, 64 KiB for a key file).
-- **Random names only.** Errors and log records name a sealed file by its random name, never by the path sealed inside: the log must not name an encrypted vault's notes (D52). `names` lists only files named like sealed files and leaves everything else alone.
-- **Dropping a `SealedFolder` forgets the key**, which is how a vault locks. Nothing caches a key, a password or plaintext on disk.
+- **On disk:** `<folder>/vault-key.age` (its presence marks an encrypted vault), `<folder>/vault-key.recovery.age`, and `<folder>/files/`, the vault's entries. `encrypted_folder.rs` is the only code that reads or writes the key files; `Vault::folder()` is what the user opened and `Vault::root()` the `files` folder. All encryption is `pothi-encryption`'s (`.claude/rules/encryption.md`).
+- **The same tree under random names** (`layout/sealed.rs`): every file and folder under `files/` is named with 24 random letters and digits (lowercase base32, 120 bits, no extension). A file's own name is sealed in its ciphertext with its contents; a folder's is in `folder-name.age` inside it, a sealed file with no contents. Other programs see the tree's shape, sizes and times; no name and no contents.
+- **Made only in a new or empty folder** (`NotEmpty` otherwise), the vault folder and `files` `0700`, key files `0600`, the key file last: a crash before it leaves a folder Pothi takes for no vault. Folders made inside later get the system's default mode, as in a plain vault; the vault folder keeps other users out.
+- **`Vault::open` refuses an encrypted folder** (`Encrypted`); `Vault::unlock` and `Vault::recover` open it, and the vault they give keeps every rule above, because it is the same code on another layout. `files` must be a real folder when unlocked, never a link.
+- **Names are told by opening files, and kept in memory only.** `Sealed` keeps each folder's names once told and tells one again only when its file changed on disk (inode, length or modification time). A name not among them is looked for on disk once more before it counts as free. Nothing of this is written anywhere.
+- **Only what this vault sealed is listed:** anything not named like an entry, links, folders without a readable name file, and files the vault's key can't open are left out. Of two entries with one name the first by random name is listed and the other logged by its random name.
+- **A rename keeps the random name:** the entry moves first when the folder changes, then its sealed name is written again when the name changes (a file is sealed anew and replaced in one rename; a folder gets a new name file). A failure between the two leaves it moved under its old name; nothing is lost. A name the target folder already has is refused before anything moves.
+- **The log never names an encrypted vault's notes** (D52): `Vault::warn` records what went wrong without its subject (`VaultError::without_subject`), and the layout logs entries by their random names. Errors returned to the app still carry vault paths, for showing to the user; the app must not log them for an encrypted vault (`Vault::is_encrypted`).
+- **Dropping the vault and every clone of it forgets the key**, which is how a vault locks. Nothing caches a key, a password or plaintext on disk.
 - Tests lock keys with `Stretching::Minimal`; only the timing probe (`cargo bench -p pothi-vault`) uses the full cost.
 
 ## Watching

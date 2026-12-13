@@ -7,9 +7,9 @@
 //! [`Layout`] is the one thing that differs between kinds of vault: under
 //! which name an entry sits in its folder, and which bytes its file holds.
 //! It is a Strategy: [`Plain`] keeps each entry under its own name with its
-//! own bytes, and an encrypted vault's layout keeps both sealed.
+//! own bytes, and [`Sealed`], an encrypted vault's layout, keeps both sealed.
 
-use pothi_encryption::EncryptionError;
+use pothi_encryption::{EncryptionError, VaultKey};
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
 use std::borrow::Cow;
@@ -19,8 +19,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod plain;
+mod sealed;
 
 pub(crate) use plain::Plain;
+pub(crate) use sealed::Sealed;
 
 /// An entry of a folder as a layout lists it.
 #[derive(Debug, Clone)]
@@ -53,6 +55,11 @@ pub(crate) trait Layout: fmt::Debug + Send + Sync {
     ///
     /// When the layout must list `folder` to tell and can't.
     fn place(&self, folder: &Path, name: &str) -> io::Result<PathBuf>;
+
+    /// The key that seals this vault's names and files, when it has one. A
+    /// vault with a key keeps its entries' names secret: they belong in no
+    /// log record.
+    fn key(&self) -> Option<&VaultKey>;
 
     /// The bytes that go on disk for a file called `name` that holds
     /// `contents`.

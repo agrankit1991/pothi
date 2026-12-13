@@ -30,8 +30,11 @@ pub(crate) const MAX_STORED_BYTES: u64 = MAX_IMAGE_BYTES + 1024 * 1024;
 /// Two vaults are equal when they are the same folder.
 #[derive(Debug, Clone)]
 pub struct Vault {
-    /// The folder the vault's entries are in, canonical: absolute, with
-    /// links resolved.
+    /// The folder the user opened, canonical: absolute, with links
+    /// resolved.
+    folder: PathBuf,
+    /// The folder the vault's entries are in, canonical too: `folder`
+    /// itself, or a folder inside it in an encrypted vault.
     root: PathBuf,
     /// How entries are named and stored in that folder.
     layout: Arc<dyn Layout>,
@@ -83,26 +86,42 @@ pub struct Note {
 }
 
 impl Vault {
-    /// Opens `folder` as a vault.
+    /// Opens `folder` as a plain vault: a folder of notes any program can
+    /// read.
     ///
     /// # Errors
     ///
     /// [`VaultError::Io`] when the folder can't be resolved (it is missing,
-    /// say), and [`VaultError::NotAFolder`] when it is a file.
+    /// say); [`VaultError::NotAFolder`] when it is a file; and
+    /// [`VaultError::Encrypted`] when it is an encrypted vault
+    /// ([`is_encrypted_at`](Self::is_encrypted_at)), which
+    /// [`unlock`](Self::unlock) opens.
     pub fn open(folder: &Path) -> Result<Self, VaultError> {
         let shown = folder.display().to_string();
         let root = fs::canonicalize(folder).map_err(|source| VaultError::io(&shown, source))?;
-        if root.is_dir() {
+        if !root.is_dir() {
+            Err(VaultError::NotAFolder(shown))
+        } else if Self::is_encrypted_at(&root) {
+            Err(VaultError::Encrypted(shown))
+        } else {
             Ok(Self {
+                folder: root.clone(),
                 root,
                 layout: Arc::new(Plain),
             })
-        } else {
-            Err(VaultError::NotAFolder(shown))
         }
     }
 
-    /// The vault folder: absolute, with links resolved.
+    /// The folder the user opened as this vault: absolute, with links
+    /// resolved. It is what names the vault, to reopen it or show where it
+    /// is.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The folder the vault's entries are in on disk: [`folder`](Self::folder)
+    /// itself in a plain vault, a folder inside it in an encrypted one.
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
@@ -114,8 +133,23 @@ impl Vault {
     pub fn locate(&self, file: &Path) -> Option<VaultPath> {
         let real = fs::canonicalize(file).ok()?;
         let relative = real.strip_prefix(&self.root).ok()?;
-        let parts: Option<Vec<&str>> = relative.iter().map(|part| part.to_str()).collect();
-        VaultPath::new(&parts?.join("/")).ok()
+        let mut folder = self.root.clone();
+        let mut names = Vec::new();
+        for part in relative {
+            let on_disk = folder.join(part);
+            let listed = self.layout.entries(&folder).ok()?;
+            names.push(listed.into_iter().find(|item| item.path == on_disk)?.name);
+            folder = on_disk;
+        }
+        VaultPath::new(&names.join("/")).ok()
+    }
+
+    /// Where the entry at `path` is on disk, or would be, for showing it in
+    /// the file manager or copying its path; `None` when the vault can't
+    /// tell. In an encrypted vault it is a path of random names.
+    #[must_use]
+    pub fn disk_path(&self, path: &VaultPath) -> Option<PathBuf> {
+        self.on_disk(path).ok()
     }
 
     /// Lists the vault's folders and markdown notes.
@@ -315,9 +349,10 @@ impl Vault {
         if existing.is_some()
             && let Err(error) = self.keep_replaced(path, &target, text, keep == Keep::Always)
         {
-            tracing::warn!(
-                target: "pothi::vault",
-                "{path}: the text this save replaces was not kept as a version: {error}"
+            self.warn(
+                path,
+                "the text this save replaces was not kept as a version",
+                &error,
             );
         }
 
@@ -445,10 +480,7 @@ impl Vault {
         sync_folder(&source_folder);
         sync_folder(&target_folder);
         if let Err(error) = self.move_versions(from, to) {
-            tracing::warn!(
-                target: "pothi::vault",
-                "the versions of {from} stay under its old path: {error}"
-            );
+            self.warn(from, "its versions stay under its old path", &error);
         }
         Ok(())
     }
@@ -513,6 +545,18 @@ impl Vault {
             return Err(VaultError::NotAFile(path.to_string()));
         }
         Ok(file)
+    }
+
+    /// Records that `what` happened to the entry at `path` because of
+    /// `error`, without stopping the work it happened in. An encrypted
+    /// vault's record names neither the entry nor any other.
+    fn warn(&self, path: &VaultPath, what: &str, error: &VaultError) {
+        if self.is_encrypted() {
+            let reason = error.without_subject();
+            tracing::warn!(target: "pothi::vault", "an encrypted vault's entry: {what}: {reason}");
+        } else {
+            tracing::warn!(target: "pothi::vault", "{path}: {what}: {error}");
+        }
     }
 
     /// What the file at `file` on disk holds, for the note at `path`.
@@ -581,6 +625,7 @@ fn io_at(path: &VaultPath) -> impl FnOnce(io::Error) -> VaultError + '_ {
     move |source| VaultError::io(path.as_str(), source)
 }
 
+mod encrypted;
 mod versions;
 
 pub use versions::NoteVersion;

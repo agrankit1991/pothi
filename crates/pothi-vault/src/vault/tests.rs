@@ -73,6 +73,10 @@ impl Layout for Faulty {
         Plain.place(folder, name)
     }
 
+    fn key(&self) -> Option<&pothi_encryption::VaultKey> {
+        Plain.key()
+    }
+
     fn stored<'a>(
         &self,
         name: &str,
@@ -110,6 +114,7 @@ impl Layout for Faulty {
 /// `vault`'s folder through a layout with `fault`.
 pub(super) fn faulty(vault: &Vault, fault: Fault) -> Vault {
     Vault {
+        folder: vault.folder.clone(),
         root: vault.root.clone(),
         layout: Arc::new(Faulty(fault)),
     }

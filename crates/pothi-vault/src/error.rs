@@ -73,12 +73,19 @@ pub enum VaultError {
     /// something; Pothi never mixes a vault into other files.
     #[error("{0} is not empty")]
     NotEmpty(String),
+    /// The folder to open as a plain vault is an encrypted one, which opens
+    /// with its password.
+    #[error("{0} is an encrypted vault")]
+    Encrypted(String),
+    /// A password was to be set on a plain vault, which has none.
+    #[error("{0} is not an encrypted vault")]
+    NotEncrypted(String),
     /// A key or file of an encrypted vault could not be unlocked, opened or
-    /// sealed. `name` is the key file's name or the sealed file's random
-    /// name, never the note's path.
+    /// sealed. `name` is the key file's name or the note's path in the
+    /// vault.
     #[error("{name}: {source}")]
     Encryption {
-        /// The file's name on disk.
+        /// The key file's name, or the vault-relative path.
         name: String,
         /// What went wrong.
         #[source]
@@ -119,6 +126,39 @@ impl VaultError {
         )
     }
 
+    /// What went wrong, without naming what it happened to: for a log
+    /// record about an encrypted vault, whose notes' names are secret.
+    #[must_use]
+    pub fn without_subject(&self) -> String {
+        let shown = self.to_string();
+        let rest = shown.strip_prefix(self.subject()).unwrap_or(&shown);
+        rest.trim_start_matches([':', ' ']).to_owned()
+    }
+
+    /// The path or name the message opens with.
+    fn subject(&self) -> &str {
+        match self {
+            Self::NotAFolder(subject)
+            | Self::OutsideVault(subject)
+            | Self::Symlink(subject)
+            | Self::NotAFile(subject)
+            | Self::ReadOnly(subject)
+            | Self::Changed(subject)
+            | Self::Deleted(subject)
+            | Self::Exists(subject)
+            | Self::IntoItself(subject)
+            | Self::NotText(subject)
+            | Self::TooLarge(subject)
+            | Self::NotEmpty(subject)
+            | Self::Encrypted(subject)
+            | Self::NotEncrypted(subject)
+            | Self::Trash { path: subject, .. }
+            | Self::Encryption { name: subject, .. }
+            | Self::Io { path: subject, .. } => subject,
+            Self::Watch(_) => "",
+        }
+    }
+
     /// Wraps an I/O failure on `path` with the path for the message.
     pub(crate) fn io(path: impl Into<String>, source: io::Error) -> Self {
         Self::Io {
@@ -127,3 +167,6 @@ impl VaultError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

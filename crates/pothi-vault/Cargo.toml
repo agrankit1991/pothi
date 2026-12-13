@@ -24,7 +24,9 @@ tracing = "0.1"
 # A rename that refuses to replace an existing file (`renameat2` with
 # `RENAME_NOREPLACE`), so renaming or moving a note never overwrites
 # another. Already in the build through tempfile and libcosmic.
-rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+# Its `rand` feature reads the operating system's random numbers, for the
+# random names of an encrypted vault's entries (D62); it adds no crate.
+rustix = { version = "1.1", default-features = false, features = ["fs", "rand", "std"] }
 # The desktop's trash (the freedesktop.org Trash specification), so a note
 # deleted in Pothi can still be restored. MIT; adds only itself and
 # `urlencoding` to the build, and its Linux code was read before use
@@ -46,5 +48,5 @@ tempfile = "3.27"
 # Timing probe: a plain program (no bench harness, so stable Rust runs it)
 # that prints measurements. `cargo bench -p pothi-vault` builds it optimised.
 [[bench]]
-name = "sealed_folder"
+name = "encrypted_vault"
 harness = false

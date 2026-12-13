@@ -99,19 +99,19 @@ impl VaultKey {
         Self::from_identity_file(&key)
     }
 
-    /// Encrypts one file of the vault: `contents`, with `path` (where the
-    /// file belongs in the vault) inside the ciphertext, since the file on
-    /// disk has a random name. Every call gives different bytes.
+    /// Encrypts one file of the vault: `contents`, with `name` (what the
+    /// file's user calls it) inside the ciphertext, since the file on disk
+    /// has a random name. Every call gives different bytes.
     ///
     /// # Errors
     ///
     /// [`EncryptionError::Sealing`] when encrypting fails.
-    pub fn seal(&self, path: &str, contents: &[u8]) -> Result<Vec<u8>, EncryptionError> {
-        let plaintext = Zeroizing::new(SealedFile::plaintext(path, contents));
+    pub fn seal(&self, name: &str, contents: &[u8]) -> Result<Vec<u8>, EncryptionError> {
+        let plaintext = Zeroizing::new(SealedFile::plaintext(name, contents));
         encrypt(&self.identity.to_public(), &plaintext)
     }
 
-    /// Decrypts a file [`seal`](Self::seal) made, giving back its path and
+    /// Decrypts a file [`seal`](Self::seal) made, giving back its name and
     /// contents. The whole file is checked: bytes changed or cut off
     /// anywhere fail.
     ///

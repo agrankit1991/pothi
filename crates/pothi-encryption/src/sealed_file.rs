@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! What one encrypted file of a vault holds once opened, and how that is
-//! laid out before encryption. An encrypted vault's files have random
-//! names (D56), so each carries its own path inside its ciphertext.
+//! laid out before encryption. An encrypted vault's files and folders have
+//! random names on disk (D62), so each carries its own name inside its
+//! ciphertext.
 
 use crate::error::EncryptionError;
 
@@ -10,24 +11,25 @@ use crate::error::EncryptionError;
 /// version, so a later layout can be told from this one.
 const HEADER: &str = "pothi-file 1 ";
 
-/// One file of an encrypted vault, decrypted: where it belongs in the
-/// vault and what it holds.
+/// One file of an encrypted vault, decrypted: what its user called it and
+/// what it holds.
 ///
 /// Before encryption it is laid out as text a person recovering a note
 /// with `rage` can read: a line `pothi-file 1 <n>`, where `n` is the
-/// path's length in bytes, then the path, a line break, and the contents.
+/// name's length in bytes, then the name, a line break, and the contents.
 #[derive(PartialEq, Eq)]
 pub struct SealedFile {
-    /// The file's path within its vault, as the vault names it.
-    pub path: String,
+    /// The name the entry has in its folder, such as `Plan.md`. A folder's
+    /// name is sealed the same way, with no contents.
+    pub name: String,
     /// The file's bytes: a note's text, an image, a version.
     pub contents: Vec<u8>,
 }
 
 impl SealedFile {
-    /// The bytes to encrypt for a file at `path` holding `contents`.
-    pub(crate) fn plaintext(path: &str, contents: &[u8]) -> Vec<u8> {
-        let start = format!("{HEADER}{}\n{path}\n", path.len());
+    /// The bytes to encrypt for a file called `name` holding `contents`.
+    pub(crate) fn plaintext(name: &str, contents: &[u8]) -> Vec<u8> {
+        let start = format!("{HEADER}{}\n{name}\n", name.len());
         let mut plaintext = Vec::with_capacity(start.len() + contents.len());
         plaintext.extend_from_slice(start.as_bytes());
         plaintext.extend_from_slice(contents);
@@ -54,23 +56,23 @@ impl SealedFile {
             .and_then(|digits| digits.parse().ok())
             .ok_or(EncryptionError::Damaged)?;
         let rest = &rest[line_end + 1..];
-        let path = rest
+        let name = rest
             .get(..length)
-            .and_then(|path| std::str::from_utf8(path).ok())
+            .and_then(|name| std::str::from_utf8(name).ok())
             .ok_or(EncryptionError::Damaged)?;
         let contents = rest
             .get(length..)
             .and_then(|after| after.strip_prefix(b"\n"))
             .ok_or(EncryptionError::Damaged)?;
         Ok(Self {
-            path: path.to_owned(),
+            name: name.to_owned(),
             contents: contents.to_vec(),
         })
     }
 }
 
 impl std::fmt::Debug for SealedFile {
-    /// Names the file's size only: its path and contents are a note's.
+    /// Names the file's size only: its name and contents are a note's.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "SealedFile({} bytes)", self.contents.len())
     }

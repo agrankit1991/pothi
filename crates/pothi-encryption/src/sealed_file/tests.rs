@@ -15,24 +15,24 @@ fn a_file_is_laid_out_as_readable_text_and_read_back() {
     assert_eq!(
         SealedFile::read(&plaintext),
         Ok(SealedFile {
-            path: "projects/Plan.md".to_owned(),
+            name: "projects/Plan.md".to_owned(),
             contents: b"# Plan\ntext".to_vec(),
         })
     );
 }
 
 #[test]
-fn any_path_and_any_bytes_survive() {
-    for (path, contents) in [
+fn any_name_and_any_bytes_survive() {
+    for (name, contents) in [
         ("", &b""[..]),
         ("a\nb/नोट.md", &b"\n\n"[..]),
         ("image.png", &[0, 255, 10, 13, 0][..]),
         ("12\n34", &b"pothi-file 1 3\nabc\n"[..]),
     ] {
-        let read = SealedFile::read(&SealedFile::plaintext(path, contents)).unwrap();
+        let read = SealedFile::read(&SealedFile::plaintext(name, contents)).unwrap();
         assert_eq!(
-            (read.path.as_str(), read.contents.as_slice()),
-            (path, contents)
+            (read.name.as_str(), read.contents.as_slice()),
+            (name, contents)
         );
     }
 }
@@ -66,7 +66,7 @@ fn anything_laid_out_another_way_is_damaged() {
 #[test]
 fn a_sealed_file_prints_its_size_only() {
     let file = SealedFile {
-        path: "secret/name.md".to_owned(),
+        name: "secret/name.md".to_owned(),
         contents: b"secret text".to_vec(),
     };
     assert_eq!(format!("{file:?}"), "SealedFile(11 bytes)");

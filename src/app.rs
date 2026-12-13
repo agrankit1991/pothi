@@ -845,7 +845,7 @@ impl Pothi {
             return Task::none();
         };
         let place = LastPlace {
-            vault: vault.root().to_path_buf(),
+            vault: vault.folder().to_path_buf(),
             note: self.session.note().cloned(),
         };
         if self.place_kept.as_ref() == Some(&place) {
@@ -1003,13 +1003,18 @@ impl Pothi {
             EntryAction::Rename => FileForm::rename(entry),
             EntryAction::Trash => FileForm::trash(entry),
             EntryAction::ShowInFolder => {
-                return self.vault.as_ref().map_or_else(Task::none, |vault| {
-                    show_in_folder(vault.root().join(entry.path.as_str()))
-                });
+                let on_disk = self
+                    .vault
+                    .as_ref()
+                    .and_then(|vault| vault.disk_path(&entry.path));
+                return on_disk.map_or_else(Task::none, show_in_folder);
             }
             EntryAction::CopyFullPath => {
-                return self.vault.as_ref().map_or_else(Task::none, |vault| {
-                    let full = vault.root().join(entry.path.as_str());
+                let on_disk = self
+                    .vault
+                    .as_ref()
+                    .and_then(|vault| vault.disk_path(&entry.path));
+                return on_disk.map_or_else(Task::none, |full| {
                     clipboard::write(full.to_string_lossy().into_owned())
                 });
             }

@@ -5,7 +5,7 @@
 > - **Why it exists:** the user wants notes that other programs on the same account can't read (AI agents with file access, malware) while trusting the machine against physical access (2026-12-13). Plain vaults stay as they are (D1).
 > - **Environment:** Arch Linux, Hyprland now and COSMIC later. `kernel.yama.ptrace_scope` is 1 and swap is zram only, in memory (both checked 2026-12-13); the disk is not encrypted. Crate versions below were looked up on crates.io on 2026-12-13.
 > - **How we got here:** D52 settled a vault that only Pothi reads after its password, with plaintext only in Pothi's memory. Rejected there: full-disk encryption alone, encrypted notes inside plain vaults, a folder mounted through FUSE, and post-quantum public-key encryption at the time. Looking at formats on 2026-12-13 found that the `age` crate 0.13.0 has native post-quantum keys (`age1pq`: ML-KEM-768 with X25519, through HPKE; checked in its source), which makes a standard format with post-quantum keys possible now. That is option A below.
-> - **Status:** the design is settled and its first part is built (D60, 2026-12-13): the crate `pothi-encryption`, which locks a vault's key and seals its files, and `SealedFolder` in `pothi-vault` (D61), the folder an encrypted vault keeps on disk; neither is used by the app yet. Not built: an encrypted vault's notes, folders and versions on top of that folder, creating and unlocking one in the app, the idle lock, and marking the process not dumpable. Settled: D52, and D56, the user's answers to O13's five questions on 2026-12-13: the format (age with a post-quantum key), the layout (one file per note), unlocking (password only), a recovery key (shown once at creation) and locking (on close, and after 15 minutes idle). The layout changed on 2026-12-13 (D62, the user's choice): names are hidden and the folder tree is kept, so the plain vault's code is shared and encryption stays a read and write transform. `SealedFolder` still has the first, flat layout and is being rebuilt. The password is typed once per opening: it unlocks the vault's one key, which Pothi holds in memory until the vault locks.
+> - **Status:** the design is settled and its storage is built (2026-12-13): the crate `pothi-encryption` (D60), which locks a vault's key and seals its names and files, and encrypted vaults in `pothi-vault` on the tree layout (D62): `Vault::create_encrypted`, `unlock` and `recover` give a vault that works through the plain vault's own code. The app does not use them yet. Not built: creating and unlocking a vault in the app, the idle lock, marking the process not dumpable, and keeping the state file and the app's log free of an encrypted vault's note names. Settled: D52, and D56, the user's answers to O13's five questions on 2026-12-13: the format (age with a post-quantum key), the layout (one file per note), unlocking (password only), a recovery key (shown once at creation) and locking (on close, and after 15 minutes idle). The layout changed on 2026-12-13 (D62, the user's choice): names are hidden and the folder tree is kept, so the plain vault's code is shared and encryption stays a read and write transform. The first, flat layout (D61, `SealedFolder`) was built, then removed for it. The password is typed once per opening: it unlocks the vault's one key, which Pothi holds in memory until the vault locks.
 > - **Last updated:** 2026-12-13.
 
 ## What it protects against
@@ -48,25 +48,48 @@ The user answered all five on 2026-12-13, each asked on its own; together they a
 
 The crate `crates/pothi-encryption` (rules: `.claude/rules/encryption.md`), built 2026-12-13. It turns bytes into bytes and reads or writes no file; no vault is encrypted until the steps under "Not built yet" exist.
 
-- **`VaultKey`**: the vault's one key, an age post-quantum identity. `seal(path, contents)` gives an age file; `open` gives back the path and contents after checking the whole file.
+- **`VaultKey`**: the vault's one key, an age post-quantum identity. `seal(name, contents)` gives an age file; `open` gives back the name and contents after checking the whole file.
 - **`Password`** locks the key with scrypt at 2^20: 1 GiB of memory and 1.3 s per guess on this machine (measured). Unlocking refuses a key file that asks for more than 2^21.
 - **`RecoveryKey`**: 77 characters starting `AGE-SECRET-KEY-PQ-1`, with a checksum that catches a mistyped character; it reads back in any spacing or case. A second copy of the vault's key is locked to it.
-- **A sealed file's plaintext** is readable text, for someone recovering a note with `rage`: a line `pothi-file 1 <n>` (`n` is the path's length in bytes), the path, a line break, then the contents.
+- **A sealed file's plaintext** is readable text, for someone recovering a note with `rage`: a line `pothi-file 1 <n>` (`n` is the name's length in bytes), the entry's name, a line break, then the contents.
 - **Size:** sealing adds 1.7 to 2.0 KB per file (age adds a filler line of random length to each header) and 16 bytes per 64 KiB of contents.
+
+### The vault on disk (D62)
+
+Built 2026-12-13 in `crates/pothi-vault` (rules: `.claude/rules/vault.md`):
+
+```text
+<folder>/vault-key.age            the key, locked under the password
+<folder>/vault-key.recovery.age   the key, locked under the recovery key
+<folder>/files/                   the notes' own tree, under random names
+    k3f...q7a                     a note or image: its name and contents, sealed
+    x9b...m2c/                    a folder
+        folder-name.age           the folder's name, sealed
+        p4d...w8e                 a note inside it
+```
+
+- Every entry's name on disk is 24 random letters and digits. A program that lists the folder learns the tree's shape, sizes and edit times, and no name or content.
+- Pothi learns the names by opening the files after unlocking, and keeps them in memory only. A file is opened again only when it changed on disk.
+- Saving, creating, renaming, moving, trashing and versions are the plain vault's code. A save replaces a note's file in one rename and keeps its random name; a rename moves the entry, then seals its new name.
+- Versions live in the same tree under `.pothi/versions/`, sealed like notes, so their folder's name is random on disk too.
+- Recovering without Pothi: `rage -d -i <identity file>` on any file under `files/` prints `pothi-file 1 <n>`, the entry's name and its contents. The identity is in `vault-key.age` (`rage -d` with the password) or `vault-key.recovery.age` (with the recovery key). Not tried with the `rage` program itself; the format is age's, written by the `age` crate.
 
 ### What it costs (measured 2026-12-13)
 
-`cargo bench -p pothi-vault`, on this machine, on an in-memory disk (so the time to sync a real disk is not included):
+`cargo bench -p pothi-vault`, on this machine, on an in-memory disk (so the time to sync a real disk is not included), notes of 1,790 bytes in 50 folders:
 
-| Step | 5,000 notes | 20,000 notes |
-|---|---|---|
-| Unlock (password stretching) | 1.65 s | 1.66 s |
-| List the sealed files | 2 ms | 8 ms |
-| Open every sealed file, to learn each note's path | 0.70 s | 2.78 s |
-| Seal and write every note | 0.65 s | 2.64 s |
-| Read and save one note | 0.3 ms | 0.3 ms |
+| Step | Encrypted, 5,000 notes | Encrypted, 20,000 notes | Plain, 20,000 notes |
+|---|---|---|---|
+| Create or unlock (password stretching) | 1.70 s | 1.70 s | - |
+| First listing after opening | 0.69 s | 2.77 s | 22 ms |
+| Listing again | 16 ms | 67 ms | 21 ms |
+| Read one note | 0.17 ms | 0.18 ms | 0.03 ms |
+| Save one note | 0.58 ms | 0.62 ms | 0.06 ms |
+| Create and write every note | 5.4 s | 37.7 s | 0.77 s |
 
-Opening every file runs on one core today and costs 0.14 ms a file, nearly all of it the post-quantum key step. It can be spread over the cores.
+- **The first listing** decrypts every file to learn its name, on one core, at 0.14 ms a file, nearly all of it the post-quantum key step. It can be spread over the cores. It also decrypts each file whole, so a vault with many large images will be slower than these notes show; reading only the start of a file for its name is the fix, and is not built.
+- **Creating notes in bulk** grows faster than the count (1.1 ms a note at 5,000, 1.9 ms at 20,000): each new name is checked against its folder on disk, which lists the folder again. One note at a time this is under a millisecond in a folder of 400; it matters only for importing many notes at once, which Pothi has no feature for yet.
+- **Everyday work** (reading, saving, listing again) stays under a millisecond per note.
 
 ### The 53 crates `age` brings
 
@@ -85,7 +108,7 @@ Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sourc
 
 ## Not built yet
 
-1. **Storage on the tree layout (D62):** the key files and the write safety are built (D61), in a flat layout that is being replaced. To build: random names for folders with their sealed name files, the lookup from real paths to random ones made at unlock, and the plain vault's operations (list, read, save, create, rename, trash, versions, watch) running through that lookup with encrypt and decrypt at read and write.
+1. **Storage on the tree layout (D62):** built, see above. Still to do there: telling a file's name without decrypting all of it, spreading the first listing over the cores, and a way to bring an existing file (an image, a note from a plain vault) into an encrypted vault.
 2. **The app:** creating an encrypted vault (password, the recovery key shown once), unlocking, a Lock button.
 3. **Locking:** on close and after 15 minutes idle; unsaved edits saved first, then keys and notes dropped from memory.
 4. **Memory:** marking the process not dumpable while a vault is open.
