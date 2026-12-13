@@ -8,6 +8,8 @@
 //! first, so everything after it is recorded (D41).
 
 mod app;
+mod app_command;
+mod config_file;
 mod destination;
 mod diagnostic_log;
 mod explorer;
@@ -17,6 +19,7 @@ mod file_form;
 mod fuzzy_match;
 mod i18n;
 mod link_suggestions;
+mod navigation_history;
 mod note_lookup;
 mod note_status;
 mod quick_switcher;
@@ -42,5 +45,11 @@ fn main() -> cosmic::iced::Result {
         // Closing goes through Pothi's unsaved-changes guard, which exits
         // itself once the note is safe.
         .exit_on_close(false);
-    cosmic::app::run::<app::Pothi>(settings, app::Flags { path })
+    let (config, config_problem) = config_file::load(config_file::path().as_deref());
+    let flags = app::Flags {
+        path,
+        config,
+        config_problem,
+    };
+    cosmic::app::run::<app::Pothi>(settings, flags)
 }

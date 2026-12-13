@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Unit tests for `app_command.rs`. As its child module they reach its
+//! private items.
+
+use super::*;
+use pothi_editor::EditorCommand;
+use pothi_keymap::KeymapSettings;
+
+#[test]
+fn every_command_reads_back_from_its_id_and_no_id_is_shared() {
+    for command in AppCommand::ALL {
+        assert_eq!(AppCommand::from_id(command.id()), Some(command));
+        assert_eq!(
+            EditorCommand::from_id(command.id()),
+            None,
+            "{}",
+            command.id()
+        );
+    }
+    let mut ids: Vec<&str> = AppCommand::ALL.iter().map(|command| command.id()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), AppCommand::ALL.len());
+}
+
+#[test]
+fn the_default_preset_names_every_command_and_only_known_ones() {
+    let (keymap, problems) = pothi_keymap::keymap(&KeymapSettings::default(), is_known);
+    assert_eq!(problems, []);
+    assert!(is_known("editor.undo"));
+    assert!(!is_known("no.such"));
+    for command in [
+        AppCommand::SaveNote,
+        AppCommand::GoBack,
+        AppCommand::GoForward,
+    ] {
+        assert!(!keymap.chords(command.id()).is_empty(), "{}", command.id());
+    }
+}

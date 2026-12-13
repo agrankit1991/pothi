@@ -7,12 +7,15 @@
 //! create, rename, move and trash them, and watches the vault for changes
 //! made by other programs.
 
+use crate::app_command::{AppCommand, is_known};
+use crate::config_file::Config;
 use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_drop::{DroppedFiles, links_for};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
 use crate::link_suggestions::{LinkSuggestions, completion};
+use crate::navigation_history::Direction;
 use crate::note_lookup::Scope;
 use crate::note_status::NoteStatus;
 use crate::quick_switcher::QuickSwitcher;
@@ -22,15 +25,18 @@ use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::iced::clipboard::dnd::DndAction;
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
-use cosmic::iced::keyboard::{self, Key, Modifiers};
-use cosmic::iced::{Alignment, Length, Subscription, clipboard, stream, window};
+use cosmic::iced::keyboard::{self, Key};
+use cosmic::iced::{
+    Alignment, Event, Length, Subscription, clipboard, event, mouse, stream, window,
+};
 use cosmic::prelude::*;
 use cosmic::widget::{
     self, ContextDrawer, button, context_drawer, icon, list, menu, nav_bar, text, text_input,
     tooltip,
 };
-use pothi_editor::{Action, Position, SuggestionEvent, live_preview};
+use pothi_editor::{Action, Position, Shortcuts, SuggestionEvent, live_preview};
 use pothi_index::Index;
+use pothi_keymap::{Chord, Keymap};
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +56,10 @@ pub(crate) struct Flags {
     /// A folder to open as the vault, or a note to open with its folder as
     /// the vault; `None` shows the welcome note.
     pub(crate) path: Option<PathBuf>,
+    /// The user's settings from the config file (D44).
+    pub(crate) config: Config,
+    /// Why the config file couldn't be used, to tell the user.
+    pub(crate) config_problem: Option<String>,
 }
 
 /// A vault opened and listed in the background.
@@ -81,6 +91,10 @@ pub(crate) struct Pothi {
     switcher: Option<QuickSwitcher>,
     /// The notes offered while a link is typed in the open note.
     links: LinkSuggestions,
+    /// Which shortcut runs which command (D43).
+    keymap: Keymap,
+    /// The keymap's shortcuts as the editor answers them.
+    shortcuts: Shortcuts,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -116,6 +130,8 @@ impl menu::Action for EntryAction {
 pub(crate) enum Message {
     /// An edit the editor requested.
     Edit(Action),
+    /// Go back or forward between the notes shown (D42).
+    Go(Direction),
     /// The user picked or dismissed a note offered while typing a link.
     Suggestion(SuggestionEvent),
     /// Files were dropped on the editor; `None` when their list was
@@ -212,7 +228,10 @@ impl cosmic::Application for Pothi {
             index: Arc::default(),
             switcher: None,
             links: LinkSuggestions::default(),
+            keymap: Keymap::default(),
+            shortcuts: Shortcuts::default(),
         };
+        pothi.apply_config(&flags.config, flags.config_problem);
         let work = flags
             .path
             .map_or_else(Task::none, |path| pothi.start_at(&path));
@@ -221,6 +240,17 @@ impl cosmic::Application for Pothi {
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
+        let navigation = self.session.navigation();
+        let back = button::icon(icon::from_name("go-previous-symbolic")).on_press_maybe(
+            navigation
+                .can_go(Direction::Back)
+                .then_some(Message::Go(Direction::Back)),
+        );
+        let forward = button::icon(icon::from_name("go-next-symbolic")).on_press_maybe(
+            navigation
+                .can_go(Direction::Forward)
+                .then_some(Message::Go(Direction::Forward)),
+        );
         let open =
             button::icon(icon::from_name("folder-open-symbolic")).on_press(Message::ChooseFolder);
         let has_vault = self.vault.is_some();
@@ -231,10 +261,15 @@ impl cosmic::Application for Pothi {
         let find = button::icon(icon::from_name("system-search-symbolic"))
             .on_press_maybe(has_vault.then_some(Message::OpenSwitcher));
         vec![
-            with_tooltip(open, fl!("open-folder")),
-            with_tooltip(new_note, fl!("new-note")),
-            with_tooltip(new_folder, fl!("new-folder")),
-            with_tooltip(find, fl!("find-note")),
+            with_tooltip(back, self.hint(fl!("go-back"), AppCommand::GoBack)),
+            with_tooltip(forward, self.hint(fl!("go-forward"), AppCommand::GoForward)),
+            with_tooltip(open, self.hint(fl!("open-folder"), AppCommand::OpenVault)),
+            with_tooltip(new_note, self.hint(fl!("new-note"), AppCommand::NewNote)),
+            with_tooltip(
+                new_folder,
+                self.hint(fl!("new-folder"), AppCommand::NewFolder),
+            ),
+            with_tooltip(find, self.hint(fl!("find-note"), AppCommand::OpenSwitcher)),
         ]
     }
 
@@ -405,6 +440,7 @@ impl cosmic::Application for Pothi {
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
+                event::listen_with(mouse_navigation),
                 window::close_requests().map(|_| Message::CloseRequested),
             ]
             .into_iter()
@@ -420,6 +456,7 @@ impl cosmic::Application for Pothi {
                 self.links.items(self.session.document()),
                 Message::Suggestion,
             )
+            .shortcuts(&self.shortcuts)
             .covered(self.dialog().is_some());
         let editor = widget::dnd_destination::dnd_destination_for_data(
             editor,
@@ -454,6 +491,7 @@ impl cosmic::Application for Pothi {
                 None
             }
             Message::Save => self.session.save(),
+            Message::Go(direction) => self.session.go(direction),
             Message::Key(event) => return self.key_pressed(&event),
             Message::FolderChosen(None) | Message::ShownInFolder(Ok(())) => None,
             Message::OpenSwitcher => return self.open_switcher(),
@@ -492,11 +530,7 @@ impl cosmic::Application for Pothi {
                 None
             }
             Message::Scanned(ticket, listing) => {
-                match self.explorer.scanned(ticket, listing) {
-                    Ok(true) => self.rebuild_nav(),
-                    Ok(false) => {}
-                    Err(error) => self.session.fail(error),
-                }
+                self.scanned(ticket, listing);
                 None
             }
             Message::Answer(answer) => {
@@ -934,21 +968,80 @@ impl Pothi {
         }
     }
 
+    /// Takes in a listing of the vault: the tree shows it, and notes gone
+    /// from it leave the way back and forward.
+    fn scanned(&mut self, ticket: ScanTicket, listing: Result<Tree, String>) {
+        match self.explorer.scanned(ticket, listing) {
+            Ok(true) => {
+                let tree = self.explorer.tree();
+                self.session
+                    .forget_missing(|note| tree.kind_of(note) == Some(EntryKind::Note));
+                self.rebuild_nav();
+            }
+            Ok(false) => {}
+            Err(error) => self.session.fail(error),
+        }
+    }
+
+    /// Builds the keymap the config describes (D43, D44). What can't be
+    /// used is logged, and the first of it shown to the user.
+    fn apply_config(&mut self, config: &Config, problem: Option<String>) {
+        let (keymap, keymap_problems) = pothi_keymap::keymap(&config.keymap, is_known);
+        self.shortcuts = Shortcuts::new(&keymap);
+        self.keymap = keymap;
+        let problems: Vec<String> = problem
+            .into_iter()
+            .chain(keymap_problems.iter().map(ToString::to_string))
+            .collect();
+        for problem in &problems {
+            tracing::warn!(target: "pothi::config", "{problem}");
+        }
+        if let Some(first) = problems.into_iter().next() {
+            self.session.fail(fl!("config-problem", problem = first));
+        }
+    }
+
+    /// The message that carries out `command`.
+    fn message_for(&self, command: AppCommand) -> Message {
+        match command {
+            AppCommand::SaveNote => Message::Save,
+            AppCommand::NewNote => Message::NewNote,
+            AppCommand::NewFolder => Message::NewFolder,
+            AppCommand::OpenVault => Message::ChooseFolder,
+            AppCommand::OpenSwitcher => Message::OpenSwitcher,
+            AppCommand::ToggleContextPanel => Message::ShowContext(!self.core.show_context()),
+            AppCommand::GoBack => Message::Go(Direction::Back),
+            AppCommand::GoForward => Message::Go(Direction::Forward),
+        }
+    }
+
+    /// `label` with the first shortcut that runs `command`, for a tooltip:
+    /// "Back (Alt+Left)".
+    fn hint(&self, label: String, command: AppCommand) -> String {
+        match self.keymap.chords(command.id()).first() {
+            Some(chord) => format!("{label} ({chord})"),
+            None => label,
+        }
+    }
+
     /// Carries out a key press no widget took: Pothi's shortcuts, and the
     /// arrow keys moving the quick switcher's selection while it shows.
     fn key_pressed(&mut self, event: &keyboard::Event) -> Task<Message> {
-        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        let keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        } = event
+        else {
             return Task::none();
         };
-        if is_command(key, *modifiers, "s") {
-            let effect = self.session.save();
-            return self.finish(effect);
-        }
-        if is_command(key, *modifiers, "n") {
-            return self.update(Message::NewNote);
-        }
-        if is_command(key, *modifiers, "o") {
-            return self.update(Message::OpenSwitcher);
+        let command = Chord::of_press(key, *physical_key, *modifiers)
+            .filter(Chord::is_shortcut)
+            .and_then(|chord| self.keymap.command(&chord))
+            .and_then(AppCommand::from_id);
+        if let Some(command) = command {
+            return self.update(self.message_for(command));
         }
         let forward = match key {
             Key::Named(keyboard::key::Named::ArrowDown) => true,
@@ -1212,9 +1305,22 @@ fn with_tooltip<'a>(
 /// marked symbolic so it takes the theme's colours.
 const CONTEXT_PANEL_ICON: &[u8] = include_bytes!("../resources/icons/context-panel-symbolic.svg");
 
-/// Whether a key press is Ctrl (Cmd on macOS) with `letter`, a shortcut.
-fn is_command(key: &Key, modifiers: Modifiers, letter: &str) -> bool {
-    modifiers.command() && key.as_ref() == Key::Character(letter)
+/// The mouse's back and forward buttons go back and forward between notes
+/// (D42), as in a browser.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "event::listen_with takes a fn that receives the event by value"
+)]
+fn mouse_navigation(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Back)) => {
+            Some(Message::Go(Direction::Back))
+        }
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Forward)) => {
+            Some(Message::Go(Direction::Forward))
+        }
+        _ => None,
+    }
 }
 
 /// The file dialog's name field, named so it can take the focus.

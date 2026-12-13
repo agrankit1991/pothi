@@ -1223,3 +1223,48 @@ fn the_save_state_follows_edits_and_saves() {
     assert_eq!(settle(&mut session, &vault, save), None);
     assert_eq!(session.save_state(), Some(SaveState::Saved));
 }
+
+/// Opens `name` in `session` and lets it load.
+fn open(session: &mut Session, vault: &Vault, name: &str) {
+    let effect = session.request(Intent::Open(path(name)));
+    assert_eq!(settle(session, vault, effect), None);
+}
+
+#[test]
+fn going_back_and_forward_opens_the_notes_shown_before() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    assert!(!session.navigation().can_go(Direction::Back));
+    open(&mut session, &vault, "other.md");
+    let back = session.go(Direction::Back);
+    assert_eq!(settle(&mut session, &vault, back), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert!(session.navigation().can_go(Direction::Forward));
+    let forward = session.go(Direction::Forward);
+    assert_eq!(settle(&mut session, &vault, forward), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+    assert_eq!(session.go(Direction::Forward), None);
+}
+
+#[test]
+fn going_back_with_unsaved_changes_asks_first_and_a_cancel_stays() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    type_text(&mut session, "!");
+    assert_eq!(session.go(Direction::Back), None);
+    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+    assert_eq!(session.answer(Answer::Cancel), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+    assert!(session.navigation().can_go(Direction::Back));
+    assert!(!session.navigation().can_go(Direction::Forward));
+}
+
+#[test]
+fn notes_gone_from_the_vault_leave_the_way_back() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    session.forget_missing(|note| note.as_str() != "plan.md");
+    assert!(!session.navigation().can_go(Direction::Back));
+}

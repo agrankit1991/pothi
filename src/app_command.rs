@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The app's commands (D43): what Pothi does for a shortcut outside the
+//! editor, each named by the id keymaps bind it by.
+
+/// Something the app does for a shortcut. Keymaps name each command by its
+/// [`id`](Self::id), so ids stay once shipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppCommand {
+    /// Saves the open note.
+    SaveNote,
+    /// Asks for a new note's name.
+    NewNote,
+    /// Asks for a new folder's name.
+    NewFolder,
+    /// Asks for a folder to open as the vault.
+    OpenVault,
+    /// Opens the quick switcher.
+    OpenSwitcher,
+    /// Shows or hides the Context panel.
+    ToggleContextPanel,
+    /// Goes back to the note shown before (D42).
+    GoBack,
+    /// Goes forward to the note left by going back (D42).
+    GoForward,
+}
+
+impl AppCommand {
+    /// Every app command.
+    pub(crate) const ALL: [Self; 8] = [
+        Self::SaveNote,
+        Self::NewNote,
+        Self::NewFolder,
+        Self::OpenVault,
+        Self::OpenSwitcher,
+        Self::ToggleContextPanel,
+        Self::GoBack,
+        Self::GoForward,
+    ];
+
+    /// The command's id in keymaps, such as `note.save`.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::SaveNote => "note.save",
+            Self::NewNote => "note.new",
+            Self::NewFolder => "folder.new",
+            Self::OpenVault => "vault.open",
+            Self::OpenSwitcher => "switcher.open",
+            Self::ToggleContextPanel => "context-panel.toggle",
+            Self::GoBack => "navigation.back",
+            Self::GoForward => "navigation.forward",
+        }
+    }
+
+    /// The command a keymap names by `id`.
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|command| command.id() == id)
+    }
+}
+
+/// Whether some command of Pothi's, the app's or the editor's, has `id`:
+/// the commands a keymap may bind.
+pub(crate) fn is_known(id: &str) -> bool {
+    AppCommand::from_id(id).is_some() || pothi_editor::EditorCommand::from_id(id).is_some()
+}
+
+#[cfg(test)]
+mod tests;

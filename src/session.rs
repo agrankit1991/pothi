@@ -30,6 +30,7 @@
 
 use crate::file_change::FileChange;
 use crate::fl;
+use crate::navigation_history::{Direction, NavigationHistory};
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_markdown::{Link, outline};
@@ -332,6 +333,8 @@ pub(crate) struct Session {
     save_queued: bool,
     /// The notes shown in this session, newest first.
     recent: RecentNotes,
+    /// The notes to go back and forward to (D42).
+    navigation: NavigationHistory,
     /// Changes to files the user asked for, waiting for their turn.
     queued_changes: VecDeque<FileChange>,
     /// The change last made, until the shell takes it.
@@ -363,6 +366,7 @@ impl Session {
             writing: None,
             save_queued: false,
             recent: RecentNotes::default(),
+            navigation: NavigationHistory::default(),
             queued_changes: VecDeque::new(),
             made_change: None,
             start_text: text.to_owned(),
@@ -393,6 +397,26 @@ impl Session {
     /// switcher. A vault opening starts the list over.
     pub(crate) fn recent_notes(&self) -> &RecentNotes {
         &self.recent
+    }
+
+    /// The notes to go back and forward to, for enabling the buttons.
+    pub(crate) fn navigation(&self) -> &NavigationHistory {
+        &self.navigation
+    }
+
+    /// Goes back or forward to the note `direction` leads to, as any open
+    /// goes: asking first when there are unsaved changes. Nothing happens
+    /// when the step leads nowhere.
+    pub(crate) fn go(&mut self, direction: Direction) -> Option<Effect> {
+        let open = self.note().cloned();
+        let to = self.navigation.step(direction, open.as_ref())?;
+        self.request(Intent::Open(to))
+    }
+
+    /// Drops notes `exists` says are gone from the vault, such as notes
+    /// another program deleted, from the way back and forward.
+    pub(crate) fn forget_missing(&mut self, exists: impl Fn(&VaultPath) -> bool) {
+        self.navigation.retain(exists);
     }
 
     /// The open note, if the text belongs to one.
@@ -846,6 +870,8 @@ impl Session {
         self.document = Document::new(&note.text);
         self.clean_text = self.document.text_id();
         self.recent.opened(&path);
+        let from = self.note.as_ref().map(|open| &open.path);
+        self.navigation.shown(from, &path);
         self.note = Some(OpenNote {
             path,
             version: note.version,
@@ -935,6 +961,7 @@ impl Session {
     /// the user asked for another note meanwhile.
     fn follow(&mut self, change: &FileChange) -> Option<Effect> {
         self.recent.follow(change);
+        self.navigation.follow(change);
         if let Some(note) = self.note.take() {
             match change.follow(&note.path) {
                 Some(path) => self.note = Some(OpenNote { path, ..note }),

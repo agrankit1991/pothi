@@ -5,7 +5,7 @@
 
 use super::*;
 use cosmic::iced::futures::{StreamExt, executor};
-use cosmic::iced::keyboard::key;
+use cosmic::iced::keyboard::{Modifiers, key};
 use cosmic::iced::runtime;
 use cosmic::iced::{Event, Rectangle, mouse};
 use cosmic::iced::{Point, Size};
@@ -52,7 +52,18 @@ fn drive(pothi: &mut Pothi, task: Task<Message>) -> bool {
 /// Starts Pothi as the command line would, without a window, and lets
 /// its startup work finish.
 fn start(path: Option<PathBuf>) -> Pothi {
-    let (mut pothi, task) = Pothi::init(Core::default(), Flags { path });
+    start_with(path, Config::default(), None)
+}
+
+/// Starts Pothi at `path` with `config` read from the config file, and
+/// `problem` as the reason the file couldn't be used.
+fn start_with(path: Option<PathBuf>, config: Config, problem: Option<String>) -> Pothi {
+    let flags = Flags {
+        path,
+        config,
+        config_problem: problem,
+    };
+    let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
     pothi
 }
@@ -148,6 +159,14 @@ fn press_at(ui: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>, po
 }
 
 /// Clicks the `index`th of `buttons`, rendered alone.
+/// The header's buttons, by their place from the left.
+const BACK: usize = 0;
+const FORWARD: usize = 1;
+const OPEN_FOLDER: usize = 2;
+const NEW_NOTE: usize = 3;
+const NEW_FOLDER: usize = 4;
+const FIND_NOTE: usize = 5;
+
 fn click_button(buttons: Vec<Element<'_, Message>>, index: usize) -> Vec<Message> {
     let button = buttons.into_iter().nth(index).expect("the button exists");
     let mut ui = simulator(cosmic::iced::widget::row([button]).into());
@@ -253,11 +272,15 @@ fn selecting_notes_opens_them_and_ctrl_s_saves() {
 
     // Other keys, and S without Ctrl, do nothing.
     type_text(&mut pothi, "x");
-    let Message::Key(keyboard::Event::KeyPressed { key, .. }) = ctrl_s() else {
-        unreachable!()
-    };
-    assert!(!is_command(&key, Modifiers::empty(), "s"));
-    assert!(!is_command(&key, Modifiers::CTRL, "n"));
+    send(
+        &mut pothi,
+        chord(
+            Key::Character("s".into()),
+            key::Code::KeyS,
+            Modifiers::empty(),
+        ),
+    );
+    send(&mut pothi, ctrl("q", key::Code::KeyQ));
     send(
         &mut pothi,
         Message::Key(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
@@ -348,12 +371,12 @@ fn the_editor_and_a_failure_show_in_the_window() {
 fn the_header_buttons_open_a_folder_and_save() {
     let folder = notes();
     let pothi = start(Some(folder.path().join("plan.md")));
-    let messages = click_button(pothi.header_start(), 0);
+    let messages = click_button(pothi.header_start(), OPEN_FOLDER);
     assert!(
         matches!(messages.as_slice(), [Message::ChooseFolder]),
         "{messages:?}"
     );
-    let messages = click_button(pothi.header_start(), 2);
+    let messages = click_button(pothi.header_start(), NEW_FOLDER);
     assert!(
         matches!(messages.as_slice(), [Message::NewFolder]),
         "{messages:?}"
@@ -484,7 +507,7 @@ fn a_new_note_from_the_header_is_created_listed_and_opened() {
     let mut pothi = start(Some(folder.path().to_path_buf()));
     select(&mut pothi, "projects");
     select(&mut pothi, "old");
-    let messages = click_button(pothi.header_start(), 1);
+    let messages = click_button(pothi.header_start(), NEW_NOTE);
     assert!(
         matches!(messages.as_slice(), [Message::NewNote]),
         "{messages:?}"
@@ -538,8 +561,8 @@ fn without_a_vault_nothing_asks_for_a_name() {
     send(&mut pothi, Message::NewNote);
     send(&mut pothi, Message::NewFolder);
     assert!(pothi.form.is_none());
-    assert!(click_button(pothi.header_start(), 1).is_empty());
-    assert!(click_button(pothi.header_start(), 2).is_empty());
+    assert!(click_button(pothi.header_start(), NEW_NOTE).is_empty());
+    assert!(click_button(pothi.header_start(), NEW_FOLDER).is_empty());
 }
 
 #[test]
@@ -1122,7 +1145,7 @@ fn the_switcher_needs_a_vault_opens_with_ctrl_o_and_escape_closes_it() {
     assert!(pothi.switcher.is_none());
 
     let (_folder, mut pothi) = three_notes();
-    let messages = click_button(pothi.header_start(), 3);
+    let messages = click_button(pothi.header_start(), FIND_NOTE);
     assert!(
         matches!(messages.as_slice(), [Message::OpenSwitcher]),
         "{messages:?}"
@@ -1417,4 +1440,182 @@ fn with_no_note_open_a_drop_changes_nothing() {
         Message::Dropped(Some(DroppedFiles(vec![root.join("plan.md")]))),
     );
     assert_eq!(pothi.session.document().text(), before);
+}
+
+/// A key press with `modifiers` held and no text, as the keyboard sends a
+/// shortcut.
+fn chord(key: Key, code: key::Code, modifiers: Modifiers) -> Message {
+    Message::Key(keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: None,
+        repeat: false,
+    })
+}
+
+fn alt_left() -> Message {
+    chord(
+        Key::Named(key::Named::ArrowLeft),
+        key::Code::ArrowLeft,
+        Modifiers::ALT,
+    )
+}
+
+fn alt_right() -> Message {
+    chord(
+        Key::Named(key::Named::ArrowRight),
+        key::Code::ArrowRight,
+        Modifiers::ALT,
+    )
+}
+
+#[test]
+fn back_and_forward_retrace_the_notes_by_button_and_by_key() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    assert!(click_button(pothi.header_start(), BACK).is_empty());
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    let messages = click_button(pothi.header_start(), BACK);
+    assert!(
+        matches!(messages.as_slice(), [Message::Go(Direction::Back)]),
+        "{messages:?}"
+    );
+    assert!(click_button(pothi.header_start(), FORWARD).is_empty());
+    send(&mut pothi, alt_left());
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    let messages = click_button(pothi.header_start(), FORWARD);
+    assert!(
+        matches!(messages.as_slice(), [Message::Go(Direction::Forward)]),
+        "{messages:?}"
+    );
+    send(&mut pothi, alt_right());
+    assert_eq!(
+        pothi.session.note().map(VaultPath::as_str),
+        Some("projects/old.md")
+    );
+}
+
+#[test]
+fn the_mouse_side_buttons_go_back_and_forward() {
+    let id = window::Id::unique();
+    let pressed = |button| Event::Mouse(mouse::Event::ButtonPressed(button));
+    assert!(matches!(
+        mouse_navigation(pressed(mouse::Button::Back), event::Status::Ignored, id),
+        Some(Message::Go(Direction::Back))
+    ));
+    assert!(matches!(
+        mouse_navigation(pressed(mouse::Button::Forward), event::Status::Ignored, id),
+        Some(Message::Go(Direction::Forward))
+    ));
+    assert!(mouse_navigation(pressed(mouse::Button::Left), event::Status::Ignored, id).is_none());
+}
+
+#[test]
+fn a_note_deleted_by_another_program_leaves_the_way_back() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    fs::remove_file(folder.path().join("plan.md")).unwrap();
+    let task = pothi.rescan();
+    drive(&mut pothi, task);
+    assert!(!pothi.session.navigation().can_go(Direction::Back));
+}
+
+#[test]
+fn shortcuts_follow_the_users_keymap() {
+    let folder = notes();
+    let mut config = Config::default();
+    config
+        .keymap
+        .commands
+        .insert("note.save".into(), vec!["Ctrl+Shift+S".into()]);
+    config
+        .keymap
+        .commands
+        .insert("context-panel.toggle".into(), vec!["Ctrl+Alt+C".into()]);
+    let mut pothi = start_with(Some(folder.path().join("plan.md")), config, None);
+    assert_eq!(pothi.session.error(), None);
+    send(&mut pothi, Message::Edit(Action::Insert("x".into())));
+    send(&mut pothi, ctrl_s());
+    assert!(pothi.session.is_dirty(), "Ctrl+S is no longer bound");
+    send(
+        &mut pothi,
+        chord(
+            Key::Character("s".into()),
+            key::Code::KeyS,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ),
+    );
+    assert!(!pothi.session.is_dirty());
+    assert!(!pothi.core.show_context());
+    send(
+        &mut pothi,
+        chord(
+            Key::Character("c".into()),
+            key::Code::KeyC,
+            Modifiers::CTRL | Modifiers::ALT,
+        ),
+    );
+    assert!(pothi.core.show_context());
+}
+
+#[test]
+fn every_app_command_has_its_message() {
+    let folder = notes();
+    let pothi = start(Some(folder.path().to_path_buf()));
+    let messages: Vec<String> = AppCommand::ALL
+        .into_iter()
+        .map(|command| format!("{:?}", pothi.message_for(command)))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "Save",
+            "NewNote",
+            "NewFolder",
+            "ChooseFolder",
+            "OpenSwitcher",
+            "ShowContext(true)",
+            "Go(Back)",
+            "Go(Forward)",
+        ]
+    );
+}
+
+#[test]
+fn tooltips_name_the_shortcut_that_runs_the_button() {
+    let pothi = start(None);
+    assert_eq!(
+        pothi.hint("Back".into(), AppCommand::GoBack),
+        "Back (Alt+Left)"
+    );
+    assert_eq!(
+        pothi.hint("Open folder".into(), AppCommand::OpenVault),
+        "Open folder"
+    );
+}
+
+#[test]
+fn settings_that_cant_be_used_are_reported_and_the_rest_apply() {
+    let mut config = Config::default();
+    config
+        .keymap
+        .commands
+        .insert("no.such".into(), vec!["Ctrl+Q".into()]);
+    let pothi = start_with(None, config, None);
+    let error = pothi.session.error().expect("the problem shows");
+    assert!(error.contains("no.such"), "{error}");
+    assert_eq!(
+        pothi.hint("Back".into(), AppCommand::GoBack),
+        "Back (Alt+Left)"
+    );
+
+    let pothi = start_with(None, Config::default(), Some("config.toml: bad".into()));
+    let error = pothi.session.error().expect("the problem shows");
+    assert!(error.contains("config.toml: bad"), "{error}");
 }

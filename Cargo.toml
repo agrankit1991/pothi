@@ -59,7 +59,7 @@ unused_dependencies = "deny"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 95.9
+total-floor = 96.1
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
@@ -99,6 +99,11 @@ ashpd = { version = "0.14", default-features = false, features = ["open_uri"] }
 # The diagnostic log (D41): records from Pothi and, bridged from the log
 # crate, from libcosmic, filtered by POTHI_LOG, to the terminal and a file.
 dirs = "7"
+# Pothi's keymap (D43) and its config file (D44): which shortcut runs
+# which command, read from ~/.config/pothi/config.toml.
+pothi-keymap = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }
 tracing = "0.1"
 # Bridges records from crates using the log facade, libcosmic among them,
 # into the diagnostic log (D41). Already in the tree through
