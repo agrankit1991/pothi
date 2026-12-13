@@ -11,6 +11,9 @@ publish = false
 workspace = true
 
 [dependencies]
+# Locks an encrypted vault's key and seals its files (D56, D60); the vault
+# stores what it returns.
+pothi-encryption = { workspace = true }
 # Uniquely named temporary files in the note's own folder, renamed into
 # place: the atomic write. Already in the build through libcosmic.
 tempfile = "3.27"
@@ -39,3 +42,9 @@ notify = { version = "8.2", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27"
+
+# Timing probe: a plain program (no bench harness, so stable Rust runs it)
+# that prints measurements. `cargo bench -p pothi-vault` builds it optimised.
+[[bench]]
+name = "sealed_folder"
+harness = false

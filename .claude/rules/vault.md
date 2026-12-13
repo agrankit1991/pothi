@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-13 (encrypted vault folders, D61).
 
 ## Paths
 
@@ -47,6 +47,16 @@ paths:
 - **Never at a note's expense:** a version that can't be kept or moved is logged (`pothi::vault`) and the save or rename goes on.
 - **Same safety as notes:** every folder from the vault down is checked to be a real folder, never a link (`Symlink`, `NotAFolder`), and the vault folder must still resolve where it was opened; folders are made `0700`, versions written atomically as `0600` and never replace another (a clash takes the next free millisecond). Reading a version refuses links, non-files and non-UTF-8.
 - **Renames move history:** `rename` moves the versions of the note, or of every note in a folder, to the new path; when the new path already has versions, the two histories join, and entries that would replace another stay where they were. The merge walks folders with a list, never recursion. Trashed and deleted notes keep their versions.
+
+## Encrypted vault folders (D61)
+
+- **Layout:** `vault-key.age` (its presence marks an encrypted vault), `vault-key.recovery.age`, and `files/<24 letters and digits>.age`, one sealed file each. `SealedFolder` is the only code that reads or writes them; all encryption is `pothi-encryption`'s (`.claude/rules/encryption.md`).
+- **Made only in a new or empty folder** (`NotEmpty` otherwise), folders `0700`, files `0600`, the key file last: a crash before it leaves a folder Pothi takes for no vault.
+- **Same write safety as notes:** a temporary file in the same folder, synced, renamed into place; `add` never replaces (`persist_noclobber`), `replace` checks the file on disk last, by the ciphertext's fingerprint (`Changed`, `Deleted`).
+- **Checked at the moment of use:** the vault folder must still resolve where it was opened, `files` must be a real folder, and a sealed file a regular file; links are refused, never followed. Reads are bounded (`MAX_SEALED_BYTES`, 64 KiB for a key file).
+- **Random names only.** Errors and log records name a sealed file by its random name, never by the path sealed inside: the log must not name an encrypted vault's notes (D52). `names` lists only files named like sealed files and leaves everything else alone.
+- **Dropping a `SealedFolder` forgets the key**, which is how a vault locks. Nothing caches a key, a password or plaintext on disk.
+- Tests lock keys with `Stretching::Minimal`; only the timing probe (`cargo bench -p pothi-vault`) uses the full cost.
 
 ## Watching
 

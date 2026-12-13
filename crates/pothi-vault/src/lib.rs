@@ -15,10 +15,14 @@
 //!   deleting moves to the desktop's trash, from which the user can restore.
 //! - Symbolic links are never followed when listing, watching or writing.
 //!
+//! A [`SealedFolder`] is an encrypted vault's folder on disk: its key, locked,
+//! and its files sealed under random names (D56).
+//!
 //! A [`VaultWatch`] reports changes other programs make to the vault, so
 //! what Pothi shows can follow them.
 
 mod error;
+mod sealed_folder;
 mod tree;
 mod vault;
 mod vault_path;
@@ -27,6 +31,7 @@ mod version_schedule;
 mod watch;
 
 pub use error::{PathError, VaultError};
+pub use sealed_folder::{MAX_SEALED_BYTES, SealedFolder, SealedName};
 pub use tree::{Entry, EntryKind, Tree};
 pub use vault::{Fingerprint, MAX_IMAGE_BYTES, Note, NoteVersion, Vault};
 pub use vault_path::{IMAGE_EXTENSIONS, VaultPath};

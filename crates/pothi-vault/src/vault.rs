@@ -39,7 +39,8 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    fn of(bytes: &[u8]) -> Self {
+    /// The fingerprint of `bytes` as they are on disk.
+    pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
         Self {
@@ -441,7 +442,7 @@ enum Keep {
 
 /// Makes a change to `folder`'s entries (a rename into it, a new file)
 /// durable. Some systems can't sync a folder; the change is made either way.
-fn sync_folder(folder: &Path) {
+pub(crate) fn sync_folder(folder: &Path) {
     if let Ok(handle) = File::open(folder) {
         handle.sync_all().ok();
     }

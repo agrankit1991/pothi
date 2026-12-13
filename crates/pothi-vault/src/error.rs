@@ -3,6 +3,7 @@
 //! What can go wrong in a vault, typed so the app can answer each case: a
 //! conflict asks the user what to keep, anything else is reported.
 
+use pothi_encryption::EncryptionError;
 use std::io;
 
 /// Why a string is not a [`VaultPath`](crate::VaultPath).
@@ -68,6 +69,21 @@ pub enum VaultError {
     /// The image is larger than Pothi reads (`MAX_IMAGE_BYTES`).
     #[error("{0} is too large to show")]
     TooLarge(String),
+    /// The folder an encrypted vault was to be made in already holds
+    /// something; Pothi never mixes a vault into other files.
+    #[error("{0} is not empty")]
+    NotEmpty(String),
+    /// A key or file of an encrypted vault could not be unlocked, opened or
+    /// sealed. `name` is the key file's name or the sealed file's random
+    /// name, never the note's path.
+    #[error("{name}: {source}")]
+    Encryption {
+        /// The file's name on disk.
+        name: String,
+        /// What went wrong.
+        #[source]
+        source: EncryptionError,
+    },
     /// The operating system refused to watch the vault for changes.
     #[error("changes made outside Pothi won't show: {0}")]
     Watch(String),
@@ -88,6 +104,19 @@ impl VaultError {
     #[must_use]
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::Io { source, .. } if source.kind() == io::ErrorKind::NotFound)
+    }
+
+    /// Whether the failure is a wrong password for an encrypted vault, so
+    /// the app asks again where anything else is reported.
+    #[must_use]
+    pub fn is_wrong_password(&self) -> bool {
+        matches!(
+            self,
+            Self::Encryption {
+                source: EncryptionError::WrongPassword,
+                ..
+            }
+        )
     }
 
     /// Wraps an I/O failure on `path` with the path for the message.

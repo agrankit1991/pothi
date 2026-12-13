@@ -5,7 +5,7 @@
 > - **Why it exists:** the user wants notes that other programs on the same account can't read (AI agents with file access, malware) while trusting the machine against physical access (2026-12-13). Plain vaults stay as they are (D1).
 > - **Environment:** Arch Linux, Hyprland now and COSMIC later. `kernel.yama.ptrace_scope` is 1 and swap is zram only, in memory (both checked 2026-12-13); the disk is not encrypted. Crate versions below were looked up on crates.io on 2026-12-13.
 > - **How we got here:** D52 settled a vault that only Pothi reads after its password, with plaintext only in Pothi's memory. Rejected there: full-disk encryption alone, encrypted notes inside plain vaults, a folder mounted through FUSE, and post-quantum public-key encryption at the time. Looking at formats on 2026-12-13 found that the `age` crate 0.13.0 has native post-quantum keys (`age1pq`: ML-KEM-768 with X25519, through HPKE; checked in its source), which makes a standard format with post-quantum keys possible now. That is option A below.
-> - **Status:** the design is settled and its first part is built (D60, 2026-12-13): the crate `pothi-encryption`, which locks a vault's key and seals its files, used by nothing yet. Not built: storing an encrypted vault, creating and unlocking one in the app, the idle lock, and marking the process not dumpable. Settled: D52, and D56, the user's answers to O13's five questions on 2026-12-13: the format (age with a post-quantum key), the layout (one file per note), unlocking (password only), a recovery key (shown once at creation) and locking (on close, and after 15 minutes idle). Nothing is open; the next step is storing an encrypted vault's files. The password is typed once per opening: it unlocks the vault's one key, which Pothi holds in memory until the vault locks.
+> - **Status:** the design is settled and its first part is built (D60, 2026-12-13): the crate `pothi-encryption`, which locks a vault's key and seals its files, and `SealedFolder` in `pothi-vault` (D61), the folder an encrypted vault keeps on disk; neither is used by the app yet. Not built: an encrypted vault's notes, folders and versions on top of that folder, creating and unlocking one in the app, the idle lock, and marking the process not dumpable. Settled: D52, and D56, the user's answers to O13's five questions on 2026-12-13: the format (age with a post-quantum key), the layout (one file per note), unlocking (password only), a recovery key (shown once at creation) and locking (on close, and after 15 minutes idle). Open: how the rest of the vault's code is shared between plain and encrypted vaults, a question for the user (see "Not built yet"). The password is typed once per opening: it unlocks the vault's one key, which Pothi holds in memory until the vault locks.
 > - **Last updated:** 2026-12-13.
 
 ## What it protects against
@@ -54,6 +54,20 @@ The crate `crates/pothi-encryption` (rules: `.claude/rules/encryption.md`), buil
 - **A sealed file's plaintext** is readable text, for someone recovering a note with `rage`: a line `pothi-file 1 <n>` (`n` is the path's length in bytes), the path, a line break, then the contents.
 - **Size:** sealing adds 1.7 to 2.0 KB per file (age adds a filler line of random length to each header) and 16 bytes per 64 KiB of contents.
 
+### What it costs (measured 2026-12-13)
+
+`cargo bench -p pothi-vault`, on this machine, on an in-memory disk (so the time to sync a real disk is not included):
+
+| Step | 5,000 notes | 20,000 notes |
+|---|---|---|
+| Unlock (password stretching) | 1.65 s | 1.66 s |
+| List the sealed files | 2 ms | 8 ms |
+| Open every sealed file, to learn each note's path | 0.70 s | 2.78 s |
+| Seal and write every note | 0.65 s | 2.64 s |
+| Read and save one note | 0.3 ms | 0.3 ms |
+
+Opening every file runs on one core today and costs 0.14 ms a file, nearly all of it the post-quantum key step. It can be spread over the cores.
+
 ### The 53 crates `age` brings
 
 Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sources all pass) and `cargo metadata`.
@@ -71,7 +85,7 @@ Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sourc
 
 ## Not built yet
 
-1. **Storage:** an encrypted vault's files under random names, its key file and recovery file, atomic writes and conflict checks as for plain notes.
+1. **Storage, second half:** the folder on disk is built (D61: `vault-key.age`, `vault-key.recovery.age`, `files/<24 letters>.age`, atomic and conflict-checked). Still to build on it: the map from each note's path to its random name, folders, images, versions, renames, the trash and the watch, behind the same operations a plain vault offers. Whether that shares the plain vault's code through one seam or stands beside it is a DRY against KISS question for the user.
 2. **The app:** creating an encrypted vault (password, the recovery key shown once), unlocking, a Lock button.
 3. **Locking:** on close and after 15 minutes idle; unsaved edits saved first, then keys and notes dropped from memory.
 4. **Memory:** marking the process not dumpable while a vault is open.
