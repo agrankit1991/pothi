@@ -16,11 +16,12 @@ use crate::note_lookup::Scope;
 use crate::note_status::NoteStatus;
 use crate::quick_switcher::QuickSwitcher;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
+use ashpd::desktop::open_uri::OpenDirectoryRequest;
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
-use cosmic::iced::{Alignment, Length, Subscription, stream, window};
+use cosmic::iced::{Alignment, Length, Subscription, clipboard, stream, window};
 use cosmic::prelude::*;
 use cosmic::widget::{
     self, ContextDrawer, button, context_drawer, icon, list, menu, nav_bar, text, text_input,
@@ -92,6 +93,12 @@ pub(crate) enum EntryAction {
     Rename,
     /// Move the entry to the trash.
     Trash,
+    /// Show the entry selected in its folder, in the desktop's file manager.
+    ShowInFolder,
+    /// Copy the entry's full path on disk.
+    CopyFullPath,
+    /// Copy the entry's path from the vault's folder, as links write it.
+    CopyRelativePath,
 }
 
 impl menu::Action for EntryAction {
@@ -164,6 +171,8 @@ pub(crate) enum Message {
     DismissError,
     /// Another program changed files in the vault.
     FilesChanged,
+    /// The desktop showed an entry in its folder, or why it could not.
+    ShownInFolder(Result<(), String>),
     /// The vault could not be watched for changes, and why.
     WatchFailed(String),
 }
@@ -304,6 +313,22 @@ impl cosmic::Application for Pothi {
                     ));
                     items.push(menu::Item::Divider);
                 }
+                items.push(menu::Item::Button(
+                    fl!("open-containing-folder"),
+                    None,
+                    EntryAction::ShowInFolder,
+                ));
+                items.push(menu::Item::Button(
+                    fl!("copy-full-path"),
+                    None,
+                    EntryAction::CopyFullPath,
+                ));
+                items.push(menu::Item::Button(
+                    fl!("copy-relative-path"),
+                    None,
+                    EntryAction::CopyRelativePath,
+                ));
+                items.push(menu::Item::Divider);
                 items.push(menu::Item::Button(fl!("rename"), None, EntryAction::Rename));
                 items.push(menu::Item::Button(
                     fl!("move-to-trash"),
@@ -413,7 +438,7 @@ impl cosmic::Application for Pothi {
             }
             Message::Save => self.session.save(),
             Message::Key(event) => return self.key_pressed(&event),
-            Message::FolderChosen(None) => None,
+            Message::FolderChosen(None) | Message::ShownInFolder(Ok(())) => None,
             Message::OpenSwitcher => return self.open_switcher(),
             Message::SwitcherQuery(query) => {
                 if let Some(switcher) = &mut self.switcher {
@@ -482,7 +507,7 @@ impl cosmic::Application for Pothi {
                 let effect = self.session.files_changed();
                 return Task::batch([scan, self.finish(effect)]);
             }
-            Message::WatchFailed(error) => {
+            Message::ShownInFolder(Err(error)) | Message::WatchFailed(error) => {
                 self.session.fail(error);
                 None
             }
@@ -702,6 +727,20 @@ impl Pothi {
             EntryAction::NewFolder => FileForm::new_folder(file_form::folder_for_new(&entry)),
             EntryAction::Rename => FileForm::rename(entry),
             EntryAction::Trash => FileForm::trash(entry),
+            EntryAction::ShowInFolder => {
+                return self.vault.as_ref().map_or_else(Task::none, |vault| {
+                    show_in_folder(vault.root().join(entry.path.as_str()))
+                });
+            }
+            EntryAction::CopyFullPath => {
+                return self.vault.as_ref().map_or_else(Task::none, |vault| {
+                    let full = vault.root().join(entry.path.as_str());
+                    clipboard::write(full.to_string_lossy().into_owned())
+                });
+            }
+            EntryAction::CopyRelativePath => {
+                return clipboard::write(entry.path.as_str().to_owned());
+            }
         };
         self.open_form(form)
     }
@@ -1033,6 +1072,32 @@ fn choose_folder() -> Task<Message> {
             .ok()
             .and_then(|response| response.url().to_file_path().ok());
         Message::FolderChosen(folder)
+    })
+}
+
+/// Asks the desktop to show `path` selected in its folder, in the file
+/// manager (the `OpenURI` portal's `OpenDirectory`, which reveals and never
+/// runs it); the answer arrives as [`Message::ShownInFolder`]. Only a
+/// plain note or folder is handed over, opened read-only for the handle
+/// the portal takes: a link could lead out of the vault, and opening a pipe
+/// would wait for a writer.
+fn show_in_folder(path: PathBuf) -> Task<Message> {
+    cosmic::task::future(async move {
+        let shown = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() || meta.is_dir() => match std::fs::File::open(&path) {
+                Ok(file) => OpenDirectoryRequest::default()
+                    .send(&file)
+                    .await
+                    .map(drop)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            },
+            Ok(_) => Err(fl!("not-a-note-or-folder")),
+            Err(error) => Err(error.to_string()),
+        };
+        Message::ShownInFolder(
+            shown.map_err(|reason| fl!("show-in-folder-failed", reason = reason)),
+        )
     })
 }
 

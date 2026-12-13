@@ -1281,3 +1281,97 @@ fn a_pick_with_nothing_offered_there_changes_nothing() {
     send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(3)));
     assert_eq!(pothi.session.document().text(), "plan");
 }
+
+/// What `task` writes to the clipboard, run as the runtime would.
+fn clipboard_writes(task: Task<Message>) -> Vec<String> {
+    let Some(stream) = runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    executor::block_on(stream.collect::<Vec<_>>())
+        .into_iter()
+        .filter_map(|action| match action {
+            runtime::Action::Clipboard(runtime::clipboard::Action::Write { contents, .. }) => {
+                Some(contents)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Right-clicks the entry named `name` and returns the task its menu's
+/// `action` starts, without running it.
+fn menu_task(pothi: &mut Pothi, name: &str, action: EntryAction) -> Task<Message> {
+    let id = pothi
+        .nav
+        .iter()
+        .find(|&id| pothi.nav.text(id) == Some(name))
+        .unwrap_or_else(|| panic!("{name} is listed"));
+    let task = pothi.on_nav_context(id);
+    drive(pothi, task);
+    pothi.update(Message::Entry(action))
+}
+
+#[test]
+fn the_menu_copies_an_entrys_full_and_relative_paths() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "projects");
+    let root = pothi.vault.as_ref().unwrap().root().to_path_buf();
+    let task = menu_task(&mut pothi, "old", EntryAction::CopyFullPath);
+    assert_eq!(
+        clipboard_writes(task),
+        [root.join("projects/old.md").to_string_lossy().into_owned()]
+    );
+    let task = menu_task(&mut pothi, "projects", EntryAction::CopyRelativePath);
+    assert_eq!(clipboard_writes(task), ["projects"]);
+}
+
+#[test]
+fn showing_an_entry_gone_from_disk_says_why_without_asking_the_desktop() {
+    // Only entries that can't be handed over are tried: a test must never
+    // open the real file manager.
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    fs::remove_file(folder.path().join("plan.md")).unwrap();
+    let task = menu_task(&mut pothi, "plan", EntryAction::ShowInFolder);
+    drive(&mut pothi, task);
+    let error = pothi.session.error().unwrap_or_default().to_owned();
+    assert!(
+        error.starts_with("Couldn't open the containing folder"),
+        "{error}"
+    );
+    send(&mut pothi, Message::ShownInFolder(Ok(())));
+    assert_eq!(pothi.session.error(), Some(error.as_str()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_an_entry_is_never_handed_to_the_desktop() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    fs::remove_file(folder.path().join("plan.md")).unwrap();
+    std::os::unix::fs::symlink(
+        folder.path().join("projects"),
+        folder.path().join("plan.md"),
+    )
+    .unwrap();
+    let task = menu_task(&mut pothi, "plan", EntryAction::ShowInFolder);
+    drive(&mut pothi, task);
+    assert_eq!(
+        pothi.session.error(),
+        Some("Couldn't open the containing folder: \u{2068}it is not a note or a folder\u{2069}")
+    );
+}
+
+#[test]
+fn without_a_vault_the_menu_copies_and_shows_nothing() {
+    let mut pothi = start(None);
+    pothi.menu_entry = Some(Entry {
+        path: VaultPath::new("plan.md").unwrap(),
+        kind: EntryKind::Note,
+    });
+    for action in [EntryAction::CopyFullPath, EntryAction::ShowInFolder] {
+        let task = pothi.update(Message::Entry(action));
+        assert_eq!(clipboard_writes(task), Vec::<String>::new());
+    }
+}

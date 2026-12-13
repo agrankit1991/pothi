@@ -3959,6 +3959,7 @@ dependencies = [
 name = "pothi"
 version = "0.1.0"
 dependencies = [
+ "ashpd",
  "i18n-embed",
  "i18n-embed-fl",
  "iced_test",
