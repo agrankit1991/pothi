@@ -50,6 +50,8 @@ paths:
 
 ## Encrypted vault folders (D61)
 
+The layout below is the first, flat one. D62 (user, 2026-12-13) replaces it with the notes' own folder tree under random names; until `SealedFolder` is rebuilt, these rules describe the code as it is.
+
 - **Layout:** `vault-key.age` (its presence marks an encrypted vault), `vault-key.recovery.age`, and `files/<24 letters and digits>.age`, one sealed file each. `SealedFolder` is the only code that reads or writes them; all encryption is `pothi-encryption`'s (`.claude/rules/encryption.md`).
 - **Made only in a new or empty folder** (`NotEmpty` otherwise), folders `0700`, files `0600`, the key file last: a crash before it leaves a folder Pothi takes for no vault.
 - **Same write safety as notes:** a temporary file in the same folder, synced, renamed into place; `add` never replaces (`persist_noclobber`), `replace` checks the file on disk last, by the ciphertext's fingerprint (`Changed`, `Deleted`).
