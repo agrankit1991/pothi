@@ -17,6 +17,7 @@ use crate::fl;
 use crate::link_drag::{LinkDrag, link_drop};
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
+use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
 use crate::note_status::NoteStatus;
 use crate::press_sensor::press_sensor;
@@ -40,7 +41,7 @@ use cosmic::widget::{
     tooltip,
 };
 use jiff::tz::TimeZone;
-use pothi_editor::{Action, Position, Shortcuts, SuggestionEvent, live_preview};
+use pothi_editor::{Action, EmbedImage, Position, Shortcuts, SuggestionEvent, live_preview};
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
@@ -110,6 +111,8 @@ pub(crate) struct Pothi {
     link_drag: Option<LinkDrag>,
     /// The vault's index as last read; empty until the first read lands.
     index: Arc<Index>,
+    /// The open note's images, read so far (D55).
+    images: NoteImages,
     /// The quick switcher, while it shows.
     switcher: Option<QuickSwitcher>,
     /// The notes offered while a link is typed in the open note.
@@ -231,6 +234,9 @@ pub(crate) enum Message {
     /// An index of the vault arrived, read alongside the listing with the
     /// same ticket; `None` when the vault could not be listed.
     Indexed(ScanTicket, Option<Arc<Index>>),
+    /// An image the open note embeds was read, or why it shows a notice
+    /// (D55).
+    ImageRead(VaultPath, ImageTicket, Result<EmbedImage, Unshown>),
     /// The user followed the link at this position in the open note.
     Follow(Position),
     /// The user picked a note in a list (the Context panel's backlinks) to
@@ -313,6 +319,7 @@ impl cosmic::Application for Pothi {
             menu_entry: None,
             link_drag: None,
             index: Arc::default(),
+            images: NoteImages::default(),
             switcher: None,
             links: LinkSuggestions::default(),
             keymap: Keymap::default(),
@@ -512,6 +519,7 @@ impl cosmic::Application for Pothi {
 
     fn view(&self) -> Element<'_, Message> {
         let editor = live_preview(self.session.document())
+            .embeds(|embed| self.images.view(embed, self.session.note(), &self.index))
             .on_action(Message::Edit)
             .on_follow(Message::Follow)
             .suggestions(
@@ -554,6 +562,17 @@ impl cosmic::Application for Pothi {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let handled = self.apply(message);
+        // Any message may add, resolve or drop an embed (an edit, another
+        // note, a new index), so the open note's images are checked after
+        // each one (D55).
+        Task::batch([handled, self.read_images()])
+    }
+}
+
+impl Pothi {
+    /// Applies one message to Pothi's state, returning the work it starts.
+    fn apply(&mut self, message: Message) -> Task<Message> {
         let effect = match message {
             Message::Edit(action) => {
                 self.edit(action);
@@ -634,11 +653,7 @@ impl cosmic::Application for Pothi {
                 return self.list_versions();
             }
             Message::History(event) => return self.history_event(event),
-            Message::FilesChanged => {
-                let scan = self.rescan();
-                let effect = self.session.files_changed();
-                return Task::batch([scan, self.finish(effect)]);
-            }
+            Message::FilesChanged => return self.files_changed(),
             Message::ShownInFolder(Err(error)) | Message::WatchFailed(error) => {
                 self.session.fail(error);
                 None
@@ -653,12 +668,40 @@ impl cosmic::Application for Pothi {
                 self.session.dismiss_link_report();
                 None
             }
+            Message::ImageRead(path, ticket, read) => {
+                self.images.read(path, ticket, read);
+                None
+            }
         };
         self.finish(effect)
     }
-}
 
-impl Pothi {
+    /// Lists the vault again and lets the session check the open note,
+    /// after another program changed the vault's files.
+    fn files_changed(&mut self) -> Task<Message> {
+        let scan = self.rescan();
+        let effect = self.session.files_changed();
+        Task::batch([scan, self.finish(effect)])
+    }
+
+    /// Starts reading the open note's images that are not read yet (D55),
+    /// a few at a time, each off the UI thread.
+    fn read_images(&mut self) -> Task<Message> {
+        let Some(vault) = &self.vault else {
+            return Task::none();
+        };
+        let started =
+            self.images
+                .start_reading(self.session.document(), self.session.note(), &self.index);
+        Task::batch(started.into_iter().map(|(path, ticket)| {
+            let vault = vault.clone();
+            in_background(move || {
+                let read = note_images::read_image(&vault, &path);
+                Message::ImageRead(path, ticket, read)
+            })
+        }))
+    }
+
     /// Opens what the command line named: a folder as the vault, or a note
     /// with its folder as the vault.
     fn start_at(&mut self, path: &Path) -> Task<Message> {

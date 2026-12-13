@@ -133,3 +133,13 @@ names-and-more = { $count ->
     [one] { $names } and { $count } more
    *[other] { $names } and { $count } more
 }
+
+## Images and embeds in a note (D55), shown in an image's place. $target is
+## the embed's target as written; $address is a web address.
+embed-outside = Images from the web aren't loaded: { $address }
+embed-missing = Not found in the vault: { $target }
+embed-unsupported = Pothi can't show this kind of file: { $target }
+embed-note = Embedded notes aren't shown yet: { $target }
+embed-too-large = Too large to show: { $target }
+embed-unreadable = Can't read this image: { $target }
+embed-over-memory = Not shown, to keep memory free: { $target }

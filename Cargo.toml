@@ -104,6 +104,15 @@ dirs = "7"
 # switcher's press sensor, D48) passes its content's tree on to screen
 # readers. The same crate and commit libcosmic builds, from its repository.
 iced_accessibility = { git = "https://github.com/pop-os/libcosmic.git" }
+# Decodes the images notes embed (D55): png, jpeg, webp and bmp, each a
+# pure-Rust decoder already built for libcosmic's renderer, so this adds
+# no crate. Other formats (gif, svg, avif) stay off until reviewed.
+image = { version = "0.25.10", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "bmp",
+] }
 # Names when each version of a note was kept (D53) in the computer's time
 # zone. Already in the tree, with the system time zone, through libcosmic
 # and the trash crate.

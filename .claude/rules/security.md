@@ -30,6 +30,7 @@ paths:
 - **Notes are untrusted.** Markdown may come from shared vaults or downloads. Parsing and rendering never panic, never hang, and never recurse in proportion to input nesting without a bound.
 - **Versions are compared within a bound** (D53). The comparison matches shared lines at both ends, then compares the rest in full only up to 4,000,000 line pairs (8 MB) and shows the rest as replaced whole; the panel holds at most 400 rows. Versions are read and compared off the UI thread.
 - **Code in notes is untrusted too** (D50). Highlighting reads at most 64 KiB of code per note and no line over 4 KiB, and fancy-regex's backtracking limit turns a runaway pattern into no match, so a crafted code block costs a bounded pause and never a hang or a panic.
+- **Images in notes are untrusted too** (D55). They are decoded by their content, only as png, jpeg, webp or bmp (pure-Rust decoders), within 16384 pixels a side and 256 MiB decoded, checked before the pixels are allocated, and the file read is capped at 64 MiB. Decoding runs off the UI thread. SVG stays off until Pothi gives usvg its own options: iced renders SVG with usvg's defaults, which read any file an SVG names, at any path (a named pipe would hang it). GIF waits for its decoder's review, AVIF's decoder is C.
 - **Paths stay inside the vault.** Every path that comes from note content (wikilinks, embeds, attachments) is resolved, canonicalised and checked to lie under the vault root; `..` and symlinks that lead outside are refused.
 - **Check at the moment of use, on every path.** Containment is checked each time a file is opened, the vault folder itself included, never from a path resolved earlier; only regular files are read or written, since a pipe or device can block or misbehave. (A top-level note once skipped the check; D20.)
 - **Links open only on a user's click,** and only for `http`, `https` and `mailto`. Local file targets are shown inside Pothi or revealed in the file manager, never executed.
@@ -37,7 +38,8 @@ paths:
 
 ## Privacy and data safety
 
-- No network access without an explicit user action, and no telemetry. Remote images in notes are not fetched by default, because fetching reveals what is being read.
+- No network access without an explicit user action, and no telemetry. Remote images in notes are not fetched (a notice shows in their place, D55), because fetching reveals what is being read.
+- **Decoded images stay in memory** (D55): pictures are held for the open note only, at most 512 MiB, and dropped when another note opens; nothing decoded is written to disk.
 - Note contents never go into logs or error messages.
 - **No copies of note contents on disk** beyond the notes themselves: no thumbnail, index or search caches written out. Encrypted vaults (D52) will hold plaintext only in Pothi's memory, and a cache written today would leak them later. A feature that needs a cache on disk asks first. The one exception is the user's: note versions in the vault's `.pothi/versions/` (D53), encrypted in an encrypted vault like its notes.
 - **The state file (D49)** names the vault and note last open, so it is private too: its folder 0700 and the file 0600 on unix, replaced whole by a rename.

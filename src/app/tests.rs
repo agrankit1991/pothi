@@ -2445,3 +2445,58 @@ fn a_rename_tells_which_links_it_updated_and_which_it_could_not() {
         "Links updated in \u{2068}1\u{2069} note"
     ));
 }
+
+/// A one-pixel-tall PNG `width` pixels wide.
+fn png(width: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(width, 1))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+/// What each embed in the open note shows: a picture's size, or how the
+/// editor is told to show it.
+fn embeds_shown(pothi: &Pothi) -> Vec<String> {
+    pothi
+        .session
+        .document()
+        .embeds()
+        .map(
+            |embed| match pothi.images.view(embed, pothi.session.note(), &pothi.index) {
+                pothi_editor::EmbedView::Image(picture) => {
+                    format!("{}x{}", picture.width, picture.height)
+                }
+                other => format!("{other:?}"),
+            },
+        )
+        .collect()
+}
+
+#[test]
+fn images_a_note_embeds_are_read_in_the_background_and_shown() {
+    let folder = TempDir::new().unwrap();
+    fs::write(folder.path().join("shots.md"), "![[a.png]]\n").unwrap();
+    fs::write(folder.path().join("a.png"), png(3)).unwrap();
+    fs::write(folder.path().join("b.png"), png(5)).unwrap();
+    let mut pothi = start(Some(folder.path().join("shots.md")));
+    assert_eq!(embeds_shown(&pothi), ["3x1"]);
+
+    // An embed typed into the note is read as soon as it is written.
+    type_text(&mut pothi, "![[b.png]]\n");
+    assert_eq!(embeds_shown(&pothi), ["5x1", "3x1"]);
+
+    // Another note drops them (`note_images` tests check the dropping);
+    // coming back reads them again.
+    fs::write(folder.path().join("other.md"), "").unwrap();
+    send(
+        &mut pothi,
+        Message::OpenNote(VaultPath::new("other.md").unwrap()),
+    );
+    assert_eq!(embeds_shown(&pothi), Vec::<String>::new());
+    send(
+        &mut pothi,
+        Message::OpenNote(VaultPath::new("shots.md").unwrap()),
+    );
+    assert_eq!(embeds_shown(&pothi), ["5x1", "3x1"]);
+}
