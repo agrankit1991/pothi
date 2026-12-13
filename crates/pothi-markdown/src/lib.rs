@@ -16,7 +16,9 @@
 mod dialect;
 mod outline;
 mod tag;
+mod written_target;
 
 pub use dialect::{Events, parse};
 pub use outline::{Heading, Link, LinkForm, Outline, outline};
 pub use pulldown_cmark;
+pub use written_target::{Spelling, WrittenTarget, spell};

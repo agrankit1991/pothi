@@ -6,6 +6,7 @@
 
 use crate::parse;
 use crate::tag::tag_names;
+use crate::written_target::{Spelling, WrittenTarget, written_target};
 use pulldown_cmark::{CowStr, Event, LinkType, Tag, TagEnd};
 use std::ops::Range;
 
@@ -45,6 +46,10 @@ pub struct Link {
     pub form: LinkForm,
     /// Where the whole link is in the note, in bytes.
     pub range: Range<usize>,
+    /// Where and how the target is written, for pointing the link elsewhere
+    /// in place; `None` when it can't be rewritten there (a reference link,
+    /// or a destination written with escapes).
+    pub written: Option<WrittenTarget>,
 }
 
 /// How a link is written, which decides how it shows.
@@ -90,7 +95,7 @@ pub fn outline(text: &str) -> Outline {
                 };
                 outline
                     .links
-                    .extend(link(form, link_type, &dest_url, range));
+                    .extend(link(text, form, link_type, &dest_url, range));
             }
             Event::Start(Tag::Image {
                 link_type,
@@ -100,7 +105,7 @@ pub fn outline(text: &str) -> Outline {
                 links_open += 1;
                 outline
                     .links
-                    .extend(link(LinkForm::Embed, link_type, &dest_url, range));
+                    .extend(link(text, LinkForm::Embed, link_type, &dest_url, range));
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
                 links_open = links_open.saturating_sub(1);
@@ -128,9 +133,10 @@ pub fn outline(text: &str) -> Outline {
     outline
 }
 
-/// The link a parsed destination makes, or `None` for a web or mail link,
-/// an empty one, or one whose percent-encoding is not UTF-8.
+/// The link a parsed destination makes in `text`, or `None` for a web or
+/// mail link, an empty one, or one whose percent-encoding is not UTF-8.
 fn link(
+    text: &str,
     form: LinkForm,
     link_type: LinkType,
     destination: &CowStr<'_>,
@@ -150,12 +156,27 @@ fn link(
     if target.is_empty() && heading.is_none() {
         return None;
     }
+    // Kept only when the written text reads back as this target, so a
+    // rewrite in place can never land on the wrong bytes.
+    let written = written_target(text, &range, link_type, destination).filter(|written| {
+        text.get(written.range.clone())
+            .is_some_and(|spelled| reads_as(spelled, written.spelling, target))
+    });
     Some(Link {
         target: target.to_owned(),
         heading: heading.map(str::to_owned),
         form,
         range,
+        written,
     })
+}
+
+/// Whether `spelled`, written with `spelling`, reads as `target`.
+fn reads_as(spelled: &str, spelling: Spelling, target: &str) -> bool {
+    match spelling {
+        Spelling::Wiki => spelled == target,
+        Spelling::Url => urlencoding::decode(spelled).is_ok_and(|decoded| decoded == target),
+    }
 }
 
 /// Whether `destination` starts with a URL scheme (`https:`, `mailto:`,

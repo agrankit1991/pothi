@@ -40,6 +40,7 @@ fn link(target: &str, form: LinkForm) -> Link {
         heading: None,
         form,
         range: 0..1,
+        written: None,
     }
 }
 
