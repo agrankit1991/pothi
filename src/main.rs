@@ -7,6 +7,9 @@
 //! welcome note shows until a folder is opened.
 
 mod app;
+mod explorer;
+mod file_change;
+mod file_form;
 mod i18n;
 mod session;
 

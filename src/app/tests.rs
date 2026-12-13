@@ -8,8 +8,10 @@ use cosmic::Application as _;
 use cosmic::iced::futures::{StreamExt, executor};
 use cosmic::iced::keyboard::key;
 use cosmic::iced::runtime;
+use cosmic::iced::{Event, Rectangle, mouse};
 use cosmic::iced::{Point, Size};
 use iced_test::Simulator;
+use iced_test::selector::Candidate;
 use std::collections::VecDeque;
 use std::fs;
 use tempfile::TempDir;
@@ -90,10 +92,14 @@ fn type_text(pothi: &mut Pothi, text: &str) {
 }
 
 fn ctrl_s() -> Message {
+    ctrl("s", key::Code::KeyS)
+}
+
+fn ctrl(letter: &str, code: key::Code) -> Message {
     Message::Key(keyboard::Event::KeyPressed {
-        key: Key::Character("s".into()),
-        modified_key: Key::Character("s".into()),
-        physical_key: key::Physical::Code(key::Code::KeyS),
+        key: Key::Character(letter.into()),
+        modified_key: Key::Character(letter.into()),
+        physical_key: key::Physical::Code(code),
         location: keyboard::Location::Standard,
         modifiers: Modifiers::CTRL,
         text: None,
@@ -110,6 +116,44 @@ fn simulator(
         Size::new(800.0, 600.0),
         element,
     )
+}
+
+/// Where `wanted` shows as plain text. Only text is inspected: reading a
+/// libcosmic text input's text through a selector panics (`todo!()` in
+/// its `operation::TextInput::text`), so text search by `find` or `click`
+/// can't be used on a view that holds one.
+fn text_at(
+    ui: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+    wanted: &str,
+) -> Option<Rectangle> {
+    ui.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text {
+            content,
+            visible_bounds,
+            ..
+        } if content == wanted => visible_bounds,
+        _ => None,
+    })
+    .ok()
+}
+
+/// Presses and releases the left button at `point`. `click(point)` clicks
+/// the centre of the first widget holding the point, which is often a
+/// container.
+fn press_at(ui: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>, point: Point) {
+    ui.point_at(point);
+    ui.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+}
+
+/// Clicks the `index`th of `buttons`, rendered alone.
+fn click_button(buttons: Vec<Element<'_, Message>>, index: usize) -> Vec<Message> {
+    let button = buttons.into_iter().nth(index).expect("the button exists");
+    let mut ui = simulator(cosmic::iced::widget::row([button]).into());
+    press_at(&mut ui, Point::new(12.0, 12.0));
+    ui.into_messages().collect()
 }
 
 #[test]
@@ -213,7 +257,8 @@ fn selecting_notes_opens_them_and_ctrl_s_saves() {
     let Message::Key(keyboard::Event::KeyPressed { key, .. }) = ctrl_s() else {
         unreachable!()
     };
-    assert!(!is_save_shortcut(&key, Modifiers::empty()));
+    assert!(!is_command(&key, Modifiers::empty(), "s"));
+    assert!(!is_command(&key, Modifiers::CTRL, "n"));
     send(
         &mut pothi,
         Message::Key(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
@@ -304,20 +349,20 @@ fn the_editor_and_a_failure_show_in_the_window() {
 fn the_header_buttons_open_a_folder_and_save() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().join("plan.md")));
-    let click_first = |elements: Vec<Element<'_, Message>>| {
-        let mut ui = simulator(cosmic::iced::widget::row(elements).into());
-        ui.click(Point::new(12.0, 12.0)).ok();
-        ui.into_messages().collect::<Vec<_>>()
-    };
-    let messages = click_first(pothi.header_start());
+    let messages = click_button(pothi.header_start(), 0);
     assert!(
         matches!(messages.as_slice(), [Message::ChooseFolder]),
         "{messages:?}"
     );
+    let messages = click_button(pothi.header_start(), 2);
+    assert!(
+        matches!(messages.as_slice(), [Message::NewFolder]),
+        "{messages:?}"
+    );
     // Save is disabled while the note is clean.
-    assert!(click_first(pothi.header_end()).is_empty());
+    assert!(click_button(pothi.header_end(), 0).is_empty());
     type_text(&mut pothi, "x");
-    let messages = click_first(pothi.header_end());
+    let messages = click_button(pothi.header_end(), 0);
     assert!(
         matches!(messages.as_slice(), [Message::Save]),
         "{messages:?}"
@@ -401,4 +446,278 @@ fn text_typed_with_no_note_open_is_discarded_only_when_the_user_says_so() {
         );
     }
     assert!(send(&mut pothi, Message::Answer(Answer::Discard)));
+}
+
+// Tests never move an entry that exists to the trash: `task::blocking`
+// starts its thread as soon as the task is made, so even a trash task that
+// is never driven would reach the desktop's real trash. Trashing itself is
+// tested in `pothi-vault`, with the trash redirected to a temporary folder.
+
+/// Right-clicks the navigation entry named `name`, then picks `action` from
+/// its menu.
+fn from_menu(pothi: &mut Pothi, name: &str, action: EntryAction) {
+    let id = pothi
+        .nav
+        .iter()
+        .find(|&id| pothi.nav.text(id) == Some(name))
+        .unwrap_or_else(|| panic!("{name} is listed"));
+    let task = pothi.on_nav_context(id);
+    drive(pothi, task);
+    send(pothi, Message::Entry(action));
+}
+
+fn form_purpose(pothi: &Pothi) -> Option<&Purpose> {
+    pothi.form.as_ref().map(FileForm::purpose)
+}
+
+/// Clicks `label` in the dialog showing and returns what it published.
+fn click_in_dialog(pothi: &Pothi, label: &str) -> Vec<Message> {
+    let dialog = pothi.dialog().expect("a dialog is showing");
+    let mut ui = simulator(dialog);
+    let bounds = text_at(&mut ui, label).unwrap_or_else(|| panic!("{label} is shown"));
+    press_at(&mut ui, bounds.center());
+    ui.into_messages().collect()
+}
+
+/// Whether the dialog showing has `wanted` as plain text.
+fn dialog_shows(pothi: &Pothi, wanted: &str) -> bool {
+    let dialog = pothi.dialog().expect("a dialog is showing");
+    text_at(&mut simulator(dialog), wanted).is_some()
+}
+
+#[test]
+fn a_new_note_from_the_header_is_created_listed_and_opened() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    let messages = click_button(pothi.header_start(), 1);
+    assert!(
+        matches!(messages.as_slice(), [Message::NewNote]),
+        "{messages:?}"
+    );
+    send(&mut pothi, Message::NewNote);
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+    // An empty name leaves Create disabled, with nothing to point out.
+    assert!(click_in_dialog(&pothi, "Create").is_empty());
+    send(&mut pothi, Message::FormName("ideas".into()));
+    let messages = click_in_dialog(&pothi, "Create");
+    assert!(
+        matches!(messages.as_slice(), [Message::FormSubmit]),
+        "{messages:?}"
+    );
+    send(&mut pothi, Message::FormSubmit);
+    assert!(pothi.form.is_none());
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/ideas.md")).unwrap(),
+        ""
+    );
+    assert_eq!(
+        pothi.session.note(),
+        Some(&VaultPath::new("projects/ideas.md").unwrap())
+    );
+    assert_eq!(
+        listed(&pothi),
+        [
+            ("projects".into(), 0),
+            ("ideas".into(), 1),
+            ("old".into(), 1),
+            ("plan".into(), 0)
+        ]
+    );
+    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("ideas"));
+}
+
+#[test]
+fn ctrl_n_asks_for_a_note_and_escape_closes_the_dialog() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.form.is_none());
+}
+
+#[test]
+fn without_a_vault_nothing_asks_for_a_name() {
+    let mut pothi = start(None);
+    send(&mut pothi, Message::NewNote);
+    send(&mut pothi, Message::NewFolder);
+    assert!(pothi.form.is_none());
+    assert!(click_button(pothi.header_start(), 1).is_empty());
+    assert!(click_button(pothi.header_start(), 2).is_empty());
+}
+
+#[test]
+fn a_name_that_cannot_be_used_says_why_and_is_not_submitted() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::NewNote);
+    for (typed, shown) in [
+        ("plan", "That folder already has something with this name."),
+        ("a/b", "A name can't contain /."),
+        (".secret", "A name starting with . would hide it."),
+        (
+            "two\nlines",
+            "A name can't contain line breaks or other control characters.",
+        ),
+    ] {
+        send(&mut pothi, Message::FormName(typed.into()));
+        assert!(dialog_shows(&pothi, shown), "{typed:?}");
+        assert!(click_in_dialog(&pothi, "Create").is_empty(), "{typed:?}");
+    }
+    send(&mut pothi, Message::FormSubmit);
+    assert!(pothi.form.is_some());
+}
+
+#[test]
+fn a_folder_made_from_a_folders_menu_goes_inside_it() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    from_menu(&mut pothi, "projects", EntryAction::NewFolder);
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewFolder));
+    send(&mut pothi, Message::FormName("archive".into()));
+    send(&mut pothi, Message::FormSubmit);
+    assert!(folder.path().join("projects/archive").is_dir());
+    assert_eq!(
+        listed(&pothi),
+        [
+            ("projects".into(), 0),
+            ("archive".into(), 1),
+            ("old".into(), 1),
+            ("plan".into(), 0)
+        ]
+    );
+    from_menu(&mut pothi, "archive", EntryAction::NewNote);
+    send(&mut pothi, Message::FormName("idea".into()));
+    send(&mut pothi, Message::FormSubmit);
+    assert!(folder.path().join("projects/archive/idea.md").is_file());
+}
+
+#[test]
+fn the_menu_is_offered_and_acts_on_the_entry_right_clicked() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    assert!(pothi.nav_context_menu().is_some());
+    // The menu's items render in an overlay that the simulator's search
+    // can't see, so the right-click and the pick are sent as libcosmic
+    // sends them; showing the menu is a manual check.
+    from_menu(&mut pothi, "plan", EntryAction::Rename);
+    assert!(
+        matches!(form_purpose(&pothi), Some(Purpose::Rename(entry)) if entry.path.as_str() == "plan.md")
+    );
+    send(&mut pothi, Message::FormCancel);
+    from_menu(&mut pothi, "plan", EntryAction::NewNote);
+    let form = pothi.form.as_ref().expect("the dialog is showing");
+    assert_eq!(form.folder_index(pothi.explorer.tree()), Some(0));
+}
+
+#[test]
+fn renaming_the_open_note_into_a_folder_keeps_it_open() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    type_text(&mut pothi, "my ");
+    from_menu(&mut pothi, "plan", EntryAction::Rename);
+    let form = pothi.form.as_ref().expect("the dialog is showing");
+    assert_eq!(form.name(), "plan");
+    // Nothing changed yet: Rename stays disabled.
+    assert!(click_in_dialog(&pothi, "Rename").is_empty());
+    send(&mut pothi, Message::FormName("goals".into()));
+    send(&mut pothi, Message::FormFolder(1));
+    send(&mut pothi, Message::FormSubmit);
+    assert!(!folder.path().join("plan.md").exists());
+    let moved = VaultPath::new("projects/goals.md").unwrap();
+    assert_eq!(pothi.session.note(), Some(&moved));
+    assert!(pothi.session.is_dirty());
+    send(&mut pothi, ctrl_s());
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/goals.md")).unwrap(),
+        "my plan"
+    );
+    assert_eq!(pothi.nav.text(pothi.nav.active()), Some("goals"));
+}
+
+#[test]
+fn trashing_asks_first_and_reports_a_failure() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    from_menu(&mut pothi, "projects", EntryAction::Trash);
+    {
+        let dialog = pothi.dialog().expect("the question is showing");
+        let mut ui = simulator(dialog);
+        assert!(text_at(&mut ui, "Move \u{2068}projects\u{2069} to the trash?").is_some());
+        assert!(
+            text_at(
+                &mut ui,
+                "Everything in this folder goes with it. You can restore it from the trash."
+            )
+            .is_some()
+        );
+    }
+    from_menu(&mut pothi, "plan", EntryAction::Trash);
+    let messages = click_in_dialog(&pothi, "Move to trash");
+    assert!(
+        matches!(messages.as_slice(), [Message::FormSubmit]),
+        "{messages:?}"
+    );
+    // Gone from disk before the answer: the vault refuses before the
+    // trash is reached, and the listing catches up.
+    fs::remove_file(folder.path().join("plan.md")).unwrap();
+    send(&mut pothi, Message::FormSubmit);
+    assert!(
+        pothi
+            .session
+            .error()
+            .is_some_and(|error| error.starts_with("plan.md: ")),
+        "{:?}",
+        pothi.session.error()
+    );
+    assert_eq!(listed(&pothi), [("projects".into(), 0)]);
+}
+
+#[test]
+fn escape_cancels_a_question_before_a_file_dialog() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    type_text(&mut pothi, "my ");
+    send(&mut pothi, Message::NewNote);
+    send(&mut pothi, Message::CloseRequested);
+    assert_eq!(pothi.session.prompt(), Some(Prompt::UnsavedChanges));
+    assert!(dialog_shows(&pothi, "Don't save"));
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert_eq!(pothi.session.prompt(), None);
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+}
+
+#[test]
+fn a_stale_or_failed_listing_is_handled() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let older = pothi.explorer.start_scan();
+    let newer = pothi.explorer.start_scan();
+    send(&mut pothi, Message::Scanned(older, Ok(Tree::default())));
+    assert_eq!(listed(&pothi).len(), 2);
+    send(
+        &mut pothi,
+        Message::Scanned(newer, Err("unreadable".into())),
+    );
+    assert_eq!(pothi.session.error(), Some("unreadable"));
+    assert_eq!(listed(&pothi).len(), 2);
+}
+
+#[test]
+fn opening_another_vault_closes_the_file_dialog() {
+    let folder = notes();
+    let other = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::NewFolder);
+    send(
+        &mut pothi,
+        Message::FolderChosen(Some(other.path().to_path_buf())),
+    );
+    assert!(pothi.form.is_none());
+    send(&mut pothi, Message::Entry(EntryAction::Rename));
+    assert!(pothi.form.is_none());
 }

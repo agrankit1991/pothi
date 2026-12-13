@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-13 (file dialogs and the tree's menu).
 
 ## Dependency
 
@@ -43,7 +43,10 @@ paths:
 - `cosmic::Core::default()` builds an app without a window, so `Application::init`, `update` and `view` are testable.
 - Integration tests get a scratch directory in `env!("CARGO_TARGET_TMPDIR")`.
 - **Tasks run in tests:** `runtime::task::into_stream(task)` drained with `futures::executor::block_on` yields `runtime::Action::Output(cosmic::Action::App(message))` for app messages and `runtime::Action::Exit` for an exit. `drive` in `src/app/tests.rs` feeds them back through `update`, a small runtime.
-- The simulator's `find` and `click` take visible text (`ui.click("Save")`) or a `Point`.
+- The simulator's `find` and `click` take visible text (`ui.click("Save")`), a widget `Id`, a `Point` or a closure over `iced_test::selector::Candidate`.
+- **`click(point)` clicks the centre of the first widget holding the point,** often a container around many buttons, not the point itself. To press at an exact spot: `ui.point_at(point)` then `ui.simulate([ButtonPressed(Left), ButtonReleased(Left)])` (`press_at` in `src/app/tests.rs`).
+- **libcosmic's text input panics under the simulator's search:** its `operation::TextInput::text` is `todo!()`, and the text, `Id` and `Point` selectors read it whenever they meet (or land on) a text input. On a view holding one, search with a closure that matches only `Candidate::Text` (`text_at` in `src/app/tests.rs`). Only `iced_selector` calls it, and that crate reaches Pothi only through the `iced_test` dev-dependency, so shipped builds are unaffected (checked with `cargo tree -e normal -i iced_selector`, 2026-12-13).
+- **`runtime::task::blocking` starts its thread when the task is created,** not when the runtime polls it: dropping the task does not stop the work. A test that merely builds a task for real disk work (moving to the trash, say) does that work.
 - **The simulator starts from a fresh widget cache**, so state that carries across rebuilds (scrolling, what a widget remembers between documents) needs the runtime's loop: `UserInterface::build(element, size, cache, &mut renderer)`, `update(..)`, `into_cache()`, with a renderer from `<cosmic::Renderer as advanced::renderer::Headless>::new(font, size, None)` run with `iced_test::futures::futures::executor::block_on`. `Window` in `crates/pothi-editor/tests/live_preview.rs` does this. Where a text widget draws its caret shows in `update`'s result: after a `window::Event::RedrawRequested`, `user_interface::State::Updated { input_method: InputMethod::Enabled { cursor, .. }, .. }` holds the caret's rectangle (`Window::caret`).
 
 ## App
@@ -53,6 +56,9 @@ paths:
 - **Closing:** the header's close button calls `Application::on_app_exit`; returning a message handles it in `update`, returning `None` closes the main window. A compositor close (Alt+F4, Hyprland's killactive) closes at once unless `Settings::exit_on_close(false)`; then it arrives through `window::close_requests()`. That setting also stops the exit when the main window closes, so an app using it must end with `cosmic::iced::exit()` itself, or it lingers with no window.
 - `button::icon(handle)` returns an icon-button builder, not `Button`; helpers take `impl Into<Element>`. `on_press_maybe(Option<Message>)` disables a button with `None`. Tooltips: `widget::tooltip(content, label, tooltip::Position::Bottom)`.
 - Dialogs: `Application::dialog` returns `widget::dialog().title().body().primary_action().secondary_action().tertiary_action()`; `button::suggested`, `destructive`, `standard` and `text` make the actions.
+- **Navigation bar menus:** `nav_context_menu()` returns `menu::nav_context(&key_binds, menus)` with **one inner `Vec` per entry, in the model's order**; libcosmic asserts the counts match when it shows a menu, so build the list from `nav.iter()`. A right-click calls `on_nav_context(id)` without selecting the entry (selection is the left button); the core's record of that id is `pub(crate)`, so the app keeps the entry itself. Menu actions implement `menu::Action` (`Copy + Eq`, `type Message = cosmic::Action<Message>`). The open menu's items render in an overlay the simulator's search can't see, so tests call `on_nav_context` and send the picked message themselves.
+- `on_escape` is called when Escape reaches the app; dialogs close through it.
+- `text_input::focus(id)` and `text_input::select_all(id)` are tasks; give the field `.id(widget::Id::new(..))`. `widget::dropdown(labels, selected_index, on_selected)` takes owned labels as a `Vec<String>`.
 - Navigation bar: `nav_model()` returning `Some` shows it. `nav_bar::Model::insert()` chains `.text()`, `.icon(icon::from_name(..))`, `.indent(u16)`, `.data(T)` and `.activate()`; read back with `data::<T>(id)`, `iter()`, `active()`, `text(id)`, `indent(id)`.
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.
 - Folder picker (the `xdg-portal` feature): `cosmic::dialog::file_chooser::open::Dialog::new().title(..).open_folder().await`, then `response.url().to_file_path()`.

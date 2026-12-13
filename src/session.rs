@@ -8,7 +8,7 @@
 //! and hands back an [`Effect`] for the app to carry out; note work comes
 //! back as an [`Outcome`] through [`Session::finish`]. So every path through
 //! the unsaved-changes guard is tested without a window, and with a disk only
-//! where [`NoteWork::run`] touches one.
+//! where [`VaultWork::run`] touches one.
 //!
 //! The guard's rules:
 //! - A request that would replace unsaved text waits for the user's answer:
@@ -22,10 +22,17 @@
 //!   only once it is done.
 //! - A waiting request goes ahead only once the text is saved or the user
 //!   chose to drop it. Edits wait while a note loads.
+//! - Changes to the vault's files (create, rename, move, trash) are writes
+//!   too: they take turns with saves, and one asked for while another write
+//!   runs or a question waits for the user waits its turn. The open note
+//!   follows a rename, closes once it goes to the trash, and a created note
+//!   opens.
 
+use crate::file_change::FileChange;
 use crate::fl;
 use pothi_editor::{Action, Document, TextId};
 use pothi_vault::{Note, Vault, VaultError, VaultPath, Version};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 /// Something the user asked for that replaces the text in the editor.
@@ -42,9 +49,9 @@ pub(crate) enum Intent {
 /// Work the session needs the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Effect {
-    /// Read or write a note, away from the UI, then report its
-    /// [`Outcome`] to [`Session::finish`].
-    Note(NoteWork),
+    /// Read or write a note, or change the vault's files, away from the UI,
+    /// then report its [`Outcome`] to [`Session::finish`].
+    Work(VaultWork),
     /// Open this folder as the vault, then [`Session::reset`] on success or
     /// [`Session::fail`] on failure.
     OpenVault(PathBuf),
@@ -57,9 +64,10 @@ pub(crate) enum Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ticket(u64);
 
-/// Reading or writing one note: the work behind [`Effect::Note`].
+/// Work on the vault's files: reading or writing a note, or a change the
+/// user asked for. It is what [`Effect::Work`] carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum NoteWork {
+pub(crate) enum VaultWork {
     /// Read the note.
     Load {
         /// The note to read.
@@ -93,9 +101,16 @@ pub(crate) enum NoteWork {
         /// The request this answers.
         ticket: Ticket,
     },
+    /// Make a change to the vault's files.
+    Change {
+        /// The change.
+        change: FileChange,
+        /// The request this answers.
+        ticket: Ticket,
+    },
 }
 
-impl NoteWork {
+impl VaultWork {
     /// Does the work on `vault`. It blocks on the disk, so the app runs it
     /// off the UI thread.
     pub(crate) fn run(self, vault: &Vault) -> Outcome {
@@ -127,11 +142,16 @@ impl NoteWork {
                 text_id,
                 result: vault.overwrite(&path, &text).map_err(failure),
             },
+            Self::Change { change, ticket } => Outcome::Changed {
+                result: change.run(vault),
+                change,
+                ticket,
+            },
         }
     }
 }
 
-/// How a piece of [`NoteWork`] turned out.
+/// How a piece of [`VaultWork`] turned out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// A note was read, or why it could not be.
@@ -151,6 +171,15 @@ pub(crate) enum Outcome {
         text_id: TextId,
         /// The new version on disk, or the failure.
         result: Result<Version, SaveFailure>,
+    },
+    /// A change to the vault's files was made, or why it could not be.
+    Changed {
+        /// The request this answers.
+        ticket: Ticket,
+        /// The change.
+        change: FileChange,
+        /// Nothing, or the failure described for the user.
+        result: Result<(), String>,
     },
 }
 
@@ -211,13 +240,16 @@ struct OpenNote {
     version: Version,
 }
 
-/// The write on its way to disk.
+/// The write on its way to disk: a save, or a change to the vault's files.
 #[derive(Debug, Clone, Copy)]
 struct Write {
     ticket: Ticket,
-    /// Whether it writes the text the editor shows. It stops doing so when
-    /// the user lets that text go, and its outcome then changes nothing.
-    for_open_note: bool,
+    /// Whether it saves the editor's text, as opposed to changing files.
+    is_save: bool,
+    /// Whether its outcome still applies. A save stops applying when the
+    /// user lets its text go, and any write when another vault opens; its
+    /// outcome then changes nothing.
+    applies: bool,
 }
 
 /// The editing session: one document, maybe backed by a note.
@@ -235,9 +267,20 @@ pub(crate) struct Session {
     error: Option<String>,
     /// The load whose note will replace the document; edits wait meanwhile.
     loading: Option<Ticket>,
+    /// The note to load once the change on its way is made: the change may
+    /// move or trash it, so the load reads it where the change leaves it.
+    /// The load's ticket is `loading`.
+    load_after_change: Option<VaultPath>,
     writing: Option<Write>,
     /// Whether the user asked to save while a write was on its way.
     save_queued: bool,
+    /// Changes to files the user asked for, waiting for their turn.
+    queued_changes: VecDeque<FileChange>,
+    /// The change last made, until the shell takes it.
+    made_change: Option<FileChange>,
+    /// The text shown when no note is open, shown again when the open note
+    /// goes to the trash.
+    start_text: String,
     /// Whether Pothi should exit once the running write is done.
     exiting: bool,
     /// The last ticket handed out.
@@ -256,8 +299,12 @@ impl Session {
             pending: None,
             error: None,
             loading: None,
+            load_after_change: None,
             writing: None,
             save_queued: false,
+            queued_changes: VecDeque::new(),
+            made_change: None,
+            start_text: text.to_owned(),
             exiting: false,
             last_ticket: 0,
         }
@@ -379,7 +426,7 @@ impl Session {
         }
         let ticket = self.start_write();
         let note = self.note.as_ref()?;
-        Some(Effect::Note(NoteWork::Save {
+        Some(Effect::Work(VaultWork::Save {
             path: note.path.clone(),
             text: self.document.file_text(),
             expected: note.version,
@@ -390,6 +437,28 @@ impl Session {
 
     /// Acts on the user's answer to the current prompt.
     pub(crate) fn answer(&mut self, answer: Answer) -> Option<Effect> {
+        let effect = self.answer_prompt(answer);
+        self.next_change(effect)
+    }
+
+    /// The change to files made since the last call, if any, so the shell
+    /// can bring what refers to paths (the file tree) in line with it. A
+    /// change that failed, or that was meant for a vault no longer open, is
+    /// never reported.
+    pub(crate) fn take_made_change(&mut self) -> Option<FileChange> {
+        self.made_change.take()
+    }
+
+    /// Asks for a change to the vault's files. It starts at once unless a
+    /// write is on its way or a question waits for the user; then it waits
+    /// its turn.
+    pub(crate) fn change_files(&mut self, change: FileChange) -> Option<Effect> {
+        self.queued_changes.push_back(change);
+        self.next_change(None)
+    }
+
+    /// What `answer` does to the prompt it answers.
+    fn answer_prompt(&mut self, answer: Answer) -> Option<Effect> {
         let prompt = self.prompt.take()?;
         match (prompt, answer) {
             (_, Answer::Cancel) | (Prompt::UnsavedScratch, Answer::Keep) => {
@@ -404,7 +473,7 @@ impl Session {
             (Prompt::ChangedOnDisk | Prompt::DeletedOnDisk, Answer::Keep) => {
                 let ticket = self.start_write();
                 let note = self.note.as_ref()?;
-                Some(Effect::Note(NoteWork::Overwrite {
+                Some(Effect::Work(VaultWork::Overwrite {
                     path: note.path.clone(),
                     text: self.document.file_text(),
                     text_id: self.document.text_id(),
@@ -419,7 +488,7 @@ impl Session {
         }
     }
 
-    /// Takes in how a piece of [`NoteWork`] turned out, and goes on with
+    /// Takes in how a piece of [`VaultWork`] turned out, and goes on with
     /// whatever was waiting for it. Outcomes of requests no longer waiting
     /// change nothing.
     pub(crate) fn finish(&mut self, outcome: Outcome) -> Option<Effect> {
@@ -430,22 +499,34 @@ impl Session {
                 result,
             } => {
                 self.loaded(path, ticket, result);
-                None
+                self.next_change(None)
             }
             Outcome::Saved {
                 ticket,
                 text_id,
                 result,
-            } => self.saved(ticket, text_id, result),
+            } => {
+                let effect = self.saved(ticket, text_id, result);
+                self.next_change(effect)
+            }
+            Outcome::Changed {
+                ticket,
+                change,
+                result,
+            } => {
+                let effect = self.changed(ticket, &change, result);
+                self.next_change(effect)
+            }
         }
     }
 
     /// Starts over with `text` and no note open, as when another vault was
     /// opened. A write still on its way keeps later writes waiting, and
-    /// tickets stay unique.
+    /// tickets stay unique. Changes still waiting for their turn are
+    /// dropped: they were meant for the previous vault.
     pub(crate) fn reset(&mut self, text: &str) {
         let writing = self.writing.map(|write| Write {
-            for_open_note: false,
+            applies: false,
             ..write
         });
         *self = Self {
@@ -470,9 +551,45 @@ impl Session {
         let ticket = self.next_ticket();
         self.writing = Some(Write {
             ticket,
-            for_open_note: true,
+            is_save: true,
+            applies: true,
         });
         ticket
+    }
+
+    fn start_change(&mut self, change: FileChange) -> Effect {
+        let ticket = self.next_ticket();
+        self.writing = Some(Write {
+            ticket,
+            is_save: false,
+            applies: true,
+        });
+        Effect::Work(VaultWork::Change { change, ticket })
+    }
+
+    /// Starts the next change waiting for its turn, when nothing is being
+    /// written or loaded and no question waits for the user; an `effect`
+    /// already due goes first. A load in flight could read a note the change
+    /// moves away.
+    fn next_change(&mut self, effect: Option<Effect>) -> Option<Effect> {
+        if effect.is_some()
+            || self.writing.is_some()
+            || self.loading.is_some()
+            || self.prompt.is_some()
+        {
+            return effect;
+        }
+        let change = self.queued_changes.pop_front()?;
+        Some(self.start_change(change))
+    }
+
+    /// What follows a write while Pothi waits to exit: the next change still
+    /// waiting for its turn, or the exit itself.
+    fn exit_after_changes(&mut self) -> Effect {
+        match self.queued_changes.pop_front() {
+            Some(change) => self.start_change(change),
+            None => Effect::Exit,
+        }
     }
 
     /// Carries out a request the user is clear to make: the text in the
@@ -480,20 +597,27 @@ impl Session {
     fn carry_out(&mut self, intent: Intent) -> Option<Effect> {
         match intent {
             Intent::Open(path) => {
-                // The shown text is being replaced, so a write still on its
+                // The shown text is being replaced, so a save still on its
                 // way no longer speaks for it, and neither does a queued save.
-                if let Some(write) = &mut self.writing {
-                    write.for_open_note = false;
+                if let Some(write) = &mut self.writing
+                    && write.is_save
+                {
+                    write.applies = false;
                 }
                 self.save_queued = false;
                 let ticket = self.next_ticket();
                 self.loading = Some(ticket);
-                Some(Effect::Note(NoteWork::Load { path, ticket }))
+                if self.writing.is_some_and(|write| !write.is_save) {
+                    self.load_after_change = Some(path);
+                    return None;
+                }
+                self.load_after_change = None;
+                Some(Effect::Work(VaultWork::Load { path, ticket }))
             }
             Intent::OpenVault(folder) => Some(Effect::OpenVault(folder)),
-            Intent::Exit if self.writing.is_some() => {
+            Intent::Exit if self.writing.is_some() || !self.queued_changes.is_empty() => {
                 self.exiting = true;
-                None
+                self.next_change(None)
             }
             Intent::Exit => Some(Effect::Exit),
         }
@@ -545,10 +669,10 @@ impl Session {
         let write = self.writing.filter(|write| write.ticket == ticket)?;
         self.writing = None;
         if self.exiting {
-            return Some(Effect::Exit);
+            return Some(self.exit_after_changes());
         }
         let queued = std::mem::take(&mut self.save_queued);
-        if write.for_open_note {
+        if write.applies {
             match result {
                 Ok(version) => {
                     self.note.as_mut()?.version = version;
@@ -569,11 +693,94 @@ impl Session {
                 }
             }
         }
-        if self.prompt.is_none() && (queued || self.pending.is_some()) {
+        self.go_on(queued)
+    }
+
+    fn changed(
+        &mut self,
+        ticket: Ticket,
+        change: &FileChange,
+        result: Result<(), String>,
+    ) -> Option<Effect> {
+        let write = self.writing.filter(|write| write.ticket == ticket)?;
+        self.writing = None;
+        if self.exiting {
+            return Some(self.exit_after_changes());
+        }
+        let queued = std::mem::take(&mut self.save_queued);
+        if write.applies {
+            match result {
+                Ok(()) => {
+                    self.made_change = Some(change.clone());
+                    if let Some(effect) = self.follow(change) {
+                        return Some(effect);
+                    }
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        if let Some(path) = self.load_after_change.take() {
+            return self
+                .loading
+                .map(|ticket| Effect::Work(VaultWork::Load { path, ticket }));
+        }
+        self.go_on(queued)
+    }
+
+    /// Goes on once a write is done: with a save asked for meanwhile, or the
+    /// request waiting on it, unless a question now stands in the way.
+    fn go_on(&mut self, save_queued: bool) -> Option<Effect> {
+        if self.prompt.is_none() && (save_queued || self.pending.is_some()) {
             self.save_then_go_ahead()
         } else {
             None
         }
+    }
+
+    /// Brings the session in line with a change made on disk: the open note,
+    /// a note waiting to load and a waiting request follow a rename, the open
+    /// note closes once it went to the trash, and a created note opens unless
+    /// the user asked for another note meanwhile.
+    fn follow(&mut self, change: &FileChange) -> Option<Effect> {
+        if let Some(note) = self.note.take() {
+            match change.follow(&note.path) {
+                Some(path) => self.note = Some(OpenNote { path, ..note }),
+                None => self.close_note(),
+            }
+        }
+        if let Some(Intent::Open(path)) = &self.pending {
+            let followed = change.follow(path).map(Intent::Open);
+            self.pending = followed;
+        }
+        if let Some(path) = self.load_after_change.take() {
+            self.load_after_change = change.follow(&path);
+            if self.load_after_change.is_none() {
+                self.loading = None;
+            }
+        }
+        // Unsaved changes are asked about only while a note is open, so this
+        // question was about the note just sent to the trash: nothing is
+        // left to ask.
+        if self.note.is_none() && self.prompt == Some(Prompt::UnsavedChanges) {
+            self.prompt = None;
+            return self.go_ahead();
+        }
+        match change {
+            FileChange::CreateNote(path) if self.loading.is_none() && self.pending.is_none() => {
+                self.request(Intent::Open(path.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Closes the open note, as when it went to the trash: the start text
+    /// shows, and the note's unsaved changes, which the user chose to let
+    /// go, are dropped.
+    fn close_note(&mut self) {
+        self.note = None;
+        self.document = Document::new(&self.start_text);
+        self.clean_text = self.document.text_id();
+        self.save_queued = false;
     }
 }
 

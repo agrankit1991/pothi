@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Pothi's window: the COSMIC application around the [`Session`]. It turns
-//! input into session calls, carries out the session's effects (note work
-//! on a background thread, opening a vault, exiting), and lists the vault's
-//! folders and notes in the navigation bar.
+//! input into session calls, carries out the session's effects (note and
+//! file work on a background thread, opening a vault, exiting), lists the
+//! vault's folders and notes in the navigation bar, and shows the dialogs
+//! that create, rename, move and trash them.
 
+use crate::explorer::{Explorer, ScanTicket};
+use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session};
 use cosmic::app::{Core, Task};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
 use cosmic::iced::{Subscription, window};
 use cosmic::prelude::*;
-use cosmic::widget::{self, button, icon, nav_bar, tooltip};
+use cosmic::widget::{self, button, icon, menu, nav_bar, text_input, tooltip};
 use pothi_editor::{Action, live_preview};
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The note Pothi shows when no note is open.
@@ -32,12 +35,37 @@ pub(crate) struct Pothi {
     core: Core,
     session: Session,
     vault: Option<Vault>,
-    tree: Tree,
-    /// The folders open in the navigation bar.
-    expanded: BTreeSet<VaultPath>,
+    explorer: Explorer,
     nav: nav_bar::Model,
     /// The window title last set, so it is sent only when it changes.
     title: String,
+    /// The file dialog showing, if any.
+    form: Option<FileForm>,
+    /// The entry last right-clicked in the navigation bar, which its menu
+    /// acts on.
+    menu_entry: Option<Entry>,
+}
+
+/// The choices in a navigation entry's menu. The entry is the one
+/// right-clicked last, which [`Pothi`] keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryAction {
+    /// A new note in the folder, or beside the note.
+    NewNote,
+    /// A new folder in the folder, or beside the note.
+    NewFolder,
+    /// Rename or move the entry.
+    Rename,
+    /// Move the entry to the trash.
+    Trash,
+}
+
+impl menu::Action for EntryAction {
+    type Message = cosmic::Action<Message>;
+
+    fn message(&self) -> cosmic::Action<Message> {
+        cosmic::Action::App(Message::Entry(*self))
+    }
 }
 
 /// Everything that changes Pothi's state.
@@ -53,8 +81,24 @@ pub(crate) enum Message {
     ChooseFolder,
     /// The folder the user chose, or `None` when they cancelled.
     FolderChosen(Option<PathBuf>),
-    /// Note work finished.
+    /// Note or file work finished.
     Done(Outcome),
+    /// A listing of the vault arrived, or why it failed.
+    Scanned(ScanTicket, Result<Tree, String>),
+    /// Ask for a new note, in the open note's folder.
+    NewNote,
+    /// Ask for a new folder, in the open note's folder.
+    NewFolder,
+    /// A choice from a navigation entry's menu.
+    Entry(EntryAction),
+    /// The name typed in the file dialog.
+    FormName(String),
+    /// The folder picked in the file dialog, by its place in the list.
+    FormFolder(usize),
+    /// Carry out the file dialog.
+    FormSubmit,
+    /// Close the file dialog.
+    FormCancel,
     /// A key press no widget used, for shortcuts.
     Key(keyboard::Event),
     /// The user asked to close Pothi.
@@ -82,10 +126,11 @@ impl cosmic::Application for Pothi {
             core,
             session: Session::new(WELCOME),
             vault: None,
-            tree: Tree::default(),
-            expanded: BTreeSet::new(),
+            explorer: Explorer::default(),
             nav: nav_bar::Model::default(),
             title: String::new(),
+            form: None,
+            menu_entry: None,
         };
         let work = flags
             .path
@@ -97,7 +142,16 @@ impl cosmic::Application for Pothi {
     fn header_start(&self) -> Vec<Element<'_, Message>> {
         let open =
             button::icon(icon::from_name("folder-open-symbolic")).on_press(Message::ChooseFolder);
-        vec![with_tooltip(open, fl!("open-folder"))]
+        let has_vault = self.vault.is_some();
+        let new_note = button::icon(icon::from_name("document-new-symbolic"))
+            .on_press_maybe(has_vault.then_some(Message::NewNote));
+        let new_folder = button::icon(icon::from_name("folder-new-symbolic"))
+            .on_press_maybe(has_vault.then_some(Message::NewFolder));
+        vec![
+            with_tooltip(open, fl!("open-folder")),
+            with_tooltip(new_note, fl!("new-note")),
+            with_tooltip(new_folder, fl!("new-folder")),
+        ]
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
@@ -110,15 +164,55 @@ impl cosmic::Application for Pothi {
         self.vault.as_ref().map(|_| &self.nav)
     }
 
+    fn nav_context_menu(&self) -> Option<Vec<menu::Tree<cosmic::Action<Message>>>> {
+        // libcosmic shows the menu at the clicked entry's place in this
+        // list, and asserts one menu per entry.
+        let menus = self
+            .nav
+            .iter()
+            .map(|id| {
+                let is_folder = self
+                    .nav
+                    .data::<Entry>(id)
+                    .is_some_and(|entry| entry.kind == EntryKind::Folder);
+                let mut items = Vec::new();
+                if is_folder {
+                    items.push(menu::Item::Button(
+                        fl!("new-note"),
+                        None,
+                        EntryAction::NewNote,
+                    ));
+                    items.push(menu::Item::Button(
+                        fl!("new-folder"),
+                        None,
+                        EntryAction::NewFolder,
+                    ));
+                    items.push(menu::Item::Divider);
+                }
+                items.push(menu::Item::Button(fl!("rename"), None, EntryAction::Rename));
+                items.push(menu::Item::Button(
+                    fl!("move-to-trash"),
+                    None,
+                    EntryAction::Trash,
+                ));
+                items
+            })
+            .collect();
+        Some(menu::nav_context(&HashMap::new(), menus))
+    }
+
+    fn on_nav_context(&mut self, id: nav_bar::Id) -> Task<Message> {
+        self.menu_entry = self.nav.data::<Entry>(id).cloned();
+        Task::none()
+    }
+
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
         let Some(entry) = self.nav.data::<Entry>(id).cloned() else {
             return Task::none();
         };
         match entry.kind {
             EntryKind::Folder => {
-                if !self.expanded.remove(&entry.path) {
-                    self.expanded.insert(entry.path);
-                }
+                self.explorer.toggle(entry.path);
                 self.rebuild_nav();
                 Task::none()
             }
@@ -135,60 +229,22 @@ impl cosmic::Application for Pothi {
         Some(Message::CloseRequested)
     }
 
+    fn on_escape(&mut self) -> Task<Message> {
+        if self.session.prompt().is_some() {
+            self.update(Message::Answer(Answer::Cancel))
+        } else {
+            self.update(Message::FormCancel)
+        }
+    }
+
     fn dialog(&self) -> Option<Element<'_, Message>> {
-        let prompt = self.session.prompt()?;
-        let note = self
-            .session
-            .note()
-            .map_or_else(String::new, |path| path.stem().to_owned());
-        let answer = |answer| Message::Answer(answer);
-        let cancel = button::standard(fl!("cancel")).on_press(answer(Answer::Cancel));
-        // Text typed with no note open has nowhere to be saved: the only
-        // choices are to let it go or keep editing.
-        if prompt == Prompt::UnsavedScratch {
-            let dialog = widget::dialog()
-                .title(fl!("scratch-title"))
-                .body(fl!("scratch-body"))
-                .primary_action(
-                    button::destructive(fl!("discard")).on_press(answer(Answer::Discard)),
-                )
-                .secondary_action(cancel);
-            return Some(dialog.into());
+        // A question about the open note shows over a file dialog, which
+        // comes back once it is answered.
+        match (self.session.prompt(), &self.form) {
+            (Some(prompt), _) => Some(self.prompt_dialog(prompt)),
+            (None, Some(form)) => Some(self.form_dialog(form)),
+            (None, None) => None,
         }
-        let (title, body, keep, discard) = match prompt {
-            Prompt::UnsavedChanges | Prompt::UnsavedScratch => (
-                fl!("unsaved-title", note = note),
-                fl!("unsaved-body"),
-                button::suggested(fl!("save")),
-                fl!("dont-save"),
-            ),
-            Prompt::ChangedOnDisk => (
-                fl!("changed-title", note = note),
-                fl!("changed-body"),
-                button::destructive(fl!("overwrite")),
-                if self.session.has_waiting_request() {
-                    fl!("dont-save")
-                } else {
-                    fl!("reload")
-                },
-            ),
-            Prompt::DeletedOnDisk => (
-                fl!("deleted-title", note = note),
-                fl!("deleted-body"),
-                button::suggested(fl!("save-again")),
-                fl!("dont-save"),
-            ),
-        };
-        let mut dialog = widget::dialog()
-            .title(title)
-            .body(body)
-            .primary_action(keep.on_press(answer(Answer::Keep)))
-            .secondary_action(cancel);
-        if self.session.offers_discard() {
-            dialog =
-                dialog.tertiary_action(button::text(discard).on_press(answer(Answer::Discard)));
-        }
-        Some(dialog.into())
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -218,11 +274,60 @@ impl cosmic::Application for Pothi {
             }
             Message::Save => self.session.save(),
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if is_save_shortcut(&key, modifiers) =>
+                if is_command(&key, modifiers, "s") =>
             {
                 self.session.save()
             }
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if is_command(&key, modifiers, "n") =>
+            {
+                return self.update(Message::NewNote);
+            }
             Message::Key(_) | Message::FolderChosen(None) => None,
+            Message::NewNote => {
+                return self.open_form(FileForm::new_note(self.open_note_folder()));
+            }
+            Message::NewFolder => {
+                return self.open_form(FileForm::new_folder(self.open_note_folder()));
+            }
+            Message::Entry(action) => return self.picked_from_menu(action),
+            Message::FormName(name) => {
+                if let Some(form) = &mut self.form {
+                    form.set_name(name);
+                }
+                None
+            }
+            Message::FormFolder(index) => {
+                if let Some(form) = &mut self.form {
+                    form.choose_folder(self.explorer.tree(), index);
+                }
+                None
+            }
+            Message::FormSubmit => {
+                let change = self
+                    .form
+                    .as_ref()
+                    .and_then(|form| form.change(self.explorer.tree()));
+                match change {
+                    Some(change) => {
+                        self.form = None;
+                        self.session.change_files(change)
+                    }
+                    None => None,
+                }
+            }
+            Message::FormCancel => {
+                self.form = None;
+                None
+            }
+            Message::Scanned(ticket, listing) => {
+                match self.explorer.scanned(ticket, listing) {
+                    Ok(true) => self.rebuild_nav(),
+                    Ok(false) => {}
+                    Err(error) => self.session.fail(error),
+                }
+                None
+            }
             Message::Answer(answer) => {
                 let effect = self.session.answer(answer);
                 self.rebuild_nav();
@@ -230,11 +335,7 @@ impl cosmic::Application for Pothi {
             }
             Message::ChooseFolder => return choose_folder(),
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
-            Message::Done(outcome) => {
-                let effect = self.session.finish(outcome);
-                self.rebuild_nav();
-                effect
-            }
+            Message::Done(outcome) => return self.work_done(outcome),
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
                 self.session.dismiss_error();
@@ -286,7 +387,7 @@ impl Pothi {
     /// Carries out the session's effect, if any, and keeps the title current.
     fn finish(&mut self, effect: Option<Effect>) -> Task<Message> {
         let work = match effect {
-            Some(Effect::Note(work)) => match self.vault.clone() {
+            Some(Effect::Work(work)) => match self.vault.clone() {
                 Some(vault) => in_background(move || Message::Done(work.run(&vault))),
                 None => Task::none(),
             },
@@ -307,8 +408,9 @@ impl Pothi {
             Ok((vault, tree)) => {
                 self.session.reset(WELCOME);
                 self.vault = Some(vault);
-                self.tree = tree;
-                self.expanded.clear();
+                self.explorer.reset(tree);
+                self.form = None;
+                self.menu_entry = None;
                 self.rebuild_nav();
             }
             Err(error) => self.session.fail(error.to_string()),
@@ -319,9 +421,11 @@ impl Pothi {
     /// open note selected.
     fn rebuild_nav(&mut self) {
         self.nav.clear();
-        for entry in self.tree.visible(&self.expanded) {
+        for entry in self.explorer.visible() {
             let icon_name = match entry.kind {
-                EntryKind::Folder if self.expanded.contains(&entry.path) => "folder-open-symbolic",
+                EntryKind::Folder if self.explorer.is_expanded(&entry.path) => {
+                    "folder-open-symbolic"
+                }
                 EntryKind::Folder => "folder-symbolic",
                 EntryKind::Note => "text-x-generic-symbolic",
             };
@@ -336,6 +440,156 @@ impl Pothi {
                 item.activate();
             }
         }
+    }
+
+    /// The question about the open note's text, with its answers.
+    fn prompt_dialog(&self, prompt: Prompt) -> Element<'_, Message> {
+        let note = self
+            .session
+            .note()
+            .map_or_else(String::new, |path| path.stem().to_owned());
+        let answer = |answer| Message::Answer(answer);
+        let cancel = button::standard(fl!("cancel")).on_press(answer(Answer::Cancel));
+        // Text typed with no note open has nowhere to be saved: the only
+        // choices are to let it go or keep editing.
+        if prompt == Prompt::UnsavedScratch {
+            let dialog = widget::dialog()
+                .title(fl!("scratch-title"))
+                .body(fl!("scratch-body"))
+                .primary_action(
+                    button::destructive(fl!("discard")).on_press(answer(Answer::Discard)),
+                )
+                .secondary_action(cancel);
+            return dialog.into();
+        }
+        let (title, body, keep, discard) = match prompt {
+            Prompt::UnsavedChanges | Prompt::UnsavedScratch => (
+                fl!("unsaved-title", note = note),
+                fl!("unsaved-body"),
+                button::suggested(fl!("save")),
+                fl!("dont-save"),
+            ),
+            Prompt::ChangedOnDisk => (
+                fl!("changed-title", note = note),
+                fl!("changed-body"),
+                button::destructive(fl!("overwrite")),
+                if self.session.has_waiting_request() {
+                    fl!("dont-save")
+                } else {
+                    fl!("reload")
+                },
+            ),
+            Prompt::DeletedOnDisk => (
+                fl!("deleted-title", note = note),
+                fl!("deleted-body"),
+                button::suggested(fl!("save-again")),
+                fl!("dont-save"),
+            ),
+        };
+        let mut dialog = widget::dialog()
+            .title(title)
+            .body(body)
+            .primary_action(keep.on_press(answer(Answer::Keep)))
+            .secondary_action(cancel);
+        if self.session.offers_discard() {
+            dialog =
+                dialog.tertiary_action(button::text(discard).on_press(answer(Answer::Discard)));
+        }
+        dialog.into()
+    }
+
+    /// The file dialog: a name and a folder for a new or renamed entry, or
+    /// the question before moving one to the trash.
+    fn form_dialog<'a>(&'a self, form: &'a FileForm) -> Element<'a, Message> {
+        let tree = self.explorer.tree();
+        let submit = form.change(tree).map(|_| Message::FormSubmit);
+        let (title, primary) = match form.purpose() {
+            Purpose::NewNote => (fl!("new-note"), button::suggested(fl!("create"))),
+            Purpose::NewFolder => (fl!("new-folder"), button::suggested(fl!("create"))),
+            Purpose::Rename(entry) => (
+                fl!("rename-title", name = entry.path.stem()),
+                button::suggested(fl!("rename")),
+            ),
+            Purpose::Trash(entry) => (
+                fl!("trash-title", name = entry.path.stem()),
+                button::destructive(fl!("move-to-trash")),
+            ),
+        };
+        let dialog = widget::dialog()
+            .title(title)
+            .primary_action(primary.on_press_maybe(submit))
+            .secondary_action(button::standard(fl!("cancel")).on_press(Message::FormCancel));
+        match form.purpose() {
+            Purpose::Trash(_) if form.is_about_a_note() => dialog.body(fl!("trash-note-body")),
+            Purpose::Trash(_) => dialog.body(fl!("trash-folder-body")),
+            _ => dialog.control(form_fields(form, tree)),
+        }
+        .into()
+    }
+
+    /// Opens the file dialog for `action`, picked from the menu of the entry
+    /// right-clicked last.
+    fn picked_from_menu(&mut self, action: EntryAction) -> Task<Message> {
+        let Some(entry) = self.menu_entry.clone() else {
+            return Task::none();
+        };
+        let form = match action {
+            EntryAction::NewNote => FileForm::new_note(file_form::folder_for_new(&entry)),
+            EntryAction::NewFolder => FileForm::new_folder(file_form::folder_for_new(&entry)),
+            EntryAction::Rename => FileForm::rename(entry),
+            EntryAction::Trash => FileForm::trash(entry),
+        };
+        self.open_form(form)
+    }
+
+    /// Hands finished background work to the session and carries out what
+    /// follows. Files may have changed even when a change failed part way (a
+    /// trash across disks copies, then deletes), so the vault is listed
+    /// again after every change.
+    fn work_done(&mut self, outcome: Outcome) -> Task<Message> {
+        let changed_files = matches!(outcome, Outcome::Changed { .. });
+        let effect = self.session.finish(outcome);
+        if let Some(change) = self.session.take_made_change() {
+            self.explorer.follow(&change);
+        }
+        self.rebuild_nav();
+        let scan = if changed_files {
+            self.rescan()
+        } else {
+            Task::none()
+        };
+        Task::batch([scan, self.finish(effect)])
+    }
+
+    /// Lists the vault again in the background; the listing arrives as
+    /// [`Message::Scanned`].
+    fn rescan(&mut self) -> Task<Message> {
+        let Some(vault) = self.vault.clone() else {
+            return Task::none();
+        };
+        let ticket = self.explorer.start_scan();
+        in_background(move || {
+            Message::Scanned(ticket, vault.scan().map_err(|error| error.to_string()))
+        })
+    }
+
+    /// Shows `form` with its name field focused and selected, so typing
+    /// replaces the name. Without a vault there is nowhere for files to go.
+    fn open_form(&mut self, form: FileForm) -> Task<Message> {
+        if self.vault.is_none() {
+            return Task::none();
+        }
+        self.form = Some(form);
+        Task::batch([
+            text_input::focus(name_field()),
+            text_input::select_all(name_field()),
+        ])
+    }
+
+    /// The folder holding the open note, where new entries from the header
+    /// go; `None`, the vault's top level, when no note is open.
+    fn open_note_folder(&self) -> Option<VaultPath> {
+        self.session.note().and_then(VaultPath::parent)
     }
 
     /// Sets the window title when the session's title changed.
@@ -385,9 +639,51 @@ fn with_tooltip<'a>(
     widget::tooltip(content, widget::text(label), tooltip::Position::Bottom).into()
 }
 
-/// Whether a key press is Ctrl+S (Cmd+S on macOS).
-fn is_save_shortcut(key: &Key, modifiers: Modifiers) -> bool {
-    modifiers.command() && key.as_ref() == Key::Character("s")
+/// Whether a key press is Ctrl (Cmd on macOS) with `letter`, a shortcut.
+fn is_command(key: &Key, modifiers: Modifiers, letter: &str) -> bool {
+    modifiers.command() && key.as_ref() == Key::Character(letter)
+}
+
+/// The file dialog's name field, named so it can take the focus.
+fn name_field() -> widget::Id {
+    widget::Id::new("file-name")
+}
+
+/// The file dialog's name and folder fields, with what stands in the way of
+/// the name, if anything.
+fn form_fields<'a>(form: &'a FileForm, tree: &Tree) -> Element<'a, Message> {
+    let name = widget::text_input(fl!("name"), form.name())
+        .id(name_field())
+        .on_input(Message::FormName)
+        .on_submit(|_| Message::FormSubmit);
+    let folders: Vec<String> = form
+        .folder_choices(tree)
+        .iter()
+        .map(|folder| {
+            folder
+                .as_ref()
+                .map_or_else(|| fl!("vault-top"), |folder| folder.as_str().to_owned())
+        })
+        .collect();
+    let folder = widget::dropdown(folders, form.folder_index(tree), Message::FormFolder);
+    let mut fields = cosmic::iced::widget::column![name, folder].spacing(8);
+    if let Some(problem) = form.problem(tree).and_then(problem_text) {
+        fields = fields.push(widget::text(problem));
+    }
+    fields.into()
+}
+
+/// What to tell the user about a name that can't be used. An empty or
+/// unchanged name only keeps the button disabled: there is nothing wrong
+/// to point out.
+fn problem_text(problem: Problem) -> Option<String> {
+    match problem {
+        Problem::Empty | Problem::Unchanged => None,
+        Problem::Slash => Some(fl!("problem-slash")),
+        Problem::Control => Some(fl!("problem-control")),
+        Problem::Hidden => Some(fl!("problem-hidden")),
+        Problem::Taken => Some(fl!("problem-taken")),
+    }
 }
 
 #[cfg(test)]

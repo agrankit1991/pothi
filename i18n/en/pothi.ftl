@@ -33,3 +33,23 @@ cancel = Cancel
 scratch-title = Discard the text you typed?
 scratch-body = No note is open, so this text can't be saved. Copy it into a note to keep it.
 discard = Discard
+
+## Creating, renaming and trashing notes and folders: the header buttons,
+## a navigation entry's menu, and the file dialog. $name is the entry's
+## name, without `.md` for a note.
+
+new-note = New note
+new-folder = New folder
+rename = Rename
+move-to-trash = Move to trash
+create = Create
+name = Name
+vault-top = Top of the vault
+rename-title = Rename or move { $name }
+trash-title = Move { $name } to the trash?
+trash-note-body = You can restore it from the trash.
+trash-folder-body = Everything in this folder goes with it. You can restore it from the trash.
+problem-slash = A name can't contain /.
+problem-control = A name can't contain line breaks or other control characters.
+problem-hidden = A name starting with . would hide it.
+problem-taken = That folder already has something with this name.

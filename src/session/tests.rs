@@ -26,7 +26,7 @@ fn vault() -> (TempDir, Vault) {
 /// feeds the outcome back; returns what the session asks for next.
 fn settle(session: &mut Session, vault: &Vault, effect: Option<Effect>) -> Option<Effect> {
     match effect {
-        Some(Effect::Note(work)) => {
+        Some(Effect::Work(work)) => {
             let next = session.finish(work.run(vault));
             settle(session, vault, next)
         }
@@ -35,9 +35,9 @@ fn settle(session: &mut Session, vault: &Vault, effect: Option<Effect>) -> Optio
 }
 
 /// The note work an effect asks for; panics on any other effect.
-fn work(effect: Option<Effect>) -> NoteWork {
+fn work(effect: Option<Effect>) -> VaultWork {
     match effect {
-        Some(Effect::Note(work)) => work,
+        Some(Effect::Work(work)) => work,
         other => panic!("expected note work, got {other:?}"),
     }
 }
@@ -142,7 +142,7 @@ fn a_clean_note_lets_every_request_through() {
     assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
     let open = session.request(Intent::Open(path("other.md")));
     assert!(
-        matches!(&open, Some(Effect::Note(NoteWork::Load { path: p, .. })) if *p == path("other.md"))
+        matches!(&open, Some(Effect::Work(VaultWork::Load { path: p, .. })) if *p == path("other.md"))
     );
     assert_eq!(settle(&mut session, &vault, open), None);
     assert_eq!(session.document().text(), "other");
@@ -163,7 +163,7 @@ fn saving_writes_the_note_and_makes_it_clean() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let save = session.save();
-    assert!(matches!(save, Some(Effect::Note(NoteWork::Save { .. }))));
+    assert!(matches!(save, Some(Effect::Work(VaultWork::Save { .. }))));
     assert_eq!(settle(&mut session, &vault, save), None);
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     assert!(!session.is_dirty());
@@ -222,7 +222,7 @@ fn a_save_asked_for_during_a_save_follows_it() {
     // conflict, so it waits for the first.
     assert_eq!(session.save(), None);
     let next = session.finish(first.run(&vault));
-    assert!(matches!(next, Some(Effect::Note(NoteWork::Save { .. }))));
+    assert!(matches!(next, Some(Effect::Work(VaultWork::Save { .. }))));
     assert_eq!(settle(&mut session, &vault, next), None);
     assert_eq!(on_disk(&vault, "plan.md"), "plan!?");
     assert!(!session.is_dirty());
@@ -247,7 +247,7 @@ fn unsaved_changes_stop_a_request_until_the_user_answers() {
         // Discarding goes ahead with what was asked.
         let effect = session.answer(Answer::Discard);
         match intent {
-            Intent::Open(_) => assert!(matches!(effect, Some(Effect::Note(_)))),
+            Intent::Open(_) => assert!(matches!(effect, Some(Effect::Work(_)))),
             Intent::OpenVault(folder) => assert_eq!(effect, Some(Effect::OpenVault(folder))),
             Intent::Exit => assert_eq!(effect, Some(Effect::Exit)),
         }
@@ -262,7 +262,7 @@ fn keeping_saves_first_then_goes_ahead() {
     let mut session = edited(&vault);
     session.request(Intent::Open(path("other.md")));
     let save = session.answer(Answer::Keep);
-    assert!(matches!(save, Some(Effect::Note(NoteWork::Save { .. }))));
+    assert!(matches!(save, Some(Effect::Work(VaultWork::Save { .. }))));
     assert_eq!(settle(&mut session, &vault, save), None);
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     assert_eq!(session.note(), Some(&path("other.md")));
@@ -278,7 +278,7 @@ fn a_request_waits_for_edits_made_while_its_save_ran() {
     type_text(&mut session, "late");
     // The late edit is saved before Pothi exits.
     let next = session.finish(save.run(&vault));
-    assert!(matches!(next, Some(Effect::Note(NoteWork::Save { .. }))));
+    assert!(matches!(next, Some(Effect::Work(VaultWork::Save { .. }))));
     assert_eq!(settle(&mut session, &vault, next), Some(Effect::Exit));
     assert_eq!(on_disk(&vault, "plan.md"), "plan!late");
 }
@@ -347,7 +347,7 @@ fn a_note_changed_on_disk_asks_and_can_overwrite() {
     let overwrite = session.answer(Answer::Keep);
     assert!(matches!(
         overwrite,
-        Some(Effect::Note(NoteWork::Overwrite { .. }))
+        Some(Effect::Work(VaultWork::Overwrite { .. }))
     ));
     assert_eq!(settle(&mut session, &vault, overwrite), Some(Effect::Exit));
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
@@ -363,7 +363,7 @@ fn a_note_changed_on_disk_can_be_reloaded_instead() {
     assert!(!session.has_waiting_request());
 
     let reload = session.answer(Answer::Discard);
-    assert!(matches!(reload, Some(Effect::Note(NoteWork::Load { .. }))));
+    assert!(matches!(reload, Some(Effect::Work(VaultWork::Load { .. }))));
     assert_eq!(settle(&mut session, &vault, reload), None);
     assert_eq!(session.document().text(), "theirs");
     assert!(!session.is_dirty());
@@ -420,7 +420,7 @@ fn other_save_failures_are_reported_and_drop_the_request() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     session.request(Intent::Exit);
-    let Some(Effect::Note(NoteWork::Save { ticket, .. })) = session.answer(Answer::Keep) else {
+    let Some(Effect::Work(VaultWork::Save { ticket, .. })) = session.answer(Answer::Keep) else {
         panic!("keeping saves")
     };
     let failure = Outcome::Saved {
@@ -579,4 +579,389 @@ fn vault_errors_map_to_what_the_session_does_about_them() {
         SaveFailure::from(&VaultError::ReadOnly("a.md".into())),
         SaveFailure::Other("a.md is read-only".into())
     );
+}
+
+/// Finishes a change as though it was made, without running it: running a
+/// trash here would reach the desktop's trash. The test makes the change on
+/// disk itself where it matters.
+fn pretend_done(session: &mut Session, effect: Option<Effect>) -> Option<Effect> {
+    let Some(Effect::Work(VaultWork::Change { change, ticket })) = effect else {
+        panic!("expected a change, got {effect:?}")
+    };
+    session.finish(Outcome::Changed {
+        ticket,
+        change,
+        result: Ok(()),
+    })
+}
+
+fn rename(from: &str, to: &str) -> FileChange {
+    FileChange::Rename {
+        from: path(from),
+        to: path(to),
+    }
+}
+
+/// `vault()` plus `projects/a.md` ("a") and `projects/b.md` ("b"), with
+/// `projects/a.md` open and an unsaved "!".
+fn editing_in_projects(vault: &Vault) -> Session {
+    fs::create_dir(vault.root().join("projects")).unwrap();
+    fs::write(vault.root().join("projects/a.md"), "a").unwrap();
+    fs::write(vault.root().join("projects/b.md"), "b").unwrap();
+    let mut session = Session::new("welcome");
+    let open = session.request(Intent::Open(path("projects/a.md")));
+    settle(&mut session, vault, open);
+    type_text(&mut session, "!");
+    session
+}
+
+#[test]
+fn a_created_note_opens_once_it_exists() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let create = session.change_files(FileChange::CreateNote(path("new.md")));
+    assert!(matches!(
+        create,
+        Some(Effect::Work(VaultWork::Change { .. }))
+    ));
+    assert_eq!(settle(&mut session, &vault, create), None);
+    assert_eq!(session.note(), Some(&path("new.md")));
+    assert_eq!(session.document().text(), "");
+    assert_eq!(on_disk(&vault, "new.md"), "");
+}
+
+#[test]
+fn a_created_note_waits_for_the_answer_about_unsaved_changes() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let create = session.change_files(FileChange::CreateNote(path("new.md")));
+    assert_eq!(settle(&mut session, &vault, create), None);
+    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+    let keep = session.answer(Answer::Keep);
+    assert_eq!(settle(&mut session, &vault, keep), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!");
+    assert_eq!(session.note(), Some(&path("new.md")));
+}
+
+#[test]
+fn a_renamed_note_stays_open_with_its_unsaved_changes() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let change = session.change_files(rename("plan.md", "renamed.md"));
+    assert_eq!(settle(&mut session, &vault, change), None);
+    assert_eq!(session.note(), Some(&path("renamed.md")));
+    assert!(session.is_dirty());
+    assert_eq!(session.title(), "*\u{2068}renamed\u{2069} - Pothi");
+    let save = session.save();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "renamed.md"), "plan!");
+    assert!(!vault.root().join("plan.md").exists());
+}
+
+#[test]
+fn the_open_note_and_a_waiting_request_follow_their_folder() {
+    let (_folder, vault) = vault();
+    let mut session = editing_in_projects(&vault);
+    let change = work(session.change_files(rename("projects", "work")));
+    // Asked for while the folder moves: it waits on the unsaved changes.
+    assert_eq!(session.request(Intent::Open(path("projects/b.md"))), None);
+    assert_eq!(session.finish(change.run(&vault)), None);
+    assert_eq!(session.note(), Some(&path("work/a.md")));
+    let open = session.answer(Answer::Discard);
+    assert_eq!(settle(&mut session, &vault, open), None);
+    assert_eq!(session.note(), Some(&path("work/b.md")));
+    assert_eq!(session.document().text(), "b");
+}
+
+#[test]
+fn a_change_and_a_save_take_turns() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let save = work(session.save());
+    // The rename waits for the save on its way...
+    assert_eq!(session.change_files(rename("plan.md", "renamed.md")), None);
+    let change = session.finish(save.run(&vault));
+    assert!(matches!(
+        change,
+        Some(Effect::Work(VaultWork::Change { .. }))
+    ));
+    // ...and a save asked for meanwhile waits for the rename, then writes
+    // the note where it now is.
+    type_text(&mut session, "?");
+    assert_eq!(session.save(), None);
+    let next = session.finish(work(change).run(&vault));
+    assert!(
+        matches!(&next, Some(Effect::Work(VaultWork::Save { path: p, .. })) if *p == path("renamed.md"))
+    );
+    assert_eq!(settle(&mut session, &vault, next), None);
+    assert_eq!(on_disk(&vault, "renamed.md"), "plan!?");
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn a_change_waits_while_a_question_is_open() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    assert_eq!(session.prompt(), Some(Prompt::ChangedOnDisk));
+    let folder = FileChange::CreateFolder(path("projects"));
+    assert_eq!(session.change_files(folder), None);
+    let change = session.answer(Answer::Cancel);
+    assert_eq!(settle(&mut session, &vault, change), None);
+    assert!(vault.root().join("projects").is_dir());
+}
+
+#[test]
+fn a_change_waits_for_a_note_to_load() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let save = work(session.save());
+    assert_eq!(session.request(Intent::Open(path("other.md"))), None);
+    let load = session.answer(Answer::Discard);
+    assert_eq!(
+        session.change_files(FileChange::CreateFolder(path("x"))),
+        None
+    );
+    let after_save = session.finish(save.run(&vault));
+    // The load was due first; the change starts once it has landed.
+    assert_eq!(after_save, None);
+    let change = session.finish(work(load).run(&vault));
+    assert_eq!(settle(&mut session, &vault, change), None);
+    assert!(vault.root().join("x").is_dir());
+    assert_eq!(session.document().text(), "other");
+}
+
+#[test]
+fn a_failed_change_is_reported_and_changes_nothing() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let change = session.change_files(rename("missing.md", "new.md"));
+    assert_eq!(settle(&mut session, &vault, change), None);
+    assert!(
+        session
+            .error()
+            .is_some_and(|error| error.starts_with("missing.md: "))
+    );
+    assert_eq!(session.note(), Some(&path("plan.md")));
+}
+
+#[test]
+fn a_change_from_the_previous_vault_changes_nothing_here() {
+    let (_other_folder, other_vault) = vault();
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let slow = work(session.change_files(rename("plan.md", "renamed.md")));
+    assert_eq!(
+        session.change_files(FileChange::CreateFolder(path("dropped"))),
+        None
+    );
+    session.reset("welcome");
+    // The note waits for the change on its way, which might touch the same
+    // folder, then loads where it is: the change no longer applies here.
+    assert_eq!(session.request(Intent::Open(path("plan.md"))), None);
+    let open = session.finish(slow.run(&vault));
+    settle(&mut session, &other_vault, open);
+    type_text(&mut session, "!");
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    // The write is done, so saving goes ahead, and the waiting change was
+    // dropped with the previous vault.
+    let save = session.save();
+    assert_eq!(settle(&mut session, &other_vault, save), None);
+    assert_eq!(on_disk(&other_vault, "plan.md"), "plan!");
+    assert!(!other_vault.root().join("dropped").exists());
+}
+
+#[test]
+fn exiting_waits_for_a_change_on_its_way_and_those_waiting() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let first = work(session.change_files(FileChange::CreateFolder(path("a"))));
+    assert_eq!(
+        session.change_files(FileChange::CreateFolder(path("b"))),
+        None
+    );
+    assert_eq!(session.request(Intent::Exit), None);
+    let second = session.finish(first.run(&vault));
+    assert!(matches!(
+        second,
+        Some(Effect::Work(VaultWork::Change { .. }))
+    ));
+    assert_eq!(settle(&mut session, &vault, second), Some(Effect::Exit));
+    assert!(vault.root().join("a").is_dir());
+    assert!(vault.root().join("b").is_dir());
+}
+
+#[test]
+fn exiting_runs_a_change_left_waiting_behind_a_question() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let save = work(session.save());
+    assert_eq!(
+        session.change_files(FileChange::CreateFolder(path("kept"))),
+        None
+    );
+    fs::write(vault.root().join("plan.md"), "theirs").unwrap();
+    assert_eq!(session.finish(save.run(&vault)), None);
+    assert_eq!(session.prompt(), Some(Prompt::ChangedOnDisk));
+    assert_eq!(session.request(Intent::Exit), None);
+    let change = session.answer(Answer::Discard);
+    assert_eq!(settle(&mut session, &vault, change), Some(Effect::Exit));
+    assert!(vault.root().join("kept").is_dir());
+}
+
+#[test]
+fn a_save_finishing_while_exiting_runs_the_waiting_changes_first() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let save = work(session.save());
+    assert_eq!(
+        session.change_files(FileChange::CreateFolder(path("kept"))),
+        None
+    );
+    assert_eq!(session.request(Intent::Exit), None);
+    assert_eq!(session.answer(Answer::Discard), None);
+    let change = session.finish(save.run(&vault));
+    assert_eq!(settle(&mut session, &vault, change), Some(Effect::Exit));
+    assert!(vault.root().join("kept").is_dir());
+}
+
+#[test]
+fn a_note_sent_to_the_trash_closes_and_its_unsaved_changes_go() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let trash = session.change_files(FileChange::Trash(path("plan.md")));
+    fs::remove_file(vault.root().join("plan.md")).unwrap();
+    assert_eq!(pretend_done(&mut session, trash), None);
+    assert_eq!(session.note(), None);
+    assert_eq!(session.document().text(), "welcome");
+    assert!(!session.is_dirty());
+    assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
+}
+
+#[test]
+fn trashing_another_note_leaves_the_open_one() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let trash = session.change_files(FileChange::Trash(path("other.md")));
+    assert_eq!(pretend_done(&mut session, trash), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert!(session.is_dirty());
+}
+
+#[test]
+fn a_question_about_a_note_sent_to_the_trash_is_dropped() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let trash = session.change_files(FileChange::Trash(path("plan.md")));
+    assert_eq!(session.request(Intent::Open(path("other.md"))), None);
+    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+    let open = pretend_done(&mut session, trash);
+    assert_eq!(session.prompt(), None);
+    assert_eq!(settle(&mut session, &vault, open), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+}
+
+#[test]
+fn a_waiting_request_inside_a_trashed_folder_is_dropped() {
+    let (_folder, vault) = vault();
+    let mut session = editing_in_projects(&vault);
+    let trash = session.change_files(FileChange::Trash(path("projects")));
+    assert_eq!(session.request(Intent::Open(path("projects/b.md"))), None);
+    assert_eq!(pretend_done(&mut session, trash), None);
+    assert_eq!(session.prompt(), None);
+    assert_eq!(session.note(), None);
+    assert_eq!(session.document().text(), "welcome");
+}
+
+#[test]
+fn a_note_asked_for_while_a_change_runs_loads_where_the_change_left_it() {
+    let (_folder, vault) = vault();
+    let mut session = editing_in_projects(&vault);
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    let change = work(session.change_files(rename("projects", "work")));
+    assert_eq!(session.request(Intent::Open(path("projects/b.md"))), None);
+    // Edits wait, as for any note on its way in.
+    type_text(&mut session, "?");
+    assert_eq!(session.document().text(), "a!");
+    let load = session.finish(change.run(&vault));
+    assert!(
+        matches!(&load, Some(Effect::Work(VaultWork::Load { path: p, .. })) if *p == path("work/b.md"))
+    );
+    assert_eq!(settle(&mut session, &vault, load), None);
+    assert_eq!(session.note(), Some(&path("work/b.md")));
+    assert_eq!(session.document().text(), "b");
+}
+
+#[test]
+fn a_note_asked_for_while_it_goes_to_the_trash_is_not_loaded() {
+    let (_folder, vault) = vault();
+    let mut session = editing_in_projects(&vault);
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    let trash = session.change_files(FileChange::Trash(path("projects")));
+    assert_eq!(session.request(Intent::Open(path("projects/b.md"))), None);
+    assert_eq!(pretend_done(&mut session, trash), None);
+    assert_eq!(session.note(), None);
+    assert_eq!(session.document().text(), "welcome");
+    type_text(&mut session, "!");
+    assert_eq!(session.document().text(), "welcome!");
+}
+
+#[test]
+fn a_note_asked_for_while_a_change_fails_still_loads() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let change = work(session.change_files(rename("missing.md", "new.md")));
+    assert_eq!(session.request(Intent::Open(path("other.md"))), None);
+    let load = session.finish(change.run(&vault));
+    assert_eq!(settle(&mut session, &vault, load), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+}
+
+#[test]
+fn a_created_note_gives_way_to_a_note_asked_for_meanwhile() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let create = work(session.change_files(FileChange::CreateNote(path("new.md"))));
+    assert_eq!(session.request(Intent::Open(path("other.md"))), None);
+    let load = session.finish(create.run(&vault));
+    assert_eq!(settle(&mut session, &vault, load), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+    assert_eq!(on_disk(&vault, "new.md"), "");
+}
+
+#[test]
+fn a_created_note_gives_way_to_a_question_asked_meanwhile() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let create = work(session.change_files(FileChange::CreateNote(path("new.md"))));
+    assert_eq!(session.request(Intent::Open(path("other.md"))), None);
+    assert_eq!(session.finish(create.run(&vault)), None);
+    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+    let open = session.answer(Answer::Discard);
+    assert_eq!(settle(&mut session, &vault, open), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+}
+
+#[test]
+fn only_a_change_made_in_this_vault_is_reported_once() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let folder = FileChange::CreateFolder(path("projects"));
+    let change = session.change_files(folder.clone());
+    settle(&mut session, &vault, change);
+    assert_eq!(session.take_made_change(), Some(folder));
+    assert_eq!(session.take_made_change(), None);
+
+    let failed = session.change_files(FileChange::CreateFolder(path("projects")));
+    settle(&mut session, &vault, failed);
+    assert_eq!(session.take_made_change(), None);
+
+    let stale = work(session.change_files(FileChange::CreateFolder(path("late"))));
+    session.reset("welcome");
+    session.finish(stale.run(&vault));
+    assert_eq!(session.take_made_change(), None);
 }
