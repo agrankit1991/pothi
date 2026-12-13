@@ -24,6 +24,7 @@ mod image_decoding;
 mod link_suggestions;
 mod link_update;
 mod navigation_history;
+mod note_folds;
 mod note_images;
 mod note_lookup;
 mod note_status;

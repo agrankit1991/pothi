@@ -1538,3 +1538,72 @@ fn links_the_open_note_cant_rewrite_are_reported_and_quiet_renames_report_nothin
     assert_eq!(session.link_report(), None);
     assert_eq!(session.document().text(), "[r][x]\n\n[x]: other.md\n");
 }
+
+/// A vault holding `sections.md`, whose headings sit on lines 0 and 3,
+/// and `other.md`.
+fn vault_with_sections() -> (TempDir, Vault) {
+    let (folder, vault) = vault();
+    fs::write(
+        folder.path().join("sections.md"),
+        "# One\nalpha\n\n# Two\nbeta\n",
+    )
+    .unwrap();
+    (folder, vault)
+}
+
+#[test]
+fn a_note_comes_back_folded_as_it_was_left() {
+    let (_folder, vault) = vault_with_sections();
+    let mut session = Session::new("welcome");
+    open(&mut session, &vault, "sections.md");
+    assert_eq!(session.document().folded_headings(), [0_usize; 0]);
+    session.edit(Action::ToggleFold { line: 3 });
+    assert!(!session.is_dirty(), "folding changes no text");
+    open(&mut session, &vault, "other.md");
+    assert_eq!(session.document().folded_headings(), [0_usize; 0]);
+    open(&mut session, &vault, "sections.md");
+    assert_eq!(session.document().folded_headings(), [3]);
+    assert!(!session.is_dirty());
+    // Left with everything showing, it comes back that way.
+    session.edit(Action::ToggleFold { line: 3 });
+    open(&mut session, &vault, "other.md");
+    open(&mut session, &vault, "sections.md");
+    assert_eq!(session.document().folded_headings(), [0_usize; 0]);
+}
+
+#[test]
+fn folds_follow_a_renamed_note_and_end_with_the_vault() {
+    let (_folder, vault) = vault_with_sections();
+    let mut session = Session::new("welcome");
+    open(&mut session, &vault, "sections.md");
+    session.edit(Action::ToggleFold { line: 0 });
+    open(&mut session, &vault, "other.md");
+    let change = session.change_files(rename("sections.md", "parts.md"));
+    assert_eq!(settle(&mut session, &vault, change), None);
+    open(&mut session, &vault, "parts.md");
+    assert_eq!(session.document().folded_headings(), [0]);
+    // Another vault's notes share nothing with this one's.
+    open(&mut session, &vault, "other.md");
+    let ticket = start_opening(&mut session);
+    assert!(session.vault_opened(ticket, Ok(())));
+    open(&mut session, &vault, "parts.md");
+    assert_eq!(session.document().folded_headings(), [0_usize; 0]);
+}
+
+#[test]
+fn a_note_reloaded_from_disk_keeps_the_folds_that_still_fit() {
+    let (folder, vault) = vault_with_sections();
+    let mut session = Session::new("welcome");
+    open(&mut session, &vault, "sections.md");
+    session.edit(Action::ToggleFold { line: 0 });
+    session.edit(Action::ToggleFold { line: 3 });
+    fs::write(
+        folder.path().join("sections.md"),
+        "# One\nalpha\n\nTwo\nbeta\n",
+    )
+    .unwrap();
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    assert_eq!(session.document().line(3), "Two");
+    assert_eq!(session.document().folded_headings(), [0]);
+}

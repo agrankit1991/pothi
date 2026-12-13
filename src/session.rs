@@ -32,6 +32,7 @@ use crate::file_change::FileChange;
 use crate::fl;
 use crate::link_update::{LinkReport, LinkUpdate, files_in, update_links};
 use crate::navigation_history::{Direction, NavigationHistory};
+use crate::note_folds::NoteFolds;
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_index::FileMoves;
@@ -394,6 +395,8 @@ pub(crate) struct Session {
     next_save_is_rewrite: bool,
     /// The notes shown in this session, newest first.
     recent: RecentNotes,
+    /// The sections folded in the notes left this session (D58).
+    folds: NoteFolds,
     /// The notes to go back and forward to (D42).
     navigation: NavigationHistory,
     /// Changes to files the user asked for, waiting for their turn.
@@ -434,6 +437,7 @@ impl Session {
             save_queued: false,
             next_save_is_rewrite: false,
             recent: RecentNotes::default(),
+            folds: NoteFolds::default(),
             navigation: NavigationHistory::default(),
             queued_changes: VecDeque::new(),
             made_change: None,
@@ -994,7 +998,14 @@ impl Session {
 
     /// Shows `note`, read from `path`, as the open note with nothing unsaved.
     fn show(&mut self, path: VaultPath, note: &Note) {
+        if let Some(left) = &self.note {
+            self.folds
+                .remember(&left.path, self.document.folded_headings());
+        }
         self.document = Document::new(&note.text);
+        self.document.perform(Action::Fold {
+            headings: self.folds.of(&path).to_vec(),
+        });
         self.clean_text = self.document.text_id();
         self.autosave_seen = None;
         self.autosave_tried = None;
@@ -1129,6 +1140,7 @@ impl Session {
     /// the user asked for another note meanwhile.
     fn follow(&mut self, change: &FileChange) -> Option<Effect> {
         self.recent.follow(change);
+        self.folds.follow(change);
         self.navigation.follow(change);
         if let Some(note) = self.note.take() {
             match change.follow(&note.path) {

@@ -548,6 +548,26 @@ fn undoing_back_to_a_text_gives_back_its_id() {
     assert_ne!(document.text_id(), opened);
 }
 
+/// What folding promises after every action: the caret and the selection's
+/// other end lie on shown lines, and every fold sits on a heading that can
+/// fold.
+fn assert_folds_hold(document: &Document, seed: u64) {
+    for end in [document.head(), document.anchor()] {
+        assert!(
+            !document.is_hidden(end.line),
+            "seed {seed}: the selection ends on a hidden line"
+        );
+    }
+    for heading in document.folded_headings() {
+        assert_eq!(
+            document.fold_at(*heading),
+            Some(Fold::Folded),
+            "seed {seed}: a fold without its heading"
+        );
+    }
+    assert!(!document.is_hidden(document.last_shown_line()));
+}
+
 #[test]
 fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
     let inserts = [
@@ -565,7 +585,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
     ];
     for seed in 0..40_u64 {
         // Lone `\r`s are note content: mid-line, ending a line, and last.
-        let opened = "# Title\nsome **bold**\r\r\n text\n- [ ] task\n    1. one\n\nनमस्ते\rदुनिया\r";
+        let opened = "# Title\nsome **bold**\r\r\n text\n- [ ] task\n    1. one\n\nनमस्ते\rदुनिया\r\n## Part\nbody\n\nUnder\n---\nmore\n# Last\nend";
         let mut document = Document::new(opened);
         let original = document.text();
         let original = original.as_str();
@@ -579,13 +599,13 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
             usize::try_from(state >> 33).unwrap() % bound
         };
         for _ in 0..150 {
-            let action = match next(14) {
+            let action = match next(16) {
                 0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
                 2 => Action::Enter,
                 3 => Action::Backspace,
                 4 => Action::Delete,
                 5 => Action::MoveTo {
-                    position: Position::new(next(8), next(30)),
+                    position: Position::new(next(16), next(30)),
                     select: next(2) == 0,
                 },
                 6 => Action::Move {
@@ -613,9 +633,23 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                         (cuts[2]..cuts[3], inserts[next(inserts.len())].into()),
                     ])
                 }
-                _ => Action::ToggleTask { line: next(9) },
+                13 => Action::ToggleTask { line: next(9) },
+                14 => Action::ToggleFold { line: next(16) },
+                _ => Action::Fold {
+                    headings: vec![next(16), next(16)],
+                },
             };
+            let is_fold = matches!(action, Action::ToggleFold { .. } | Action::Fold { .. });
+            let before = (document.text_id(), document.revision());
             document.perform(action);
+            if is_fold {
+                assert_eq!(
+                    (document.text_id(), document.revision()),
+                    before,
+                    "seed {seed}: folding leaves the text alone"
+                );
+            }
+            assert_folds_hold(&document, seed);
             // An id seen before must name the same text as it did then.
             let text = document.text();
             let named = texts
@@ -771,4 +805,303 @@ fn list_actions_that_change_nothing_record_nothing() {
     });
     empty.perform(Action::Enter);
     assert_eq!(empty.text(), "");
+}
+
+/// A note with sections: line 0 `# One`, 3 `## Two`, 6 `# Three`.
+const SECTIONS: &str = "# One\nalpha\nbeta\n## Two\ngamma\ndelta\n# Three\nomega";
+
+/// Which lines of `document` are hidden, as `x` (hidden) and `.` (shown).
+fn hidden(document: &Document) -> String {
+    (0..document.line_count())
+        .map(|line| if document.is_hidden(line) { 'x' } else { '.' })
+        .collect()
+}
+
+fn toggle_fold(document: &mut Document, line: usize) {
+    document.perform(Action::ToggleFold { line });
+}
+
+fn move_to(document: &mut Document, line: usize, byte: usize) {
+    document.perform(Action::MoveTo {
+        position: Position::new(line, byte),
+        select: false,
+    });
+}
+
+#[test]
+fn folding_a_heading_hides_its_section_and_leaves_the_text_alone() {
+    let mut document = Document::new(SECTIONS);
+    let opened = (document.text_id(), document.revision());
+    assert_eq!(document.fold_at(0), Some(Fold::Open));
+    assert_eq!(document.fold_at(1), None);
+    assert_eq!(document.fold_at(99), None);
+    toggle_fold(&mut document, 3);
+    assert_eq!(hidden(&document), "....xx..");
+    assert_eq!(document.fold_at(3), Some(Fold::Folded));
+    assert_eq!(document.folded_headings(), [3]);
+    toggle_fold(&mut document, 0);
+    assert_eq!(
+        hidden(&document),
+        ".xxxxx..",
+        "up to the next heading of its level"
+    );
+    assert_eq!(document.text(), SECTIONS);
+    assert_eq!((document.text_id(), document.revision()), opened);
+    toggle_fold(&mut document, 0);
+    assert_eq!(
+        hidden(&document),
+        "....xx..",
+        "the fold inside shows folded again"
+    );
+    toggle_fold(&mut document, 3);
+    assert_eq!(hidden(&document), "........");
+    toggle_fold(&mut document, 1);
+    toggle_fold(&mut document, 99);
+    assert_eq!(
+        document.folded_headings(),
+        [0_usize; 0],
+        "text folds nothing"
+    );
+}
+
+#[test]
+fn a_heading_with_nothing_under_it_does_not_fold() {
+    let mut document = Document::new("# One\n## Two\n## Three");
+    assert_eq!(document.fold_at(0), Some(Fold::Open));
+    assert_eq!(document.fold_at(1), None);
+    assert_eq!(document.fold_at(2), None);
+    toggle_fold(&mut document, 1);
+    toggle_fold(&mut document, 2);
+    assert_eq!(hidden(&document), "...");
+}
+
+#[test]
+fn folding_around_the_caret_moves_it_to_the_end_of_the_heading() {
+    let mut document = Document::new(SECTIONS);
+    move_to(&mut document, 4, 2);
+    document.perform(Action::MoveTo {
+        position: Position::new(5, 3),
+        select: true,
+    });
+    toggle_fold(&mut document, 3);
+    assert_eq!(at(&document), (3, 6));
+    assert_eq!(document.selection(), None, "the selection goes with it");
+    // A caret outside the section stays put.
+    move_to(&mut document, 1, 2);
+    toggle_fold(&mut document, 6);
+    assert_eq!(at(&document), (1, 2));
+    // A selection reaching into the section from outside closes too.
+    document.perform(Action::MoveTo {
+        position: Position::new(7, 1),
+        select: true,
+    });
+    assert_eq!(
+        hidden(&document),
+        "....xx..",
+        "selecting into a fold shows it, and the other stays"
+    );
+    toggle_fold(&mut document, 6);
+    assert_eq!(at(&document), (6, 7));
+    assert_eq!(document.selection(), None);
+}
+
+#[test]
+fn the_caret_steps_over_a_folded_section() {
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 3);
+    move_to(&mut document, 3, 6);
+    move_by(&mut document, Motion::Right);
+    assert_eq!(at(&document), (6, 0), "past the section");
+    move_by(&mut document, Motion::Left);
+    assert_eq!(at(&document), (3, 6), "back to the heading's end");
+    move_by(&mut document, Motion::WordRight);
+    assert_eq!(at(&document), (6, 0));
+    move_by(&mut document, Motion::WordLeft);
+    assert_eq!(at(&document), (3, 6));
+    assert_eq!(hidden(&document), "....xx..", "stepping over opens nothing");
+    // Selecting over the fold takes the hidden lines with it.
+    document.perform(Action::Move {
+        motion: Motion::Right,
+        select: true,
+    });
+    assert_eq!(
+        document.selected_text().as_deref(),
+        Some("\ngamma\ndelta\n")
+    );
+    assert_eq!(hidden(&document), "....xx..");
+}
+
+#[test]
+fn a_section_folded_to_the_notes_end_stops_the_caret_at_its_heading() {
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 6);
+    move_by(&mut document, Motion::DocumentEnd);
+    assert_eq!(at(&document), (6, 7));
+    move_by(&mut document, Motion::Right);
+    assert_eq!(at(&document), (6, 7));
+    assert_eq!(document.last_shown_line(), 6);
+    assert_eq!(hidden(&document), ".......x");
+}
+
+#[test]
+fn shown_lines_are_found_past_folded_sections() {
+    let mut document = Document::new(SECTIONS);
+    assert_eq!(document.next_shown_line(3), Some(4));
+    assert_eq!(document.previous_shown_line(6), Some(5));
+    assert_eq!(document.last_shown_line(), 7);
+    toggle_fold(&mut document, 3);
+    assert_eq!(document.next_shown_line(3), Some(6));
+    assert_eq!(document.next_shown_line(2), Some(3));
+    assert_eq!(document.previous_shown_line(6), Some(3));
+    assert_eq!(document.previous_shown_line(0), None);
+    assert_eq!(document.next_shown_line(7), None);
+    toggle_fold(&mut document, 6);
+    assert_eq!(document.next_shown_line(6), None, "hidden to the end");
+}
+
+#[test]
+fn a_fold_command_finds_the_heading_above_the_caret() {
+    let document =
+        Document::new("intro\n# One\nalpha\n## Two\n## Three\ngamma\n\nUnder\n===\nlast");
+    assert_eq!(document.section_heading(0), None, "above the first heading");
+    assert_eq!(document.section_heading(1), Some(1));
+    assert_eq!(document.section_heading(2), Some(1));
+    assert_eq!(
+        document.section_heading(3),
+        None,
+        "nothing under that heading"
+    );
+    assert_eq!(document.section_heading(5), Some(4));
+    assert_eq!(document.section_heading(6), Some(4));
+    assert_eq!(
+        document.section_heading(8),
+        Some(7),
+        "on a heading's underline"
+    );
+    assert_eq!(document.section_heading(9), Some(7));
+    assert_eq!(document.section_heading(99), Some(7));
+}
+
+#[test]
+fn a_heading_underlined_folds_from_below_its_underline() {
+    let mut document = Document::new("Title\n===\nbody\nmore");
+    toggle_fold(&mut document, 0);
+    assert_eq!(hidden(&document), "..xx");
+    move_to(&mut document, 1, 3);
+    move_by(&mut document, Motion::Right);
+    assert_eq!(at(&document), (1, 3), "the underline ends the shown text");
+}
+
+#[test]
+fn typing_in_and_above_a_folded_heading_keeps_it_folded() {
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 3);
+    move_to(&mut document, 3, 6);
+    document.perform(Action::Insert("!".into()));
+    assert_eq!(hidden(&document), "....xx..");
+    move_to(&mut document, 1, 0);
+    document.perform(Action::Insert("new\nlines\n".into()));
+    assert_eq!(hidden(&document), "......xx..");
+    assert_eq!(document.folded_headings(), [5]);
+    document.perform(Action::Undo);
+    assert_eq!(hidden(&document), "....xx..");
+    // A line break before the heading's first byte moves it down, folded.
+    move_to(&mut document, 3, 0);
+    document.perform(Action::Enter);
+    assert_eq!(document.folded_headings(), [4]);
+    assert_eq!(hidden(&document), ".....xx..");
+    // Joining it back up keeps it too.
+    document.perform(Action::Backspace);
+    assert_eq!(document.folded_headings(), [3]);
+}
+
+#[test]
+fn an_edit_that_reaches_into_a_folded_section_shows_it() {
+    // Enter at the heading's end starts a line inside the section.
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 3);
+    move_to(&mut document, 3, 6);
+    document.perform(Action::Enter);
+    assert_eq!(at(&document), (4, 0));
+    assert_eq!(hidden(&document), ".........");
+
+    // Backspace at the start of the line after the section joins it to
+    // the section's last line.
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 3);
+    move_to(&mut document, 6, 0);
+    document.perform(Action::Backspace);
+    assert_eq!(document.line(5), "delta# Three");
+    assert_eq!(hidden(&document), ".......");
+
+    // Undoing a change made inside a section shows where it happened.
+    let mut document = Document::new(SECTIONS);
+    move_to(&mut document, 4, 0);
+    document.perform(Action::Insert("x".into()));
+    move_to(&mut document, 0, 0);
+    toggle_fold(&mut document, 3);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), SECTIONS);
+    assert_eq!(hidden(&document), "........");
+}
+
+#[test]
+fn a_heading_that_stops_being_one_shows_its_section() {
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 3);
+    move_to(&mut document, 3, 0);
+    document.perform(Action::Delete);
+    document.perform(Action::Delete);
+    document.perform(Action::Delete);
+    assert_eq!(document.line(3), "Two");
+    assert_eq!(hidden(&document), "........");
+    assert_eq!(document.folded_headings(), [0_usize; 0]);
+    document.perform(Action::Undo);
+    assert_eq!(hidden(&document), "........", "a fold let go stays open");
+}
+
+#[test]
+fn putting_the_caret_or_a_selection_inside_a_fold_shows_it() {
+    let mut document = Document::new(SECTIONS);
+    toggle_fold(&mut document, 0);
+    toggle_fold(&mut document, 3);
+    toggle_fold(&mut document, 6);
+    assert_eq!(hidden(&document), ".xxxxx.x");
+    move_to(&mut document, 4, 1);
+    assert_eq!(at(&document), (4, 1));
+    assert_eq!(hidden(&document), ".......x", "both folds around it opened");
+    document.perform(Action::SelectAll);
+    assert_eq!(hidden(&document), "........");
+    assert_eq!(document.selected_text().as_deref(), Some(SECTIONS));
+    // Selecting a folded heading's line reaches the hidden line under it.
+    toggle_fold(&mut document, 6);
+    move_to(&mut document, 6, 2);
+    document.perform(Action::SelectLine);
+    assert_eq!(hidden(&document), "........");
+}
+
+#[test]
+fn a_notes_folds_are_put_back_in_one_step() {
+    let mut document = Document::new(SECTIONS);
+    move_to(&mut document, 7, 3);
+    document.perform(Action::Fold {
+        headings: vec![6, 3, 1, 99, 3],
+    });
+    assert_eq!(document.folded_headings(), [3, 6]);
+    assert_eq!(hidden(&document), "....xx.x");
+    assert_eq!(at(&document), (6, 7), "the caret left the folded section");
+    document.perform(Action::Fold { headings: vec![0] });
+    assert_eq!(hidden(&document), ".xxxxx..", "every other fold opened");
+    document.perform(Action::Fold { headings: vec![] });
+    assert_eq!(hidden(&document), "........");
+}
+
+#[test]
+fn links_rewritten_inside_a_folded_section_leave_it_folded() {
+    let mut document = Document::new("# One\nsee [[old]]\n# Two\nend");
+    toggle_fold(&mut document, 0);
+    move_to(&mut document, 3, 0);
+    document.perform(Action::ReplaceRanges(vec![(12..15, "new/place".into())]));
+    assert_eq!(document.line(1), "see [[new/place]]");
+    assert_eq!(hidden(&document), ".x..");
 }

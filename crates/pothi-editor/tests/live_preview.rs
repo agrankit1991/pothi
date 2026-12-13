@@ -1613,3 +1613,191 @@ fn a_shown_image_is_drawn_and_a_pending_one_is_not() {
         .expect("the snapshot is compared");
     assert!(!matches, "a shown image changes what is drawn");
 }
+
+/// The left button pressed and released at `point`; returns what the
+/// editor over `document` published.
+fn click_at(document: &Document, point: Point) -> Vec<Action> {
+    let mut ui = editor(document);
+    ui.point_at(point);
+    ui.simulate(simulator::click());
+    ui.into_messages().collect()
+}
+
+/// A point in the margin left of the text, level with the first row of
+/// a heading on the note's first line.
+const FIRST_LINES_ARROW: Point = Point::new(8.0, 28.0);
+
+#[test]
+fn a_click_on_a_headings_arrow_folds_its_section() {
+    let document = Document::new("# One\nalpha\n# Two\nbeta");
+    assert_eq!(
+        click_at(&document, FIRST_LINES_ARROW),
+        [Action::ToggleFold { line: 0 }]
+    );
+    // The same click on a folded heading asks to show it again.
+    let mut folded = document.clone();
+    folded.perform(Action::ToggleFold { line: 0 });
+    assert_eq!(
+        click_at(&folded, FIRST_LINES_ARROW),
+        [Action::ToggleFold { line: 0 }]
+    );
+    // Right of the margin the click is in the text.
+    assert_eq!(
+        click_at(&document, Point::new(17.0, 28.0)),
+        [moved_to(0, 0, false)]
+    );
+}
+
+#[test]
+fn the_margin_beside_other_lines_places_the_caret() {
+    // A line of text, and a heading with nothing under it.
+    for note in ["alpha\n# One\nbeta", "# One"] {
+        let document = Document::new(note);
+        assert_eq!(
+            click_at(&document, FIRST_LINES_ARROW),
+            [moved_to(0, 0, false)],
+            "in {note:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_only_editor_folds_nothing() {
+    let document = Document::new("# One\nalpha");
+    let element: Element<'_, Action> = live_preview(&document).into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    ui.point_at(FIRST_LINES_ARROW);
+    ui.simulate(simulator::click());
+    assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn the_pointer_is_a_hand_over_a_fold_arrow() {
+    let document = Document::new("# One\nalpha\nbeta");
+    assert_eq!(
+        pointer_over(&document, FIRST_LINES_ARROW, Modifiers::empty()),
+        mouse::Interaction::Pointer
+    );
+    assert_eq!(
+        pointer_over(&document, Point::new(100.0, 28.0), Modifiers::empty()),
+        mouse::Interaction::Text
+    );
+    let plain = Document::new("alpha\nbeta");
+    assert_eq!(
+        pointer_over(&plain, FIRST_LINES_ARROW, Modifiers::empty()),
+        mouse::Interaction::Text
+    );
+}
+
+#[test]
+fn up_and_down_step_over_a_folded_section() {
+    let mut document = Document::new("# One\nalpha\nbeta\n# Two\nend");
+    document.perform(Action::ToggleFold { line: 0 });
+    // A rendered heading's first shown byte comes after its `# `.
+    assert_eq!(
+        actions(&document, [press(Named::ArrowDown, Modifiers::empty())]),
+        [moved_to(3, 2, false)]
+    );
+    document.perform(moved_to(3, 0, false));
+    assert_eq!(
+        actions(&document, [press(Named::ArrowUp, Modifiers::empty())]),
+        [moved_to(0, 2, false)]
+    );
+    // The folded lines are still there.
+    assert_eq!(document.text(), "# One\nalpha\nbeta\n# Two\nend");
+}
+
+#[test]
+fn a_section_folded_to_the_notes_end_takes_clicks_below_it_on_its_heading() {
+    let mut document = Document::new("intro\n# One\nalpha\nbeta");
+    document.perform(Action::ToggleFold { line: 1 });
+    assert_eq!(
+        click_at(&document, Point::new(700.0, 500.0)),
+        [moved_to(1, 5, false)]
+    );
+    assert_eq!(
+        actions(
+            &document,
+            [
+                press(Named::ArrowDown, Modifiers::empty()),
+                press(Named::PageDown, Modifiers::empty())
+            ]
+        )
+        .first(),
+        Some(&moved_to(1, 2, false)),
+        "down from the intro reaches the heading, and nothing lies below it"
+    );
+}
+
+#[test]
+fn the_fold_shortcut_folds_the_section_the_caret_is_in() {
+    let fold_key = || press(letter("["), Modifiers::CTRL | Modifiers::SHIFT);
+    let mut document = Document::new("intro\n# One\nalpha\nbeta");
+    assert_eq!(
+        actions(&document, [fold_key()]),
+        [],
+        "above the first heading there is nothing to fold"
+    );
+    document.perform(moved_to(3, 2, false));
+    assert_eq!(
+        actions(&document, [fold_key()]),
+        [Action::ToggleFold { line: 1 }]
+    );
+    document.perform(Action::ToggleFold { line: 1 });
+    assert_eq!(document.head(), Position::new(1, 5));
+    assert_eq!(
+        actions(&document, [fold_key()]),
+        [Action::ToggleFold { line: 1 }],
+        "on the folded heading the same key shows the section"
+    );
+}
+
+#[test]
+fn a_folded_section_is_not_drawn_and_its_heading_is_marked() {
+    let open = Document::new("# One\nalpha\nbeta\n# Two\nend");
+    let open_image = render(&open, "fold-open");
+    let renders_like = |document: &Document, image: &std::path::Path| {
+        let element: Element<'_, Action> = live_preview(document).into();
+        Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(image)
+            .expect("the snapshot is compared")
+    };
+    assert!(renders_like(&open, &open_image));
+    let mut folded = open.clone();
+    folded.perform(Action::ToggleFold { line: 0 });
+    assert!(!renders_like(&folded, &open_image));
+    let folded_image = render(&folded, "fold-folded");
+    // The same headings with nothing between them draw no folded mark.
+    let bare = Document::new("# One\n# Two\nend");
+    assert!(!renders_like(&bare, &folded_image));
+    // A heading with nothing under it has no arrow; an empty line under
+    // it is a section, and brings one.
+    let no_arrow = render(&Document::new("# One"), "fold-no-arrow");
+    assert!(!renders_like(&Document::new("# One\n"), &no_arrow));
+}
+
+#[test]
+fn folding_around_the_top_of_the_view_leaves_the_heading_there() {
+    let body = "line\n".repeat(120);
+    let mut window = Window::new(Document::new(&format!("# One\n{body}# Two\nend")));
+    wheel(&mut window, -20.0);
+    assert!(window.first_shown().line > 20, "scrolled into the section");
+    window.document.perform(Action::ToggleFold { line: 0 });
+    assert_eq!(window.first_shown().line, 0);
+    // Scrolling down stops with the last shown line in view.
+    wheel(&mut window, -200.0);
+    assert_eq!(window.first_shown().line, 122);
+    wheel(&mut window, 200.0);
+    assert_eq!(window.first_shown().line, 0);
+}
+
+#[test]
+fn scrolling_stops_at_the_heading_of_a_section_folded_to_the_end() {
+    let body = "line\n".repeat(120);
+    let mut window = Window::new(Document::new(&format!("intro\n# One\n{body}end")));
+    window.document.perform(Action::ToggleFold { line: 1 });
+    wheel(&mut window, -200.0);
+    assert_eq!(window.first_shown().line, 1);
+}

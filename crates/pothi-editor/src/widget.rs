@@ -10,7 +10,7 @@
 //! at the first line in view.
 
 use crate::display::{DisplayLine, LineView, TASK_BOX};
-use crate::document::{Action, Document, DocumentId, Motion, Position};
+use crate::document::{Action, Document, DocumentId, Fold, Motion, Position};
 use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
 use crate::markdown::{CodeLine, ListMarker, TaskBox, TextStyle};
 use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
@@ -339,6 +339,9 @@ impl<'a, Message> LivePreview<'a, Message> {
 
     /// Returns the height of line `index`, laying it out if needed.
     fn height(&self, state: &mut State, index: usize) -> f32 {
+        if self.document.is_hidden(index) {
+            return 0.0;
+        }
         self.lay_out(state, index);
         state.lines[index].as_ref().map_or(0.0, |laid| laid.height)
     }
@@ -346,12 +349,12 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Lays out every line in view and returns the index one past the last.
     fn lay_out_visible(&self, state: &mut State) -> usize {
         let mut top = -state.top.offset;
-        let mut index = state.top.line;
-        while index < self.document.line_count() && top < state.view_height {
-            top += self.height(state, index);
-            index += 1;
+        let mut index = Some(state.top.line);
+        while let Some(line) = index.filter(|_| top < state.view_height) {
+            top += self.height(state, line);
+            index = self.document.next_shown_line(line);
         }
-        index
+        index.unwrap_or(self.document.line_count())
     }
 
     /// Scrolls so the caret's row is in view, moving as little as possible.
@@ -393,8 +396,11 @@ impl<'a, Message> LivePreview<'a, Message> {
     fn align_bottom(&self, state: &mut State, index: usize, bottom: f32) {
         let mut top_line = index;
         let mut total = bottom;
-        while total < state.view_height && top_line > 0 {
-            top_line -= 1;
+        while total < state.view_height {
+            let Some(previous) = self.document.previous_shown_line(top_line) else {
+                break;
+            };
+            top_line = previous;
             total += self.height(state, top_line);
         }
         state.top = ScrollTop {
@@ -407,21 +413,25 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// row of the last line in view.
     fn scroll_by(&self, state: &mut State, pixels: f32) {
         let Some(look) = state.look else { return };
-        let last = self.document.line_count() - 1;
+        let last = self.document.last_shown_line();
         let mut top = state.top;
         top.offset += pixels;
-        while top.offset < 0.0 && top.line > 0 {
-            top.line -= 1;
+        while top.offset < 0.0 {
+            let Some(previous) = self.document.previous_shown_line(top.line) else {
+                break;
+            };
+            top.line = previous;
             top.offset += self.height(state, top.line);
         }
         top.offset = top.offset.max(0.0);
         loop {
             let height = self.height(state, top.line);
-            if top.offset >= height && top.line < last {
-                top.offset -= height;
-                top.line += 1;
-            } else {
-                break;
+            match self.document.next_shown_line(top.line) {
+                Some(next) if top.offset >= height => {
+                    top.offset -= height;
+                    top.line = next;
+                }
+                _ => break,
             }
         }
         if top.line == last {
@@ -442,7 +452,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// top-left corner, and the point relative to that line's top-left
     /// corner. Points below the text map into the last line.
     fn line_at(&self, state: &mut State, point: Point) -> (usize, Point) {
-        let last = self.document.line_count() - 1;
+        let last = self.document.last_shown_line();
         let mut top = -state.top.offset;
         let mut index = state.top.line;
         loop {
@@ -456,7 +466,7 @@ impl<'a, Message> LivePreview<'a, Message> {
                 return (index, local);
             }
             top += height;
-            index += 1;
+            index = self.document.next_shown_line(index).unwrap_or(last);
         }
     }
 
@@ -502,17 +512,17 @@ impl<'a, Message> LivePreview<'a, Message> {
             let below = corner.y + row + 1.0;
             if below < line_height - 1.0 {
                 position_in_line(state, from.line, Point::new(x, below))
-            } else if from.line + 1 < self.document.line_count() {
-                self.lay_out(state, from.line + 1);
-                position_in_line(state, from.line + 1, Point::new(x, 1.0))
+            } else if let Some(next) = self.document.next_shown_line(from.line) {
+                self.lay_out(state, next);
+                position_in_line(state, next, Point::new(x, 1.0))
             } else {
                 Position::new(from.line, self.document.line(from.line).len())
             }
         } else if corner.y > 1.0 {
             position_in_line(state, from.line, Point::new(x, corner.y - 1.0))
-        } else if from.line > 0 {
-            let above = self.height(state, from.line - 1);
-            position_in_line(state, from.line - 1, Point::new(x, above - 1.0))
+        } else if let Some(previous) = self.document.previous_shown_line(from.line) {
+            let above = self.height(state, previous);
+            position_in_line(state, previous, Point::new(x, above - 1.0))
         } else {
             Position::default()
         }
@@ -589,6 +599,12 @@ impl<'a, Message> LivePreview<'a, Message> {
             EditorCommand::ToggleTask => {
                 let line = self.document.head().line;
                 return self.publish(shell, Action::ToggleTask { line });
+            }
+            EditorCommand::ToggleFold => {
+                if let Some(line) = self.document.section_heading(self.document.head().line) {
+                    self.publish(shell, Action::ToggleFold { line });
+                }
+                return;
             }
             EditorCommand::Cut => return self.apply_binding(Binding::Cut, state, clipboard, shell),
             EditorCommand::Copy => {
@@ -711,6 +727,12 @@ impl<'a, Message> LivePreview<'a, Message> {
         state.is_focused = true;
         let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
         state.last_click = Some(click);
+        if let Some(line) = self.fold_arrow_under(state, point - (origin - Point::ORIGIN)) {
+            state.is_dragging = false;
+            self.publish(shell, Action::ToggleFold { line });
+            shell.capture_event();
+            return;
+        }
         let (index, local) = self.line_at(state, point - (origin - Point::ORIGIN));
         if self.on_action.is_some()
             && click.kind() == mouse::click::Kind::Single
@@ -743,6 +765,22 @@ impl<'a, Message> LivePreview<'a, Message> {
             self.publish(shell, action);
         }
         shell.capture_event();
+    }
+
+    /// The line of the heading whose fold arrow is under `point`, given
+    /// relative to the text area's corner (D58): the arrow sits in the
+    /// margin left of the heading's first row, and the whole margin beside
+    /// that row takes the click. `None` in a read-only editor. The click
+    /// handler and the pointer's shape both ask this.
+    fn fold_arrow_under(&self, state: &State, point: Point) -> Option<usize> {
+        self.on_action.as_ref()?;
+        let look = state.look?;
+        let (index, local) = laid_line_at(state, self.document, point)?;
+        self.document.fold_at(index)?;
+        let laid = state.lines.get(index)?.as_ref()?;
+        let (corner, height) = caret_in_line(laid, 0, &look);
+        let beside_first_row = (corner.y..corner.y + height).contains(&local.y);
+        (beside_first_row && (-self.padding.left..0.0).contains(&local.x)).then_some(index)
     }
 
     /// The link a click at `local` in line `index` follows (D33): one under
@@ -920,6 +958,17 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         state.view_height = (size.height - self.padding.y()).max(1.0);
         state.lines.resize_with(self.document.line_count(), || None);
         state.top.line = state.top.line.min(self.document.line_count() - 1);
+        // A section folded around the top of the view leaves its heading
+        // there.
+        if self.document.is_hidden(state.top.line) {
+            state.top = ScrollTop {
+                line: self
+                    .document
+                    .previous_shown_line(state.top.line)
+                    .unwrap_or_default(),
+                offset: 0.0,
+            };
+        }
 
         let now = (self.document.revision(), self.document.head());
         if state.seen != Some(now) {
@@ -1080,7 +1129,6 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                         rect.size(),
                     )
                 };
-                let runs = laid.display.runs();
                 self.draw_code_backgrounds(renderer, &look, laid, index, text_area, origin);
 
                 if let Some((start, end)) = selection
@@ -1115,28 +1163,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
 
                 renderer.fill_paragraph(&laid.paragraph, origin, defaults.text_color, text_area);
 
-                // `fill_paragraph` draws neither underlines nor strikethroughs.
-                for (span, run) in runs.iter().enumerate() {
-                    if run.style.markup
-                        || !(run.style.link || run.style.strikethrough || run.style.task_done)
-                    {
-                        continue;
-                    }
-                    let (height_share, color) = if run.style.link {
-                        (0.78, look.link)
-                    } else if run.style.task_done {
-                        (0.52, look.syntax)
-                    } else {
-                        (0.52, defaults.text_color)
-                    };
-                    for rect in laid.paragraph.span_bounds(span) {
-                        let line = Rectangle::new(
-                            Point::new(rect.x, rect.y + rect.height * height_share),
-                            Size::new(rect.width, 1.0),
-                        );
-                        fill(renderer, at(line), color);
-                    }
-                }
+                draw_text_lines(renderer, laid, origin, &look, defaults.text_color);
 
                 if state.is_focused && index == head.line && !is_composing {
                     let (corner, height) = caret_in_line(laid, head.byte, &look);
@@ -1149,6 +1176,13 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
 
                 draw_embeds(renderer, &laid.embeds, origin, look.syntax, text_area);
 
+                if let Some(fold) = self.document.fold_at(index) {
+                    let line_end = self.document.line(index).len();
+                    draw_fold(
+                        renderer, fold, laid, line_end, origin, &look, defaults, bounds,
+                    );
+                }
+
                 if let Some(target) = drop_target.filter(|target| target.line == index) {
                     let (corner, height) = caret_in_line(laid, target.byte, &look);
                     fill(
@@ -1159,7 +1193,10 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 }
 
                 top += laid.height;
-                index += 1;
+                let Some(next) = self.document.next_shown_line(index) else {
+                    break;
+                };
+                index = next;
             }
         });
     }
@@ -1205,7 +1242,11 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         }
         let state = tree.state.downcast_ref::<State>();
         let origin = self.text_origin(bounds);
-        let under = laid_line_at(state, point - (origin - Point::ORIGIN));
+        let in_text = point - (origin - Point::ORIGIN);
+        if self.fold_arrow_under(state, in_text).is_some() {
+            return mouse::Interaction::Pointer;
+        }
+        let under = laid_line_at(state, self.document, in_text);
         let over_link = under
             .and_then(|(index, local)| self.followable_link(state, index, local))
             .is_some();
@@ -1483,11 +1524,12 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
     Position::new(index, laid.display.to_source(shown))
 }
 
-/// The laid-out line under `point` (relative to the text area's corner)
-/// and the point within that line; `None` below the last laid-out line or
-/// above the view. Lines in view are always laid out, so this reads what
-/// is shown without laying anything out.
-fn laid_line_at(state: &State, point: Point) -> Option<(usize, Point)> {
+/// The laid-out line of `document` under `point` (relative to the text
+/// area's corner) and the point within that line; `None` below the last
+/// laid-out line or above the view. Lines in view are always laid out, so
+/// this reads what is shown without laying anything out; lines folded away
+/// are passed over.
+fn laid_line_at(state: &State, document: &Document, point: Point) -> Option<(usize, Point)> {
     let mut top = -state.top.offset;
     let mut index = state.top.line;
     loop {
@@ -1496,7 +1538,7 @@ fn laid_line_at(state: &State, point: Point) -> Option<(usize, Point)> {
             return (point.y >= top).then(|| (index, Point::new(point.x, point.y - top)));
         }
         top += laid.height;
-        index += 1;
+        index = document.next_shown_line(index)?;
     }
 }
 
@@ -1675,6 +1717,142 @@ fn draw_task_box(renderer: &mut cosmic::Renderer, look: &Look, area: Rectangle, 
             bounds,
         );
     }
+}
+
+/// Draws the lines `fill_paragraph` leaves out of the line `laid` whose
+/// corner is at `origin`: under links, and through struck-out text and
+/// done tasks.
+fn draw_text_lines(
+    renderer: &mut cosmic::Renderer,
+    laid: &LaidOutLine,
+    origin: Point,
+    look: &Look,
+    text_color: Color,
+) {
+    for (span, run) in laid.display.runs().iter().enumerate() {
+        if run.style.markup || !(run.style.link || run.style.strikethrough || run.style.task_done) {
+            continue;
+        }
+        let (height_share, color) = if run.style.link {
+            (0.78, look.link)
+        } else if run.style.task_done {
+            (0.52, look.syntax)
+        } else {
+            (0.52, text_color)
+        };
+        for rect in laid.paragraph.span_bounds(span) {
+            let line = Rectangle::new(
+                Point::new(
+                    origin.x + rect.x,
+                    origin.y + rect.y + rect.height * height_share,
+                ),
+                Size::new(rect.width, 1.0),
+            );
+            fill(renderer, line, color);
+        }
+    }
+}
+
+/// Draws what folding adds to a heading's line `laid`, whose corner is at
+/// `origin` and whose text ends at byte `line_end` (D58): the arrow, dim
+/// while the section shows, and the mark after the text while it is
+/// folded.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a drawing step takes the renderer, the line, its place and the look"
+)]
+fn draw_fold(
+    renderer: &mut cosmic::Renderer,
+    fold: Fold,
+    laid: &LaidOutLine,
+    line_end: usize,
+    origin: Point,
+    look: &Look,
+    defaults: &renderer::Style,
+    clip: Rectangle,
+) {
+    let row_at = |byte: usize| {
+        let (corner, height) = caret_in_line(laid, byte, look);
+        Rectangle::new(
+            Point::new(origin.x + corner.x, origin.y + corner.y),
+            Size::new(0.0, height),
+        )
+    };
+    let colour = match fold {
+        Fold::Open => look.syntax,
+        Fold::Folded => defaults.text_color,
+    };
+    draw_fold_arrow(renderer, fold, row_at(0), colour, clip);
+    if fold == Fold::Folded {
+        draw_fold_mark(renderer, look, row_at(line_end), clip);
+    }
+}
+
+/// The side of a fold arrow's square.
+const FOLD_ARROW_SIZE: f32 = 12.0;
+/// The space between a fold arrow and the text.
+const FOLD_ARROW_GAP: f32 = 2.0;
+
+/// An arrow head pointing down, drawn for a heading whose section shows.
+const ARROW_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+/// An arrow head pointing right, drawn for a heading whose section is
+/// folded.
+const ARROW_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
+/// Draws a heading's fold arrow in the margin left of `row`, the left
+/// edge of the heading's first row: pointing down while the section
+/// shows, right while it is folded (D58).
+fn draw_fold_arrow(
+    renderer: &mut cosmic::Renderer,
+    fold: Fold,
+    row: Rectangle,
+    colour: Color,
+    clip: Rectangle,
+) {
+    static DOWN: std::sync::LazyLock<svg::Handle> =
+        std::sync::LazyLock::new(|| svg::Handle::from_memory(ARROW_DOWN));
+    static RIGHT: std::sync::LazyLock<svg::Handle> =
+        std::sync::LazyLock::new(|| svg::Handle::from_memory(ARROW_RIGHT));
+    let handle = match fold {
+        Fold::Open => &DOWN,
+        Fold::Folded => &RIGHT,
+    };
+    let side = FOLD_ARROW_SIZE.min(row.height);
+    let bounds = Rectangle::new(
+        Point::new(
+            row.x - FOLD_ARROW_GAP - side,
+            row.y + (row.height - side) / 2.0,
+        ),
+        Size::new(side, side),
+    );
+    // The colour filter paints at full strength whatever the colour's
+    // alpha, so a dim colour is drawn through the opacity.
+    let icon = svg::Svg::new((*handle).clone())
+        .color(Color { a: 1.0, ..colour })
+        .opacity(colour.a);
+    renderer.draw_svg(icon, bounds, clip);
+}
+
+/// Draws the mark that lines are folded away after a heading: three dots
+/// after the end of its text, whose last row's end is `row`'s left edge.
+fn draw_fold_mark(renderer: &mut cosmic::Renderer, look: &Look, row: Rectangle, clip: Rectangle) {
+    renderer.fill_text(
+        text::Text {
+            content: "\u{2026}".to_owned(),
+            bounds: Size::new(look.text_size * 2.0, row.height),
+            size: Pixels(look.text_size),
+            line_height: text::LineHeight::Relative(LINE_HEIGHT),
+            font: cosmic::font::default(),
+            align_x: text::Alignment::Left,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+            ellipsize: text::Ellipsize::None,
+        },
+        Point::new(row.x + look.text_size * 0.4, row.center_y()),
+        look.syntax,
+        clip,
+    );
 }
 
 /// COSMIC's tick icon, the one its own checkboxes draw; `None` when the

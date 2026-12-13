@@ -50,12 +50,15 @@ pub enum EditorCommand {
     /// Ticks or unticks the task on the caret's line, or makes the line a
     /// task (D51).
     ToggleTask,
+    /// Folds the section the caret is in under its heading, or shows it
+    /// again when the caret is on a folded heading (D58).
+    ToggleFold,
 }
 
 impl EditorCommand {
     /// Every editor command, for listing them in settings and checking
     /// keymaps against them.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Undo,
         Self::Redo,
         Self::Cut,
@@ -75,6 +78,7 @@ impl EditorCommand {
         Self::Indent,
         Self::Outdent,
         Self::ToggleTask,
+        Self::ToggleFold,
     ];
 
     /// The command's id in keymaps, such as `editor.undo`.
@@ -100,6 +104,7 @@ impl EditorCommand {
             Self::Indent => "editor.indent",
             Self::Outdent => "editor.outdent",
             Self::ToggleTask => "editor.toggle-task",
+            Self::ToggleFold => "editor.toggle-fold",
         }
     }
 

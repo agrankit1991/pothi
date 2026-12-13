@@ -325,3 +325,57 @@ fn each_fenced_block_is_highlighted_in_its_own_language() {
     assert_eq!(pieces_of(&styled, 5, TokenKind::Keyword), "");
     assert_eq!(pieces_of(&styled, 11, TokenKind::Function), "echo");
 }
+
+/// The headings sections fold under, as `(line, level, last line)`.
+fn fold_headings(lines: &[&str]) -> Vec<(usize, u8, usize)> {
+    let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+    style_lines(&lines, &mut CodeHighlights::default())
+        .headings
+        .iter()
+        .enumerate()
+        .filter_map(|(line, heading)| heading.map(|found| (line, found.level, found.last_line)))
+        .collect()
+}
+
+#[test]
+fn headings_at_the_notes_own_level_are_recorded_for_folding() {
+    assert_eq!(
+        fold_headings(&["# One", "text", "", "### Three", "text", "## Two"]),
+        [(0, 1, 0), (3, 3, 3), (5, 2, 5)]
+    );
+    assert_eq!(
+        fold_headings(&["text", "#"]),
+        [(1, 1, 1)],
+        "an empty heading"
+    );
+    assert_eq!(fold_headings(&["text"]), []);
+    assert_eq!(fold_headings(&[""]), []);
+}
+
+#[test]
+fn a_heading_underlined_ends_on_its_underline() {
+    assert_eq!(
+        fold_headings(&[
+            "Title",
+            "=====",
+            "text",
+            "",
+            "Part",
+            "over two lines",
+            "---",
+            "x"
+        ]),
+        [(0, 1, 1), (4, 2, 6)]
+    );
+    // Text right above joins the heading, as markdown reads it.
+    assert_eq!(fold_headings(&["text", "Part", "---"]), [(0, 2, 2)]);
+}
+
+#[test]
+fn headings_in_quotes_lists_and_code_fold_nothing() {
+    assert_eq!(
+        fold_headings(&["> # Quoted", "", "- # Listed", "", "```", "# code", "```"]),
+        []
+    );
+    assert_eq!(fold_headings(&["    # indented code"]), []);
+}

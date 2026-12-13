@@ -17,6 +17,7 @@
 mod display;
 mod document;
 mod embed_view;
+mod folds;
 mod history;
 mod list_edits;
 mod markdown;
@@ -24,7 +25,7 @@ mod shortcuts;
 mod suggestions;
 mod widget;
 
-pub use document::{Action, Document, DocumentId, Motion, Position, TextId};
+pub use document::{Action, Document, DocumentId, Fold, Motion, Position, TextId};
 pub use embed_view::{EmbedImage, EmbedView};
 pub use shortcuts::{EditorCommand, Shortcuts};
 pub use suggestions::{Suggestion, SuggestionEvent};

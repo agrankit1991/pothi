@@ -160,6 +160,20 @@ pub(crate) struct Styling {
     /// in the order written. Their syntax is markup, hidden away from the
     /// caret, and the widget shows each under its line.
     pub(crate) embeds: Vec<Vec<Embed>>,
+    /// One entry per line: the heading that starts on it at the note's own
+    /// level, outside quotes and lists. These are the headings a section
+    /// folds under (D58).
+    pub(crate) headings: Vec<Option<Heading>>,
+}
+
+/// A heading as folding sees it: how high it ranks and where it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Heading {
+    /// 1 for `#` down to 6 for `######`.
+    pub(crate) level: u8,
+    /// The heading's last line: its own, or the `===` or `---` line under
+    /// a heading written that way.
+    pub(crate) last_line: usize,
 }
 
 /// A style that inline elements give their whole range, and that can nest
@@ -202,6 +216,7 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     let mut found_items: Vec<FoundItem> = Vec::new();
     let starts = line_starts(lines);
     let mut embeds: Vec<Vec<Embed>> = vec![Vec::new(); lines.len()];
+    let mut headings: Vec<Option<Heading>> = vec![None; lines.len()];
     // Where the open images sit in `open`, innermost last, so a text event
     // finds its image in one step however deeply other elements nest.
     let mut open_images: Vec<usize> = Vec::new();
@@ -209,6 +224,10 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     for (event, range) in pothi_markdown::parse(&text) {
         let finished = match event {
             Event::Start(tag) => {
+                if let (Tag::Heading { level, .. }, true) = (&tag, open.is_empty()) {
+                    headings[line_of(&starts, range.start)] =
+                        Some(heading(*level as u8, &range, &starts));
+                }
                 let hides_syntax = apply_tag(&tag, &range, &mut styles, &mut spans);
                 let role = role_of(&tag, &range, &open, &mut found_items);
                 if matches!(role, Role::Image { .. }) {
@@ -274,16 +293,7 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
                 element.range
             }
             Event::Code(_) => {
-                for style in &mut styles[range.clone()] {
-                    style.code = true;
-                }
-                // The delimiters are equal runs of backticks at both ends.
-                let ticks = text[range.clone()]
-                    .bytes()
-                    .take_while(|b| *b == b'`')
-                    .count();
-                let content = range.start + ticks..range.end.saturating_sub(ticks);
-                mark_syntax(&text, &mut styles, &range, std::slice::from_ref(&content));
+                style_code_span(&text, &mut styles, &range);
                 range
             }
             _ => range,
@@ -304,7 +314,34 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
         code_lines,
         items,
         embeds,
+        headings,
     }
+}
+
+/// The heading of `level` that covers `range` of the joined text, whose
+/// lines start at `starts`.
+fn heading(level: u8, range: &Range<usize>, starts: &[usize]) -> Heading {
+    // The range may end with the heading's line break.
+    let last = range.end.saturating_sub(1).max(range.start);
+    Heading {
+        level,
+        last_line: line_of(starts, last),
+    }
+}
+
+/// Styles the code span at `range`: its text as code, its backticks as
+/// syntax.
+fn style_code_span(text: &str, styles: &mut [TextStyle], range: &Range<usize>) {
+    for style in &mut styles[range.clone()] {
+        style.code = true;
+    }
+    // The delimiters are equal runs of backticks at both ends.
+    let ticks = text[range.clone()]
+        .bytes()
+        .take_while(|b| *b == b'`')
+        .count();
+    let content = range.start + ticks..range.end.saturating_sub(ticks);
+    mark_syntax(text, styles, range, std::slice::from_ref(&content));
 }
 
 /// What an element opened by `tag` at `range` is, for the elements styling

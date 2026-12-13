@@ -3,6 +3,7 @@
 //! The editing model: the markdown text, its caret and its selection, kept
 //! together so every edit sees one consistent state.
 
+use crate::folds::{self, Folds};
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, TextStyle};
@@ -137,11 +138,37 @@ pub enum Action {
     /// moves to its end. Ranges out of order, overlapping, past the end or
     /// inside a character change nothing.
     ReplaceRanges(Vec<(Range<usize>, String)>),
+    /// Folds the section under the heading that starts on `line`, hiding
+    /// every line up to the next heading of its level or higher, or shows
+    /// it again when folded (D58). A caret inside the section moves to the
+    /// end of the heading. The text stays as it is, and a line that starts
+    /// no heading with lines under it changes nothing.
+    ToggleFold {
+        /// The line the heading starts on.
+        line: usize,
+    },
+    /// Folds exactly the sections under the headings that start on these
+    /// lines and shows every other one: the folds a note had when it was
+    /// last open (D58). Lines that start no heading with lines under it
+    /// are skipped.
+    Fold {
+        /// The lines the headings start on, in any order.
+        headings: Vec<usize>,
+    },
     /// Takes back the last change: a word typed, a run of deletions, a
     /// paste. Does nothing when there is nothing to undo.
     Undo,
     /// Does the last undone change again. Does nothing after a new change.
     Redo,
+}
+
+/// Whether the section under a heading shows; see [`Document::fold_at`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    /// The section's lines show.
+    Open,
+    /// The section's lines are hidden.
+    Folded,
 }
 
 /// Tells documents apart, so state made for one document (a view's scroll
@@ -177,6 +204,9 @@ pub struct Document {
     /// What was read of the note's code blocks, kept so an edit re-reads
     /// only the lines it changed (D50).
     highlights: CodeHighlights,
+    /// The sections folded away under their headings (D58). The caret and
+    /// the selection's other end always lie on shown lines.
+    folds: Folds,
     revision: u64,
     history: History,
     /// The line break the note was opened with, `\n` or `\r\n`, which
@@ -201,6 +231,7 @@ impl Document {
             head: Position::default(),
             styling,
             highlights,
+            folds: Folds::default(),
             revision: 0,
             history: History::default(),
             line_ending: line_ending_of(text),
@@ -303,6 +334,79 @@ impl Document {
         Some(self.text_between(start, end))
     }
 
+    /// Whether `line` is folded away under a heading (D58): it takes no
+    /// room in a view, and the caret never rests on it.
+    #[must_use]
+    pub fn is_hidden(&self, line: usize) -> bool {
+        self.folds.hidden_run(line).is_some()
+    }
+
+    /// Whether `line` starts a heading whose section can fold, and how the
+    /// section stands, for drawing the heading's fold arrow. `None` for
+    /// every other line, a heading with nothing under it included.
+    #[must_use]
+    pub fn fold_at(&self, line: usize) -> Option<Fold> {
+        folds::section(&self.styling.headings, line)?;
+        Some(if self.folds.is_folded(line) {
+            Fold::Folded
+        } else {
+            Fold::Open
+        })
+    }
+
+    /// The lines the folded headings start on, in order, for keeping a
+    /// note's folds while another note shows; [`Action::Fold`] puts them
+    /// back.
+    #[must_use]
+    pub fn folded_headings(&self) -> &[usize] {
+        self.folds.folded()
+    }
+
+    /// The line where the heading starts whose section holds `line`, or
+    /// that `line` is part of: the heading a fold command at `line` acts
+    /// on. `None` above the first heading, and when that heading has no
+    /// lines under it.
+    #[must_use]
+    pub fn section_heading(&self, line: usize) -> Option<usize> {
+        let line = line.min(self.lines.len() - 1);
+        let heading = (0..=line)
+            .rev()
+            .find(|above| self.styling.headings[*above].is_some())?;
+        folds::section(&self.styling.headings, heading).map(|_| heading)
+    }
+
+    /// The first shown line after `line`, for stepping down through a
+    /// note past its folded sections; `None` when no shown line follows.
+    #[must_use]
+    pub fn next_shown_line(&self, line: usize) -> Option<usize> {
+        let next = line + 1;
+        let next = self.folds.hidden_run(next).map_or(next, |run| run.end);
+        (next < self.lines.len()).then_some(next)
+    }
+
+    /// The last shown line before `line`, for stepping up through a note
+    /// past its folded sections; `None` on the first line.
+    #[must_use]
+    pub fn previous_shown_line(&self, line: usize) -> Option<usize> {
+        let previous = line.checked_sub(1)?;
+        // The line before a hidden run ends the heading it folds under.
+        Some(
+            self.folds
+                .hidden_run(previous)
+                .map_or(previous, |run| run.start - 1),
+        )
+    }
+
+    /// The last line that shows: the note's last, or the end of the
+    /// heading its last section is folded under.
+    #[must_use]
+    pub fn last_shown_line(&self) -> usize {
+        let last = self.lines.len() - 1;
+        self.folds
+            .hidden_run(last)
+            .map_or(last, |run| run.start - 1)
+    }
+
     /// Which document this is; see [`DocumentId`].
     #[must_use]
     pub fn id(&self) -> DocumentId {
@@ -330,6 +434,51 @@ impl Document {
     /// text, selection and styling consistent. Out-of-range positions in the
     /// action are clamped into the text.
     pub fn perform(&mut self, action: Action) {
+        self.carry_out(action);
+        self.show_the_selection();
+    }
+
+    /// Unfolds the headings hiding the caret or the selection's other end,
+    /// so what an action selected or changed is never out of sight.
+    fn show_the_selection(&mut self) {
+        if self.folds.is_empty() {
+            return;
+        }
+        for line in [self.head.line, self.anchor.line] {
+            self.folds.reveal(line, &self.styling.headings);
+        }
+    }
+
+    /// The nearest place on a shown line for a caret that a motion put at
+    /// `target`: past the folded section when the caret came `forward`,
+    /// otherwise at the end of the heading it is folded under, which is
+    /// also where a section folded to the note's end sends it.
+    fn past_folds(&self, target: Position, forward: bool) -> Position {
+        let Some(run) = self.folds.hidden_run(target.line) else {
+            return target;
+        };
+        if forward && run.end < self.lines.len() {
+            Position::new(run.end, 0)
+        } else {
+            Position::new(run.start - 1, self.lines[run.start - 1].len())
+        }
+    }
+
+    /// Finishes [`Action::ToggleFold`] and [`Action::Fold`] once the folds
+    /// changed: a caret or selection end left on a hidden line moves to
+    /// the end of the heading above it.
+    fn leave_hidden_lines(&mut self) {
+        let head = self.past_folds(self.head, false);
+        let anchor = self.past_folds(self.anchor, false);
+        if (anchor, head) != (self.anchor, self.head) {
+            self.history.close_group();
+            self.anchor = head;
+            self.head = head;
+        }
+    }
+
+    /// Applies `action`, leaving the caret wherever the action puts it.
+    fn carry_out(&mut self, action: Action) {
         match action {
             Action::Insert(text) => {
                 let kind = if is_one_character(&text) {
@@ -370,16 +519,7 @@ impl Document {
                     .unwrap_or((self.head, self.motion_target(Motion::WordRight)));
                 self.delete(range, EditKind::Other);
             }
-            Action::Move { motion, select } => {
-                let target = match (motion, self.selection(), select) {
-                    // Plain Left and Right first collapse a selection to its
-                    // near end, as text fields do.
-                    (Motion::Left, Some((start, _)), false) => start,
-                    (Motion::Right, Some((_, end)), false) => end,
-                    _ => self.motion_target(motion),
-                };
-                self.set_head(target, select);
-            }
+            Action::Move { motion, select } => self.move_caret(motion, select),
             Action::MoveTo { position, select } => {
                 let position = self.clamp(position);
                 self.set_head(position, select);
@@ -415,6 +555,14 @@ impl Document {
                 });
             }
             Action::ReplaceRanges(edits) => self.replace_ranges(&edits),
+            Action::ToggleFold { line } => {
+                self.folds.toggle(line, &self.styling.headings);
+                self.leave_hidden_lines();
+            }
+            Action::Fold { headings } => {
+                self.folds.set(&headings, &self.styling.headings);
+                self.leave_hidden_lines();
+            }
             Action::Undo => {
                 if let Some(step) = self.history.undo() {
                     self.swap(step.start, &step.inserted, &step.removed);
@@ -430,6 +578,20 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Carries out [`Action::Move`]: the caret goes where `motion` leads,
+    /// stepping over folded sections.
+    fn move_caret(&mut self, motion: Motion, select: bool) {
+        let target = match (motion, self.selection(), select) {
+            // Plain Left and Right first collapse a selection to its near
+            // end, as text fields do.
+            (Motion::Left, Some((start, _)), false) => start,
+            (Motion::Right, Some((_, end)), false) => end,
+            _ => self.motion_target(motion),
+        };
+        let target = self.past_folds(target, target > self.head);
+        self.set_head(target, select);
     }
 
     /// Deletes the selection, or before the caret: one level of a list
@@ -730,6 +892,7 @@ impl Document {
             first.push_str(&tail);
             self.lines.drain(start.line + 1..=end.line);
         }
+        self.folds.removed(start.line, end.line, end.byte);
         self.anchor = start;
         self.head = start;
     }
@@ -759,12 +922,15 @@ impl Document {
         new_lines.push(last);
         let after = position.line + 1;
         self.lines.splice(after..after, new_lines);
+        self.folds
+            .inserted(position.line, position.byte == 0, end.line - position.line);
         end
     }
 
     /// Re-derives the styling and bumps the revision after the text changed.
     fn after_text_change(&mut self) {
         self.styling = markdown::style_lines(&self.lines, &mut self.highlights);
+        self.folds.settle(&self.styling.headings);
         self.revision += 1;
     }
 }

@@ -39,3 +39,6 @@
 "editor.indent" = ["Tab"]
 "editor.outdent" = ["Shift+Tab"]
 "editor.toggle-task" = ["Ctrl+Enter"]
+
+# Folding a section under its heading (D58).
+"editor.toggle-fold" = ["Ctrl+Shift+["]
