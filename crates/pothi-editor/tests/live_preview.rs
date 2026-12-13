@@ -78,6 +78,8 @@ fn moved_to(line: usize, byte: usize, select: bool) -> Action {
 /// carries over from one edit or one document to the next.
 struct Window {
     document: Document,
+    /// Whether the editor is built covered, as under a dialog.
+    is_covered: bool,
     cache: user_interface::Cache,
     renderer: cosmic::Renderer,
 }
@@ -93,6 +95,7 @@ impl Window {
         .expect("a headless renderer");
         Self {
             document,
+            is_covered: false,
             cache: user_interface::Cache::default(),
             renderer,
         }
@@ -105,6 +108,7 @@ impl Window {
         let events: Vec<Event> = events.into_iter().collect();
         let element: Element<'_, Action> = live_preview(&self.document)
             .on_action(|action| action)
+            .covered(self.is_covered)
             .into();
         let mut ui = UserInterface::build(
             element,
@@ -132,6 +136,7 @@ impl Window {
         ))];
         let element: Element<'_, Action> = live_preview(&self.document)
             .on_action(|action| action)
+            .covered(self.is_covered)
             .into();
         let mut ui = UserInterface::build(
             element,
@@ -947,4 +952,16 @@ fn an_editor_that_does_not_follow_links_places_the_caret_on_them() {
         ui.into_messages().collect::<Vec<_>>()[..],
         [Action::MoveTo { .. }]
     ));
+}
+
+#[test]
+fn a_covered_editor_leaves_keys_and_the_input_method_and_keeps_its_focus() {
+    let mut window = Window::new(Document::new("one\ntwo"));
+    let down = || [press(Named::ArrowDown, Modifiers::empty())];
+    window.is_covered = true;
+    assert_eq!(window.events(Point::ORIGIN, down()), []);
+    assert!(matches!(window.input_method(), InputMethod::Disabled));
+    window.is_covered = false;
+    assert_eq!(window.events(Point::ORIGIN, down()).len(), 1);
+    assert!(matches!(window.input_method(), InputMethod::Enabled { .. }));
 }

@@ -24,6 +24,7 @@ paths:
 - **One paragraph per source line.** The toolkit's hit-test omits the line number; one line per paragraph makes that harmless. Paragraph separators inside a line (`\r`, U+0085, U+2029 and the like) would split it, so `DisplayLine` shows them as stand-ins of the same UTF-8 length (`shown_as`).
 - **A line shows its source when the caret or the selection touches it**; every other line renders.
 - **Scrolling follows the caret's row**, not its line, so a line taller than the view keeps the caret in view.
+- **A covered editor leaves the keyboard alone.** While a dialog shows, the app builds the editor `.covered(true)`: it takes no keys and asks for no input method, and keeps its focus for when the dialog closes. libcosmic's modal dialog layer blocks only the mouse, and focus operations never reach content under it, so without this the note would take every key the dialog's widgets pass on (Up, Down, shortcuts) and compete for the input method.
 - **A new `Document` resets the widget.** Each has an id (`DocumentId`); when the widget is handed another, it drops scroll, click and input-method state.
 - **Lay out only what is in view.** Scrolling is anchored to a line (`ScrollTop`), so lines above the view are never measured. Laid-out lines far from the view are dropped.
 - **Layout-dependent motions** (up, down, page) are resolved in the widget against laid-out lines and sent as `Action::MoveTo`; text-only motions go to `Document` as `Action::Move`.

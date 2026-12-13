@@ -60,6 +60,8 @@ pub fn live_preview<Message>(document: &Document) -> LivePreview<'_, Message> {
 /// through [`on_action`](Self::on_action), and the application applies them
 /// with [`Document::perform`]. With no `on_action` set the editor is
 /// read-only. It starts focused, so typing works from the first key press.
+/// While something over it holds the keyboard, such as a dialog, the app
+/// marks it [`covered`](Self::covered).
 ///
 /// Links are followed as in Obsidian, through
 /// [`on_follow`](Self::on_follow): a click on a link in a rendered line, or a
@@ -68,6 +70,7 @@ pub struct LivePreview<'a, Message> {
     document: &'a Document,
     on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
     on_follow: Option<Box<dyn Fn(Position) -> Message + 'a>>,
+    is_covered: bool,
     text_size: f32,
     padding: Padding,
 }
@@ -81,6 +84,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             document,
             on_action: None,
             on_follow: None,
+            is_covered: false,
             text_size: 16.0,
             padding: Padding::from(16.0),
         }
@@ -120,6 +124,18 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// Publishes an action, if the editor is editable.
+    /// Marks the editor as covered by something that holds the keyboard,
+    /// such as a dialog. Mouse input never reaches a covered editor (the
+    /// dialog layer blocks it), but keys a dialog's own widgets pass on
+    /// would. A covered editor takes no keys and asks for no input method,
+    /// so they reach the dialog and the app, and it keeps its focus, so
+    /// typing goes back to the note once the dialog closes.
+    #[must_use]
+    pub fn covered(mut self, is_covered: bool) -> Self {
+        self.is_covered = is_covered;
+        self
+    }
+
     fn publish(&self, shell: &mut Shell<'_, Message>, action: Action) {
         if let Some(on_action) = &self.on_action {
             shell.publish(on_action(action));
@@ -455,7 +471,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Describes where the input method should place its window, and what
     /// it is composing.
     fn input_method<'b>(&self, state: &'b State, text_origin: Point) -> InputMethod<&'b str> {
-        if !state.is_focused {
+        if !state.is_focused || self.is_covered {
             return InputMethod::Disabled;
         }
         let row = state
@@ -691,7 +707,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 modifiers,
                 text,
                 ..
-            }) if state.is_focused => {
+            }) if state.is_focused && !self.is_covered => {
                 let press = KeyPress {
                     key: key.clone(),
                     modified_key: modified_key.clone(),
@@ -704,7 +720,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 };
                 self.on_key_press(state, press, clipboard, shell);
             }
-            Event::InputMethod(event) if state.is_focused => {
+            Event::InputMethod(event) if state.is_focused && !self.is_covered => {
                 self.on_input_method(state, event, shell);
             }
             Event::Window(window::Event::RedrawRequested(_)) => {
