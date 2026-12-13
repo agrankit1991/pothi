@@ -2758,3 +2758,162 @@ fn images_a_note_embeds_are_read_in_the_background_and_shown() {
     );
     assert_eq!(embeds_shown(&pothi), ["5x1", "3x1"]);
 }
+
+/// A vault whose `guide.md` has headings on lines 0, 3, 6 and 9, with
+/// `guide` open and the Context panel shown.
+fn with_outline_shown() -> (TempDir, Pothi) {
+    let folder = notes();
+    fs::write(
+        folder.path().join("guide.md"),
+        "# Guide\nintro\n\n## Setup\nsteps\n\n### Details\nmore\n\n## Use\nend",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "guide");
+    send(&mut pothi, Message::ShowContext(true));
+    (folder, pothi)
+}
+
+/// Whether the Context panel shows the text `wanted`.
+fn panel_shows(pothi: &Pothi, wanted: &str) -> bool {
+    let mut ui = simulator(pothi.context_panel());
+    text_at(&mut ui, wanted).is_some()
+}
+
+#[test]
+fn the_context_panel_lists_the_open_notes_headings() {
+    let (_folder, pothi) = with_outline_shown();
+    for shown in ["Outline", "Guide", "Setup", "Details", "Use", "Backlinks"] {
+        assert!(panel_shows(&pothi, shown), "{shown} is shown");
+    }
+    // Deeper headings are set in further.
+    let mut ui = simulator(pothi.context_panel());
+    let left = |ui: &mut _, text: &str| text_at(ui, text).unwrap().x;
+    let (guide, setup, details, usage) = (
+        left(&mut ui, "Guide"),
+        left(&mut ui, "Setup"),
+        left(&mut ui, "Details"),
+        left(&mut ui, "Use"),
+    );
+    assert!(guide < setup && setup < details);
+    assert!((setup - usage).abs() < 0.5);
+}
+
+#[test]
+fn a_click_on_a_heading_in_the_outline_goes_to_it() {
+    let (_folder, mut pothi) = with_outline_shown();
+    assert_eq!(pothi.reveal, None);
+    click_in_panel(&mut pothi, "Details");
+    assert_eq!(pothi.session.document().head(), Position::new(6, 0));
+    let first = pothi.reveal.expect("the editor is asked to show the line");
+    // The same heading picked again asks again, so a note scrolled away
+    // comes back to it.
+    click_in_panel(&mut pothi, "Details");
+    assert_ne!(pothi.reveal, Some(first));
+    assert!(
+        !pothi.session.is_dirty(),
+        "going to a heading edits nothing"
+    );
+}
+
+#[test]
+fn a_heading_folded_away_shows_when_picked_in_the_outline() {
+    let (_folder, mut pothi) = with_outline_shown();
+    send(&mut pothi, Message::Edit(Action::ToggleFold { line: 0 }));
+    assert!(pothi.session.document().is_hidden(9));
+    assert!(panel_shows(&pothi, "Use"), "folded headings stay listed");
+    click_in_panel(&mut pothi, "Use");
+    assert_eq!(pothi.session.document().head(), Position::new(9, 0));
+    assert!(!pothi.session.document().is_hidden(9));
+}
+
+#[test]
+fn the_outline_follows_what_is_typed_before_it_is_saved() {
+    let (_folder, mut pothi) = with_outline_shown();
+    send(
+        &mut pothi,
+        Message::Edit(Action::Move {
+            motion: pothi_editor::Motion::DocumentEnd,
+            select: false,
+        }),
+    );
+    send(
+        &mut pothi,
+        Message::Edit(Action::Insert("\n\n## Fresh\n#".into())),
+    );
+    assert!(panel_shows(&pothi, "Fresh"));
+    assert!(panel_shows(&pothi, "Untitled heading"));
+    // Another note shows its own headings, or says it has none.
+    select(&mut pothi, "plan");
+    assert!(!panel_shows(&pothi, "Setup"));
+    assert!(panel_shows(&pothi, "This note has no headings."));
+}
+
+#[test]
+fn the_outline_is_read_only_while_it_shows() {
+    let (_folder, mut pothi) = with_outline_shown();
+    send(&mut pothi, Message::ShowContext(false));
+    select(&mut pothi, "plan");
+    select(&mut pothi, "guide");
+    assert_eq!(
+        pothi.outline.entries(pothi.session.document()),
+        [],
+        "a hidden panel reads no outline"
+    );
+    send(&mut pothi, Message::ShowContext(true));
+    assert_eq!(pothi.outline.entries(pothi.session.document()).len(), 4);
+    // A folded Outline section reads none either.
+    click_in_panel(&mut pothi, "Outline");
+    select(&mut pothi, "plan");
+    select(&mut pothi, "guide");
+    assert_eq!(pothi.outline.entries(pothi.session.document()), []);
+    click_in_panel(&mut pothi, "Outline");
+    assert!(panel_shows(&pothi, "Setup"));
+}
+
+#[test]
+fn each_section_of_the_context_panel_folds_away_on_its_own() {
+    let (_folder, mut pothi) = with_outline_shown();
+    assert!(panel_shows(&pothi, "No other note links here."));
+    click_in_panel(&mut pothi, "Backlinks");
+    assert!(!panel_shows(&pothi, "No other note links here."));
+    assert!(panel_shows(&pothi, "Backlinks"), "its title stays");
+    assert!(panel_shows(&pothi, "Setup"), "the outline stays open");
+    click_in_panel(&mut pothi, "Outline");
+    assert!(!panel_shows(&pothi, "Setup"));
+    click_in_panel(&mut pothi, "Versions");
+    assert!(!panel_shows(
+        &pothi,
+        "No earlier versions yet. Pothi keeps one when you start editing after a pause."
+    ));
+    click_in_panel(&mut pothi, "Backlinks");
+    assert!(panel_shows(&pothi, "No other note links here."));
+}
+
+#[test]
+fn the_heading_the_caret_is_under_is_marked_in_the_outline() {
+    let (_folder, mut pothi) = with_outline_shown();
+    let images = TempDir::new().unwrap();
+    let at_top = images.path().join("caret-at-top");
+    // The first render is written and matches; a second one matches it.
+    let looks_like_at_top = |pothi: &Pothi| {
+        simulator(pothi.context_panel())
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the panel renders")
+            .matches_image(&at_top)
+            .expect("the snapshot is compared")
+    };
+    assert!(looks_like_at_top(&pothi));
+    assert!(looks_like_at_top(&pothi));
+    send(
+        &mut pothi,
+        Message::Edit(Action::MoveTo {
+            position: Position::new(7, 1),
+            select: false,
+        }),
+    );
+    assert!(
+        !looks_like_at_top(&pothi),
+        "the mark moved from Guide to Details"
+    );
+}

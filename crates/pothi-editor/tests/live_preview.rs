@@ -19,7 +19,7 @@ use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
 use pothi_editor::{
-    Action, Document, EmbedImage, EmbedView, Motion, Position, Shortcuts, Suggestion,
+    Action, Document, EmbedImage, EmbedView, Motion, Position, Reveal, Shortcuts, Suggestion,
     SuggestionEvent, live_preview,
 };
 use std::sync::LazyLock;
@@ -103,6 +103,8 @@ struct Window {
     document: Document,
     /// Whether the editor is built covered, as under a dialog.
     is_covered: bool,
+    /// The line the app asks the editor to show, if any.
+    reveal: Option<Reveal>,
     cache: user_interface::Cache,
     renderer: cosmic::Renderer,
 }
@@ -112,6 +114,7 @@ impl Window {
         Self {
             document,
             is_covered: false,
+            reveal: None,
             cache: user_interface::Cache::default(),
             renderer: headless_renderer(),
         }
@@ -126,6 +129,7 @@ impl Window {
             .on_action(|action| action)
             .shortcuts(&SHORTCUTS)
             .covered(self.is_covered)
+            .reveal(self.reveal)
             .into();
         let mut ui = UserInterface::build(
             element,
@@ -155,6 +159,7 @@ impl Window {
             .on_action(|action| action)
             .shortcuts(&SHORTCUTS)
             .covered(self.is_covered)
+            .reveal(self.reveal)
             .into();
         let mut ui = UserInterface::build(
             element,
@@ -1800,4 +1805,57 @@ fn scrolling_stops_at_the_heading_of_a_section_folded_to_the_end() {
     window.document.perform(Action::ToggleFold { line: 1 });
     wheel(&mut window, -200.0);
     assert_eq!(window.first_shown().line, 1);
+}
+
+#[test]
+fn a_line_the_app_asks_for_comes_to_the_top_once() {
+    let body = "line\n".repeat(200);
+    let mut window = Window::new(Document::new(&body));
+    assert_eq!(window.first_shown().line, 0);
+    window.reveal = Some(Reveal::new(&window.document, 120));
+    assert_eq!(window.first_shown().line, 120);
+    // The request stays with the app; the user scrolls away from it.
+    wheel(&mut window, 10.0);
+    let scrolled_to = window.first_shown().line;
+    assert!(scrolled_to < 120, "the wheel moved the view up");
+    assert_eq!(window.first_shown().line, scrolled_to);
+    // The same line asked for again is a new request.
+    window.reveal = Some(Reveal::new(&window.document, 120));
+    assert_eq!(window.first_shown().line, 120);
+}
+
+#[test]
+fn a_request_for_another_document_moves_nothing() {
+    let body = "line\n".repeat(200);
+    let other = Document::new(&body);
+    let mut window = Window::new(Document::new(&body));
+    window.reveal = Some(Reveal::new(&other, 120));
+    assert_eq!(window.first_shown().line, 0);
+    // Opened in the editor, that document shows the line asked for.
+    window.document = other;
+    assert_eq!(window.first_shown().line, 120);
+}
+
+#[test]
+fn a_line_asked_for_gives_the_editor_the_keyboard() {
+    let mut window = Window::new(Document::new("one\ntwo"));
+    // A click elsewhere, as on the outline's row, takes the focus away.
+    window.events(
+        Point::new(SIZE.width + 50.0, SIZE.height + 50.0),
+        simulator::click(),
+    );
+    assert_eq!(window.input_method(), InputMethod::Disabled);
+    window.reveal = Some(Reveal::new(&window.document, 1));
+    assert!(matches!(window.input_method(), InputMethod::Enabled { .. }));
+}
+
+#[test]
+fn a_folded_line_asked_for_shows_the_heading_it_is_under() {
+    let body = "line\n".repeat(120);
+    let mut window = Window::new(Document::new(&format!(
+        "intro\n{body}# One\n{body}# Two\nend"
+    )));
+    window.document.perform(Action::ToggleFold { line: 121 });
+    window.reveal = Some(Reveal::new(&window.document, 180));
+    assert_eq!(window.first_shown().line, 121);
 }

@@ -21,12 +21,14 @@ mod folds;
 mod history;
 mod list_edits;
 mod markdown;
+mod reveal;
 mod shortcuts;
 mod suggestions;
 mod widget;
 
 pub use document::{Action, Document, DocumentId, Fold, Motion, Position, TextId};
 pub use embed_view::{EmbedImage, EmbedView};
+pub use reveal::Reveal;
 pub use shortcuts::{EditorCommand, Shortcuts};
 pub use suggestions::{Suggestion, SuggestionEvent};
 pub use widget::{LivePreview, live_preview};

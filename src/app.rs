@@ -10,6 +10,7 @@
 use crate::app_command::{AppCommand, is_known};
 use crate::comparison::{Comparison, Row};
 use crate::config_file::Config;
+use crate::context_sections::{ContextSection, ContextSections};
 use crate::destination::{Destination, destination};
 use crate::drag_label::drag_label;
 use crate::explorer::{Explorer, ScanTicket};
@@ -20,6 +21,7 @@ use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
+use crate::note_outline::NoteOutline;
 use crate::note_status::NoteStatus;
 use crate::press_sensor::press_sensor;
 use crate::quick_switcher::QuickSwitcher;
@@ -42,7 +44,9 @@ use cosmic::widget::{
     tooltip,
 };
 use jiff::tz::TimeZone;
-use pothi_editor::{Action, EmbedImage, Position, Shortcuts, SuggestionEvent, live_preview};
+use pothi_editor::{
+    Action, EmbedImage, Position, Reveal, Shortcuts, SuggestionEvent, live_preview,
+};
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
@@ -128,6 +132,13 @@ pub(crate) struct Pothi {
     place_kept: Option<LastPlace>,
     /// The open note's earlier versions, in the Context panel (D53).
     history: VersionHistory,
+    /// The headings of the note in the editor, in the Context panel (D59).
+    outline: NoteOutline,
+    /// Which of the Context panel's sections are folded away.
+    sections: ContextSections,
+    /// The line the editor was last asked to show: the heading picked in
+    /// the outline.
+    reveal: Option<Reveal>,
     /// The computer's time zone, read at start, in which versions are
     /// dated.
     time_zone: TimeZone,
@@ -201,6 +212,15 @@ pub(crate) enum SwitcherEvent {
     Pressed,
 }
 
+/// What the user did in the Context panel's sections (D59).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextEvent {
+    /// Picked a heading in the outline: go to the line it starts on.
+    GoToLine(usize),
+    /// Asked to fold a section away, or to open it again.
+    ToggleSection(ContextSection),
+}
+
 /// What happens to the version history in the Context panel (D53).
 #[derive(Debug, Clone)]
 pub(crate) enum HistoryEvent {
@@ -253,6 +273,8 @@ pub(crate) enum Message {
     OpenNote(VaultPath),
     /// Show (`true`) or hide the Context panel.
     ShowContext(bool),
+    /// The user did something in the Context panel's sections (D59).
+    Context(ContextEvent),
     /// Something happened to the version history (D53).
     History(HistoryEvent),
     /// Show the quick switcher.
@@ -336,6 +358,9 @@ impl cosmic::Application for Pothi {
             state_file: flags.state_file,
             place_kept: flags.last_place.clone(),
             history: VersionHistory::default(),
+            outline: NoteOutline::default(),
+            sections: ContextSections::default(),
+            reveal: None,
             time_zone: TimeZone::system(),
         };
         pothi.apply_config(&flags.config, flags.config_problem);
@@ -566,6 +591,7 @@ impl cosmic::Application for Pothi {
                 Message::Suggestion,
             )
             .shortcuts(&self.shortcuts)
+            .reveal(self.reveal)
             .covered(self.dialog().is_some());
         // A dragged note can only be linked from an open note (D38).
         let is_linking = self.session.note().is_some()
@@ -602,6 +628,12 @@ impl cosmic::Application for Pothi {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let handled = self.apply(message);
+        // Any message may change the note's headings or bring the outline
+        // into view, and the view only borrows, so the outline is read
+        // here; it costs nothing while the text stays as it is (D59).
+        if self.core.show_context() && self.sections.is_open(ContextSection::Outline) {
+            self.outline.refresh(self.session.document());
+        }
         // Any message may add, resolve or drop an embed (an edit, another
         // note, a new index), so the open note's images are checked after
         // each one (D55).
@@ -687,6 +719,10 @@ impl Pothi {
             Message::ShowContext(show) => {
                 self.core.set_show_context(show);
                 return self.list_versions();
+            }
+            Message::Context(event) => {
+                self.context_event(event);
+                None
             }
             Message::History(event) => return self.history_event(event),
             Message::FilesChanged => return self.files_changed(),
@@ -1051,23 +1087,104 @@ impl Pothi {
     }
 
     /// The Context panel's content: what Pothi knows around the open note,
-    /// in sections: the notes that link to it, and its earlier versions
-    /// (D53). A version opened to compare takes the panel's place.
+    /// in sections: its headings (D59), the notes that link to it, and its
+    /// earlier versions (D53). A version opened to compare takes the
+    /// panel's place.
     fn context_panel(&self) -> Element<'_, Message> {
         if let Some(opened) = self.history.opened() {
             return self.version_view(opened);
         }
         let mut sections = cosmic::iced::widget::column![
-            text::heading(fl!("backlinks")),
-            self.backlinks_section()
+            self.section(ContextSection::Outline, fl!("outline"), || self
+                .outline_section()),
+            self.section(ContextSection::Backlinks, fl!("backlinks"), || self
+                .backlinks_section()),
         ]
         .spacing(12);
         if self.session.note().is_some() {
-            sections = sections
-                .push(text::heading(fl!("versions")))
-                .push(self.versions_section());
+            sections =
+                sections.push(self.section(ContextSection::Versions, fl!("versions"), || {
+                    self.versions_section()
+                }));
         }
         sections.into()
+    }
+
+    /// One section of the Context panel: its title as a button that folds
+    /// the section away or opens it again, over its content while open.
+    fn section<'a>(
+        &'a self,
+        section: ContextSection,
+        title: String,
+        content: impl FnOnce() -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let is_open = self.sections.is_open(section);
+        let arrow = if is_open {
+            "go-down-symbolic"
+        } else {
+            "go-next-symbolic"
+        };
+        let header = button::icon(icon::from_name(arrow))
+            .label(title)
+            .on_press(Message::Context(ContextEvent::ToggleSection(section)));
+        let mut view = cosmic::iced::widget::column![header].spacing(8);
+        if is_open {
+            view = view.push(content());
+        }
+        view.into()
+    }
+
+    /// The outline section: the headings of the note in the editor, set in
+    /// by level, each a row that goes to its heading; the heading the caret
+    /// is under is shaded as the file tree shades the open note.
+    fn outline_section(&self) -> Element<'_, Message> {
+        let document = self.session.document();
+        let entries = self.outline.entries(document);
+        if entries.is_empty() {
+            return text::body(fl!("outline-none")).into();
+        }
+        let space = cosmic::theme::spacing();
+        let current = self.outline.section_of_caret(document);
+        let mut rows = cosmic::iced::widget::column![].spacing(2);
+        for (index, entry) in entries.iter().enumerate() {
+            let label = if entry.text.is_empty() {
+                fl!("outline-untitled")
+            } else {
+                entry.text.clone()
+            };
+            let content = widget::container(cosmic::iced::widget::row![
+                cosmic::iced::widget::space().width(INDENT * f32::from(entry.depth)),
+                text::body(label),
+            ])
+            .padding([space.space_xxs, space.space_s])
+            .width(Length::Fill);
+            rows = rows.push(
+                button::custom(content)
+                    .padding(0)
+                    .width(Length::Fill)
+                    .class(row_class(Some(index) == current))
+                    .on_press(Message::Context(ContextEvent::GoToLine(entry.line))),
+            );
+        }
+        rows.into()
+    }
+
+    /// Carries out what the user did in the Context panel's sections. A
+    /// heading picked in the outline puts the caret at the start of its
+    /// line, which shows the line when it was folded away, and asks the
+    /// editor to bring the line to the top of its view and take the
+    /// keyboard.
+    fn context_event(&mut self, event: ContextEvent) {
+        match event {
+            ContextEvent::ToggleSection(section) => self.sections.toggle(section),
+            ContextEvent::GoToLine(line) => {
+                self.edit(Action::MoveTo {
+                    position: Position::new(line, 0),
+                    select: false,
+                });
+                self.reveal = Some(Reveal::new(self.session.document(), line));
+            }
+        }
     }
 
     /// The versions section: the open note's earlier versions, newest

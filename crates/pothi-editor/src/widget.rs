@@ -13,6 +13,7 @@ use crate::display::{DisplayLine, LineView, TASK_BOX};
 use crate::document::{Action, Document, DocumentId, Fold, Motion, Position};
 use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
 use crate::markdown::{CodeLine, ListMarker, TaskBox, TextStyle};
+use crate::reveal::Reveal;
 use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use cosmic::iced::advanced::Shell;
@@ -92,6 +93,7 @@ pub struct LivePreview<'a, Message> {
     suggestions: &'a [Suggestion],
     on_suggestion: Option<Box<dyn Fn(SuggestionEvent) -> Message + 'a>>,
     shortcuts: Option<&'a Shortcuts>,
+    reveal: Option<Reveal>,
     is_covered: bool,
     text_size: f32,
     padding: Padding,
@@ -111,6 +113,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             suggestions: &[],
             on_suggestion: None,
             shortcuts: None,
+            reveal: None,
             is_covered: false,
             text_size: 16.0,
             padding: Padding::from(16.0),
@@ -170,6 +173,16 @@ impl<'a, Message> LivePreview<'a, Message> {
     #[must_use]
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.padding = padding.into();
+        self
+    }
+
+    /// Brings the line `reveal` names to the top of the view and gives the
+    /// editor the keyboard, once per request: the app keeps handing over
+    /// the same request, and the user scrolls away from the line freely. A
+    /// line folded away shows as the heading it is folded under.
+    #[must_use]
+    pub fn reveal(mut self, reveal: Option<Reveal>) -> Self {
+        self.reveal = reveal;
         self
     }
 
@@ -958,6 +971,22 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         state.view_height = (size.height - self.padding.y()).max(1.0);
         state.lines.resize_with(self.document.line_count(), || None);
         state.top.line = state.top.line.min(self.document.line_count() - 1);
+
+        let now = (self.document.revision(), self.document.head());
+        if state.seen != Some(now) {
+            if state.seen.is_some() {
+                self.bring_caret_into_view(state);
+            }
+            state.seen = Some(now);
+        }
+        if let Some(reveal) = self.reveal
+            && state.revealed != Some(reveal.ticket())
+            && let Some(line) = reveal.line_in(self.document)
+        {
+            state.revealed = Some(reveal.ticket());
+            state.top = ScrollTop { line, offset: 0.0 };
+            state.is_focused = true;
+        }
         // A section folded around the top of the view leaves its heading
         // there.
         if self.document.is_hidden(state.top.line) {
@@ -968,14 +997,6 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     .unwrap_or_default(),
                 offset: 0.0,
             };
-        }
-
-        let now = (self.document.revision(), self.document.head());
-        if state.seen != Some(now) {
-            if state.seen.is_some() {
-                self.bring_caret_into_view(state);
-            }
-            state.seen = Some(now);
         }
 
         let end = self.lay_out_visible(state);
@@ -1284,6 +1305,8 @@ struct State {
     top: ScrollTop,
     /// Document revision and caret at the last layout, to notice changes.
     seen: Option<(u64, Position)>,
+    /// The ticket of the last request to show a line that was answered.
+    revealed: Option<u64>,
     /// Where the last vertical move landed and the horizontal position it
     /// keeps; reused only while the caret is still there.
     goal_x: Option<(Position, f32)>,

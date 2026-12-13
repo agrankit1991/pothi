@@ -90,6 +90,11 @@ backlink-count = { $count ->
 # Reopening the last vault at start (D49)
 reopen-failed = { $folder } couldn't be reopened: { $reason }
 
+## The outline (D59)
+outline = Outline
+outline-none = This note has no headings.
+outline-untitled = Untitled heading
+
 ## Note versions (D53)
 versions = Versions
 versions-reading = Reading versions
