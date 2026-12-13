@@ -17,6 +17,7 @@
 mod display;
 mod document;
 mod history;
+mod list_edits;
 mod markdown;
 mod shortcuts;
 mod suggestions;

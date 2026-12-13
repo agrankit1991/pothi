@@ -24,6 +24,16 @@ fn main() {
 }
 ```
 
+## Lists
+
+Enter starts the next item, Tab and Shift+Tab nest it, and a click ticks a task (or Ctrl+Enter):
+
+- Bullets
+    - nested four spaces deep
+1. Numbers count on
+- [ ] Tasks to do
+- [x] Tasks done
+
 ### Try it
 
 Click anywhere and type. Select with Shift and the arrow keys, or drag with the mouse.

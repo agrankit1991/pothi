@@ -9,9 +9,9 @@
 //! view. Scrolling is anchored to a line for the same reason: measuring starts
 //! at the first line in view.
 
-use crate::display::{DisplayLine, LineView};
+use crate::display::{DisplayLine, LineView, TASK_BOX};
 use crate::document::{Action, Document, DocumentId, Motion, Position};
-use crate::markdown::{CodeLine, TextStyle};
+use crate::markdown::{CodeLine, ListMarker, TaskBox, TextStyle};
 use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use cosmic::iced::advanced::Shell;
@@ -21,6 +21,7 @@ use cosmic::iced::advanced::layout::{self, Layout};
 use cosmic::iced::advanced::mouse;
 use cosmic::iced::advanced::overlay;
 use cosmic::iced::advanced::renderer::{self, Renderer as _};
+use cosmic::iced::advanced::svg::{self, Renderer as _};
 use cosmic::iced::advanced::text::{self, Paragraph as _, Renderer as _};
 use cosmic::iced::advanced::widget::{Widget, tree};
 use cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion as KeyMotion, Status};
@@ -199,9 +200,10 @@ impl<'a, Message> LivePreview<'a, Message> {
             && !self.is_covered
     }
 
-    /// Shades line `index`'s code, laid out as `laid` with its top-left
-    /// corner at `origin`: the box of the code block it belongs to, and the
-    /// background of its inline code.
+    /// Draws what line `index`, laid out as `laid` with its top-left corner
+    /// at `origin`, shows behind its text: the box of the code block it
+    /// belongs to, a task's checkbox (D51), and the background of its
+    /// inline code.
     fn draw_code_backgrounds(
         &self,
         renderer: &mut cosmic::Renderer,
@@ -218,6 +220,15 @@ impl<'a, Message> LivePreview<'a, Message> {
                 look.code_background,
                 code_corners(code_line),
             );
+        }
+        if let Some((span, task)) = task_box_of(laid)
+            && let Some(rect) = laid.paragraph.span_bounds(span).first()
+        {
+            let at = Rectangle::new(
+                Point::new(origin.x + rect.x, origin.y + rect.y),
+                rect.size(),
+            );
+            draw_task_box(renderer, look, at, task);
         }
         for (span, run) in laid.display.runs().iter().enumerate() {
             if run.style.code && !run.style.markup {
@@ -522,6 +533,12 @@ impl<'a, Message> LivePreview<'a, Message> {
             EditorCommand::DeleteWordForward => {
                 return self.publish(shell, Action::DeleteWordForward);
             }
+            EditorCommand::Indent => return self.publish(shell, Action::Indent),
+            EditorCommand::Outdent => return self.publish(shell, Action::Outdent),
+            EditorCommand::ToggleTask => {
+                let line = self.document.head().line;
+                return self.publish(shell, Action::ToggleTask { line });
+            }
             EditorCommand::Cut => return self.apply_binding(Binding::Cut, state, clipboard, shell),
             EditorCommand::Copy => {
                 return self.apply_binding(Binding::Copy, state, clipboard, shell);
@@ -628,8 +645,9 @@ impl<'a, Message> LivePreview<'a, Message> {
         Point::new(bounds.x + self.padding.left, bounds.y + self.padding.top)
     }
 
-    /// Handles a left click at `point` (window coordinates): follows a link
-    /// when the editor follows links and the click calls for it, otherwise
+    /// Handles a left click at `point` (window coordinates): ticks a task
+    /// whose drawn checkbox it lands on (D51), follows a link when the
+    /// editor follows links and the click calls for it, otherwise
     /// places the caret, or selects a word or line on a double or triple
     /// click.
     fn on_left_press(
@@ -643,6 +661,15 @@ impl<'a, Message> LivePreview<'a, Message> {
         let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
         state.last_click = Some(click);
         let (index, local) = self.line_at(state, point - (origin - Point::ORIGIN));
+        if self.on_action.is_some()
+            && click.kind() == mouse::click::Kind::Single
+            && task_box_under(state, index, local)
+        {
+            state.is_dragging = false;
+            self.publish(shell, Action::ToggleTask { line: index });
+            shell.capture_event();
+            return;
+        }
         if let Some(on_follow) = &self.on_follow
             && click.kind() == mouse::click::Kind::Single
             && let Some(link) = self.followable_link(state, index, local)
@@ -723,8 +750,8 @@ impl<'a, Message> LivePreview<'a, Message> {
         }
     }
 
-    /// Handles a key press. A shortcut chord (Ctrl, Alt or Super held, or a
-    /// function key) runs the editor command it is bound to, is left to the
+    /// Handles a key press. A shortcut chord (Ctrl, Alt or Super held, a
+    /// function key, or Tab) runs the editor command it is bound to, is left to the
     /// app when another command has it, and otherwise types its text where
     /// the keyboard layout types with those keys held. Other presses go
     /// through the standard text-editor key map.
@@ -1039,11 +1066,15 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
 
                 // `fill_paragraph` draws neither underlines nor strikethroughs.
                 for (span, run) in runs.iter().enumerate() {
-                    if run.style.markup || !(run.style.link || run.style.strikethrough) {
+                    if run.style.markup
+                        || !(run.style.link || run.style.strikethrough || run.style.task_done)
+                    {
                         continue;
                     }
                     let (height_share, color) = if run.style.link {
                         (0.78, look.link)
+                    } else if run.style.task_done {
+                        (0.52, look.syntax)
                     } else {
                         (0.52, defaults.text_color)
                     };
@@ -1121,10 +1152,13 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         }
         let state = tree.state.downcast_ref::<State>();
         let origin = self.text_origin(bounds);
-        let over_link = laid_line_at(state, point - (origin - Point::ORIGIN))
+        let under = laid_line_at(state, point - (origin - Point::ORIGIN));
+        let over_link = under
             .and_then(|(index, local)| self.followable_link(state, index, local))
             .is_some();
-        if over_link {
+        let over_task_box = self.on_action.is_some()
+            && under.is_some_and(|(index, local)| task_box_under(state, index, local));
+        if over_link || over_task_box {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::Text
@@ -1218,6 +1252,11 @@ struct Look {
     code: CodeColours,
     selection: Color,
     caret: Color,
+    /// A task's checkbox (D51): the outline of an open one, and the fill
+    /// and tick of a done one.
+    task_border: Color,
+    task_fill: Color,
+    task_tick: Color,
 }
 
 /// The colour of each kind of highlighted code, from the COSMIC palette's
@@ -1289,6 +1328,9 @@ impl Look {
             },
             selection: Color { a: 0.3, ..accent },
             caret: text,
+            task_border: Color { a: 0.6, ..text },
+            task_fill: accent,
+            task_tick: Color::from(palette.on_accent_color()),
         }
     }
 
@@ -1352,7 +1394,8 @@ fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, 
     if style.heading > 0 {
         span = span.size(look.size_of(style));
     }
-    if style.markup || style.fence_info {
+    if style.markup || style.fence_info || style.task_done || style.list_marker != ListMarker::None
+    {
         span = span.color(look.syntax);
     } else if style.link {
         span = span.color(look.link);
@@ -1473,6 +1516,89 @@ fn code_corners(line: CodeLine) -> cosmic::iced::border::Radius {
 }
 
 /// Fills `bounds` with `color`, its corners rounded by `radius`.
+/// The run of `laid` that shows a task's checkbox, by its span index,
+/// with the task's state; `None` on a line without one or showing its
+/// source.
+fn task_box_of(laid: &LaidOutLine) -> Option<(usize, TaskBox)> {
+    let text = laid.display.text();
+    laid.display
+        .runs()
+        .iter()
+        .enumerate()
+        .find(|(_, run)| {
+            run.style.task != TaskBox::None && text[run.range.clone()].starts_with(TASK_BOX)
+        })
+        .map(|(span, run)| (span, run.style.task))
+}
+
+/// Whether `local`, relative to line `index`'s top-left corner, lies on
+/// the line's drawn checkbox.
+fn task_box_under(state: &State, index: usize, local: Point) -> bool {
+    let Some(Some(laid)) = state.lines.get(index) else {
+        return false;
+    };
+    task_box_of(laid).is_some_and(|(span, _)| {
+        laid.paragraph
+            .span_bounds(span)
+            .iter()
+            .any(|rect| rect.contains(local))
+    })
+}
+
+/// How much of its em-wide stand-in a checkbox's side takes.
+const TASK_BOX_SHARE: f32 = 0.8;
+
+/// Draws a task's checkbox centred in `area`, the stand-in's bounds: an
+/// outline while open, and filled with COSMIC's tick when done.
+fn draw_task_box(renderer: &mut cosmic::Renderer, look: &Look, area: Rectangle, task: TaskBox) {
+    let side = (look.text_size * TASK_BOX_SHARE)
+        .min(area.width)
+        .min(area.height);
+    let bounds = Rectangle::new(
+        Point::new(
+            area.x + (area.width - side) / 2.0,
+            area.y + (area.height - side) / 2.0,
+        ),
+        Size::new(side, side),
+    );
+    let done = task == TaskBox::Done;
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds,
+            border: cosmic::iced::Border {
+                radius: (side * 0.25).into(),
+                width: if done { 0.0 } else { 1.5 },
+                color: look.task_border,
+            },
+            ..renderer::Quad::default()
+        },
+        if done {
+            look.task_fill
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    if done && let Some(tick) = tick() {
+        renderer.draw_svg(
+            svg::Svg::new(tick.clone()).color(look.task_tick),
+            bounds,
+            bounds,
+        );
+    }
+}
+
+/// COSMIC's tick icon, the one its own checkboxes draw; `None` when the
+/// icon theme lacks it, and a done checkbox shows filled without a tick.
+fn tick() -> Option<&'static svg::Handle> {
+    static TICK: std::sync::LazyLock<Option<svg::Handle>> = std::sync::LazyLock::new(|| {
+        cosmic::widget::icon::from_name("object-select-symbolic")
+            .size(16)
+            .icon()
+            .into_svg_handle()
+    });
+    TICK.as_ref()
+}
+
 fn fill_rounded(
     renderer: &mut cosmic::Renderer,
     bounds: Rectangle,

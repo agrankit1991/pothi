@@ -1,7 +1,8 @@
 # Pothi's own shortcuts (D43): the preset a keymap starts from unless
 # ~/.config/pothi/config.toml names another (D44). Each command id lists
 # the chords that run it; an empty list means no shortcut, so the command
-# is there to bind. Chords are written Ctrl+Alt+Shift+Super+Key.
+# is there to bind. Chords are written Ctrl+Alt+Shift+Super+Key; a
+# shortcut holds Ctrl, Alt or Super, or is a function key or Tab.
 
 [commands]
 # Notes, folders and the vault.
@@ -33,3 +34,8 @@
 "editor.select-to-document-end" = ["Ctrl+Shift+End"]
 "editor.delete-word-backward" = ["Ctrl+Backspace"]
 "editor.delete-word-forward" = ["Ctrl+Delete"]
+
+# Lists (D51).
+"editor.indent" = ["Tab"]
+"editor.outdent" = ["Shift+Tab"]
+"editor.toggle-task" = ["Ctrl+Enter"]

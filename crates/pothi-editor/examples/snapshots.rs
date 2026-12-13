@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("caret-on-links", 10),
         ("caret-on-hindi", 14),
         ("caret-on-code", 22),
+        ("caret-on-lists", 30),
     ] {
         let mut document = Document::new(WELCOME);
         document.perform(Action::MoveTo {

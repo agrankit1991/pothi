@@ -66,7 +66,7 @@ pub fn outline(text: &str) -> Outline {
     let mut heading: Option<Heading> = None;
     let mut links_open = 0_usize;
     let mut in_code_block = false;
-    for (event, range) in parse(text).into_offset_iter() {
+    for (event, range) in parse(text) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 heading = Some(Heading {

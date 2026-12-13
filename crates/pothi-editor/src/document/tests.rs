@@ -474,7 +474,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
     ];
     for seed in 0..40_u64 {
         // Lone `\r`s are note content: mid-line, ending a line, and last.
-        let opened = "# Title\nsome **bold**\r\r\n text\n\nनमस्ते\rदुनिया\r";
+        let opened = "# Title\nsome **bold**\r\r\n text\n- [ ] task\n    1. one\n\nनमस्ते\rदुनिया\r";
         let mut document = Document::new(opened);
         let original = document.text();
         let original = original.as_str();
@@ -488,7 +488,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
             usize::try_from(state >> 33).unwrap() % bound
         };
         for _ in 0..150 {
-            let action = match next(10) {
+            let action = match next(13) {
                 0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
                 2 => Action::Enter,
                 3 => Action::Backspace,
@@ -508,7 +508,10 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                 },
                 7 => [Action::SelectWord, Action::SelectLine, Action::SelectAll][next(3)].clone(),
                 8 => Action::Undo,
-                _ => Action::Redo,
+                9 => Action::Redo,
+                10 => Action::Indent,
+                11 => Action::Outdent,
+                _ => Action::ToggleTask { line: next(9) },
             };
             document.perform(action);
             // An id seen before must name the same text as it did then.
@@ -609,4 +612,61 @@ fn code_highlights_follow_edits_and_code_lines_follow_blocks() {
     });
     document.perform(Action::Backspace);
     assert!(document.code_line(3).is_some_and(|line| line.is_last));
+}
+
+#[test]
+fn list_edits_are_one_undo_step_each_and_ticking_leaves_the_caret_be() {
+    let mut document = Document::new("- a\n- b\n    - c");
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 3),
+        select: false,
+    });
+    document.perform(Action::Indent);
+    assert_eq!(document.text(), "- a\n    - b\n        - c");
+    assert_eq!(at(&document), (1, 7));
+    document.perform(Action::Enter);
+    assert_eq!(document.text(), "- a\n    - b\n    - \n        - c");
+    // Before the marker, Backspace takes the whole level.
+    document.perform(Action::MoveTo {
+        position: Position::new(2, 4),
+        select: false,
+    });
+    document.perform(Action::Backspace);
+    assert_eq!(document.text(), "- a\n    - b\n- \n        - c");
+    document.perform(Action::Undo);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "- a\n    - b\n        - c");
+    document.perform(Action::Outdent);
+    assert_eq!(document.text(), "- a\n- b\n    - c");
+    document.perform(Action::Undo);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "- a\n- b\n    - c");
+
+    document.perform(Action::ToggleTask { line: 0 });
+    assert_eq!(document.text(), "- [ ] a\n- b\n    - c");
+    document.perform(Action::ToggleTask { line: 0 });
+    assert_eq!(document.text(), "- [x] a\n- b\n    - c");
+    // The caret stays where the undos put it, on another line.
+    assert_eq!(at(&document), (1, 3));
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "- [ ] a\n- b\n    - c");
+}
+
+#[test]
+fn list_actions_that_change_nothing_record_nothing() {
+    let mut document = Document::new("- a\n```\ncode\n```");
+    let id = document.text_id();
+    document.perform(Action::Indent);
+    document.perform(Action::Outdent);
+    document.perform(Action::ToggleTask { line: 2 });
+    document.perform(Action::ToggleTask { line: 9 });
+    assert_eq!(document.text_id(), id);
+    // Enter on an empty item that has nothing left to take: no change.
+    let mut empty = Document::new("- ");
+    empty.perform(Action::MoveTo {
+        position: Position::new(0, 2),
+        select: false,
+    });
+    empty.perform(Action::Enter);
+    assert_eq!(empty.text(), "");
 }

@@ -3,8 +3,15 @@
 //! One source line as the widget shows it, with byte maps between the shown
 //! text and the source.
 
-use crate::markdown::TextStyle;
+use crate::markdown::{ListMarker, TaskBox, TextStyle};
 use std::ops::Range;
+
+/// What a bullet list marker (`-`, `*`, `+`) shows as away from the caret.
+pub(crate) const BULLET: char = '\u{2022}';
+
+/// What a task's `[` shows as away from the caret: an em-wide blank the
+/// widget draws the checkbox over (D51).
+pub(crate) const TASK_BOX: char = '\u{2003}';
 
 /// How a line is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,13 +64,18 @@ impl DisplayLine {
             let style = styles.get(start).copied().unwrap_or_default();
             source_to_display[start..end].fill(text.len());
 
-            if view == LineView::Rendered && style.markup {
+            let Some(shown) = shown(character, &style, view) else {
                 continue;
-            }
-
+            };
             let shown_start = text.len();
-            text.push(shown_as(character));
-            display_to_source.extend(start..end);
+            text.push(shown);
+            if shown.len_utf8() == character.len_utf8() {
+                display_to_source.extend(start..end);
+            } else {
+                // A stand-in of another length: every byte of it shows the
+                // source character's start.
+                display_to_source.extend(std::iter::repeat_n(start, shown.len_utf8()));
+            }
 
             match runs.last_mut() {
                 Some(run) if run.style == style && run.range.end == shown_start => {
@@ -88,7 +100,7 @@ impl DisplayLine {
     }
 
     /// Returns the shown text: the source with hidden syntax left out and
-    /// paragraph separators shown as stand-ins (see [`shown_as`]).
+    /// stand-ins for some characters (see [`shown`]).
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
@@ -123,7 +135,26 @@ impl DisplayLine {
     }
 }
 
-/// The character the widget shows for `character`.
+/// The character the widget shows for `character`, styled `style`, in
+/// `view`; `None` when it hides. Away from the caret a bullet marker shows
+/// as [`BULLET`] and a task's `[` as [`TASK_BOX`]; everywhere, paragraph
+/// separators show as [`shown_as`] says.
+pub(crate) fn shown(character: char, style: &TextStyle, view: LineView) -> Option<char> {
+    if view == LineView::Rendered {
+        if style.task != TaskBox::None {
+            return Some(TASK_BOX);
+        }
+        if style.markup {
+            return None;
+        }
+        if style.list_marker == ListMarker::Bullet {
+            return Some(BULLET);
+        }
+    }
+    Some(shown_as(character))
+}
+
+/// The character the widget shows for `character` in any view.
 ///
 /// The text layout starts a new paragraph at every paragraph separator
 /// (Unicode bidi class B), and hit-testing reports offsets within a

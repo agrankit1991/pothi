@@ -91,6 +91,11 @@ fn pathological_notes() -> Vec<String> {
         "**a ".repeat(5_000),
         "![x](".repeat(5_000),
         "<".repeat(20_000),
+        // Items nested on one line, each spanning every line after it:
+        // lines of text, blank lines, and empty items to recover (D51).
+        "- ".repeat(5_000) + "deep\n" + &"lazy\n".repeat(5_000),
+        "- ".repeat(5_000) + "deep" + &"\n".repeat(5_000),
+        "- [ ] a\n".to_owned() + &"    - \n".repeat(5_000),
     ];
     notes.push((0..5_000).fold(String::new(), |mut note, depth| {
         note.push_str(&"  ".repeat(depth % 200));
@@ -120,15 +125,18 @@ fn check_line(source: &str, styles: &[TextStyle]) {
             covered = run.range.end;
         }
         assert_eq!(covered, text.len());
-        // Every shown character maps back to the same source character,
-        // and the maps never run backwards.
+        // Every shown character maps back to the source character it
+        // shows, and the maps never run backwards.
         let mut previous = 0;
         for (display, character) in text.char_indices() {
             let source_byte = line.to_source(display);
             assert!(source_byte >= previous);
             assert!(source.is_char_boundary(source_byte));
             assert_eq!(
-                source[source_byte..].chars().next().map(shown_as),
+                source[source_byte..]
+                    .chars()
+                    .next()
+                    .and_then(|shown_here| shown(shown_here, &styles[source_byte], view)),
                 Some(character)
             );
             assert_eq!(line.to_display(source_byte), display);
@@ -157,7 +165,7 @@ fn pathological_notes_style_and_display_without_breaking() {
 /// note holds, styling and display keep their contracts.
 #[test]
 fn random_notes_keep_every_display_invariant() {
-    const TOKENS: [&str; 29] = [
+    const TOKENS: [&str; 36] = [
         "*",
         "**",
         "_",
@@ -179,6 +187,13 @@ fn random_notes_keep_every_display_invariant() {
         "> ",
         "- ",
         "1. ",
+        "* ",
+        "2) ",
+        "- [ ] ",
+        "- [x] ",
+        "[ ]",
+        "    ",
+        "\t",
         "\\",
         "<",
         " ",
@@ -222,4 +237,35 @@ fn a_fence_shows_only_its_label_away_from_the_caret() {
     // The label and the code are separate runs, each with its own style.
     let code = DisplayLine::new(&lines[1], &styles[1], LineView::Rendered);
     assert!(code.runs().len() >= 2);
+}
+
+#[test]
+fn a_bullet_shows_as_a_bullet_away_from_the_caret() {
+    let rendered = display("- milk", LineView::Rendered);
+    assert_eq!(rendered.text(), "\u{2022} milk");
+    // The bullet's three bytes all show the marker's one.
+    assert_eq!(rendered.to_source(0), 0);
+    assert_eq!(rendered.to_source(3), 1);
+    assert_eq!(rendered.to_display(1), 3);
+    assert_eq!(display("- milk", LineView::Source).text(), "- milk");
+    assert_eq!(display("1. milk", LineView::Rendered).text(), "1. milk");
+}
+
+#[test]
+fn a_task_shows_its_checkbox_alone_away_from_the_caret() {
+    let open = display("- [ ] call", LineView::Rendered);
+    assert_eq!(open.text(), "\u{2003} call");
+    assert_eq!(open.to_source(0), 2);
+    assert_eq!(open.to_source(3), 5);
+    let done = display("- [x] called", LineView::Rendered);
+    assert_eq!(done.text(), "\u{2003} called");
+    let box_style = done.runs()[0].style;
+    assert_eq!(box_style.task, TaskBox::Done);
+    assert!(done.runs().last().is_some_and(|run| run.style.task_done));
+    assert_eq!(display("- [ ] call", LineView::Source).text(), "- [ ] call");
+    // A numbered task keeps its number.
+    assert_eq!(
+        display("3. [ ] call", LineView::Rendered).text(),
+        "3. \u{2003} call"
+    );
 }

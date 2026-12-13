@@ -7,6 +7,11 @@
 //! (a code fence or a setext underline changes how other lines read). The result is split back into
 //! one style per byte per line, which is what the display layer works in.
 
+mod list_items;
+
+pub(crate) use list_items::{ListItem, indentation};
+
+use list_items::FoundItem;
 use pothi_highlight::{CodeBlock, CodeHighlights, TokenKind};
 use pothi_markdown::pulldown_cmark::{CodeBlockKind, Event, Tag};
 use std::ops::Range;
@@ -42,9 +47,42 @@ pub(crate) struct TextStyle {
     pub fence_info: bool,
     /// Text of a link or wikilink.
     pub link: bool,
+    /// A list item's marker: dimmed, and a bullet shows as • away from the
+    /// caret (D51).
+    pub list_marker: ListMarker,
+    /// The `[` that opens a task's checkbox, and whether the task is
+    /// ticked: away from the caret the widget draws a checkbox in its
+    /// place, and the rest of `[ ]` hides.
+    pub task: TaskBox,
+    /// Text of a ticked task: dimmed and struck through.
+    pub task_done: bool,
     /// Markdown syntax (`**`, `# `, `[[`, a link's target...): hidden in
     /// preview, dimmed when the line shows its source.
     pub markup: bool,
+}
+
+/// What kind of list marker a byte belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub(crate) enum ListMarker {
+    /// Not a list marker.
+    #[default]
+    None,
+    /// `-`, `*` or `+`.
+    Bullet,
+    /// A number with its `.` or `)`.
+    Number,
+}
+
+/// Whether a byte opens a task's checkbox, ticked or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub(crate) enum TaskBox {
+    /// Not a checkbox.
+    #[default]
+    None,
+    /// `[ ]`: a task still to do.
+    Open,
+    /// `[x]` or `[X]`: a task done.
+    Done,
 }
 
 /// An element still open during parsing, collecting its children until its
@@ -57,8 +95,18 @@ struct OpenElement {
     hides_syntax: bool,
     /// Ranges of the element's direct children, in source order.
     children: Vec<Range<usize>>,
-    /// What kind of code block the element is, if it is one.
-    code: Option<CodeKind>,
+    /// What the element is, where styling treats it specially.
+    role: Role,
+}
+
+/// What an open element is, for the elements styling treats specially.
+enum Role {
+    /// A code block of the given kind.
+    CodeBlock(CodeKind),
+    /// A list item, by its index among the items found so far.
+    Item(usize),
+    /// Any other element.
+    Other,
 }
 
 /// The two kinds of code block markdown has.
@@ -98,6 +146,8 @@ pub(crate) struct Styling {
     pub(crate) bytes: Vec<Vec<TextStyle>>,
     /// One entry per line: where it sits in a code block, if it is in one.
     pub(crate) code_lines: Vec<Option<CodeLine>>,
+    /// One entry per line: the list item whose marker it holds, if any.
+    pub(crate) items: Vec<Option<ListItem>>,
 }
 
 /// A style that inline elements give their whole range, and that can nest
@@ -137,32 +187,54 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     let mut open: Vec<OpenElement> = Vec::new();
     let mut spans: Vec<(Range<usize>, Span)> = Vec::new();
     let mut blocks: Vec<FoundBlock> = Vec::new();
+    let mut found_items: Vec<FoundItem> = Vec::new();
 
-    for (event, range) in pothi_markdown::parse(&text).into_offset_iter() {
+    for (event, range) in pothi_markdown::parse(&text) {
         let finished = match event {
             Event::Start(tag) => {
                 let hides_syntax = apply_tag(&tag, &range, &mut styles, &mut spans);
-                let code = match &tag {
+                let role = match &tag {
                     Tag::CodeBlock(CodeBlockKind::Fenced(info)) => {
-                        Some(CodeKind::Fenced(info.to_string()))
+                        Role::CodeBlock(CodeKind::Fenced(info.to_string()))
                     }
-                    Tag::CodeBlock(CodeBlockKind::Indented) => Some(CodeKind::Indented),
-                    _ => None,
+                    Tag::CodeBlock(CodeBlockKind::Indented) => Role::CodeBlock(CodeKind::Indented),
+                    Tag::Item => {
+                        // The list around the item holds every item that
+                        // ended before this one.
+                        let is_first = open.last().is_none_or(|list| list.children.is_empty());
+                        found_items.push(FoundItem {
+                            range: range.clone(),
+                            is_first,
+                            task: None,
+                        });
+                        Role::Item(found_items.len() - 1)
+                    }
+                    _ => Role::Other,
                 };
                 open.push(OpenElement {
                     range,
                     hides_syntax,
                     children: Vec::new(),
-                    code,
+                    role,
                 });
                 continue;
+            }
+            Event::TaskListMarker(is_done) => {
+                // A checkbox opens its item, so the nearest open item is its own.
+                if let Some(item) = open.iter().rev().find_map(|element| match element.role {
+                    Role::Item(index) => Some(index),
+                    _ => None,
+                }) {
+                    found_items[item].task = Some((range.clone(), is_done));
+                }
+                range
             }
             Event::End(_) => {
                 let Some(element) = open.pop() else { continue };
                 if element.hides_syntax {
                     mark_syntax(&text, &mut styles, &element.range, &element.children);
                 }
-                if let Some(code) = element.code {
+                if let Role::CodeBlock(code) = element.role {
                     blocks.push(FoundBlock {
                         range: element.range.clone(),
                         code,
@@ -195,11 +267,13 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
 
     apply_spans(&mut styles, &spans);
     let starts = line_starts(lines);
+    let items = list_items::mark(&text, &starts, &found_items, &mut styles);
     let code_lines = mark_code_blocks(&text, &starts, &blocks, &mut styles);
     highlight_code(&text, &starts, &blocks, highlights, &mut styles);
     Styling {
         bytes: split_into_lines(lines, &styles),
         code_lines,
+        items,
     }
 }
 

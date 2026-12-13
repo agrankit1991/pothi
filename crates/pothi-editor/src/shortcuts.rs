@@ -43,12 +43,19 @@ pub enum EditorCommand {
     DeleteWordBackward,
     /// Deletes the selection, or the rest of the word after the caret.
     DeleteWordForward,
+    /// Nests the list items the selection touches one level deeper (D51).
+    Indent,
+    /// Moves the list items the selection touches one level out (D51).
+    Outdent,
+    /// Ticks or unticks the task on the caret's line, or makes the line a
+    /// task (D51).
+    ToggleTask,
 }
 
 impl EditorCommand {
     /// Every editor command, for listing them in settings and checking
     /// keymaps against them.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::Undo,
         Self::Redo,
         Self::Cut,
@@ -65,6 +72,9 @@ impl EditorCommand {
         Self::SelectToDocumentEnd,
         Self::DeleteWordBackward,
         Self::DeleteWordForward,
+        Self::Indent,
+        Self::Outdent,
+        Self::ToggleTask,
     ];
 
     /// The command's id in keymaps, such as `editor.undo`.
@@ -87,6 +97,9 @@ impl EditorCommand {
             Self::SelectToDocumentEnd => "editor.select-to-document-end",
             Self::DeleteWordBackward => "editor.delete-word-backward",
             Self::DeleteWordForward => "editor.delete-word-forward",
+            Self::Indent => "editor.indent",
+            Self::Outdent => "editor.outdent",
+            Self::ToggleTask => "editor.toggle-task",
         }
     }
 

@@ -54,6 +54,14 @@ fn main() {
             "*".repeat(16_000) + "a" + &"*".repeat(16_000),
         ),
         ("5,000 nested list items", nested_list),
+        (
+            "5,000 items on one line over 5,000 lines",
+            "- ".repeat(5_000) + "deep\n" + &"lazy\n".repeat(5_000),
+        ),
+        (
+            "5,000 empty nested items",
+            "- [ ] a\n".to_owned() + &"    - \n".repeat(5_000),
+        ),
     ] {
         let started = Instant::now();
         let _ = Document::new(&note);

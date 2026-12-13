@@ -14,6 +14,7 @@ paths:
 
 - Only this crate sets up the markdown parser. Other crates call `pothi_markdown::parse` and read events through the `pothi_markdown::pulldown_cmark` re-export, so they share one parser version. `deny.toml` enforces it: `pulldown-cmark` is banned everywhere but here (`wrappers`), so a direct dependency anywhere else fails `just deny`.
 - Syntax that pulldown-cmark does not know (tags, later aliases and block ids) is recognised here too, never in the editor or the index.
+- **Where Pothi reads a note differently from the parser, `Events` does it,** so both readers see the same: inside a list item, a lone `-` under the item's text is an empty nested item, never a heading underline (D51). Each such difference has tests in `dialect/tests.rs`, and keeps every event's byte range.
 
 ## Changing the dialect
 

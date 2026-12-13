@@ -1457,3 +1457,76 @@ fn a_code_block_is_shaded_labelled_and_coloured_by_its_language() {
         assert!(!matches, "{other:?} looks the same as a Rust block");
     }
 }
+
+#[test]
+fn tab_shift_tab_and_ctrl_enter_run_the_list_commands() {
+    let document = Document::new("- a\n- b");
+    assert_eq!(
+        actions(
+            &document,
+            [
+                press(Key::Named(keyboard::key::Named::Tab), Modifiers::empty()),
+                press(Key::Named(keyboard::key::Named::Tab), Modifiers::SHIFT),
+                press(Key::Named(keyboard::key::Named::Enter), Modifiers::CTRL),
+            ]
+        ),
+        [
+            Action::Indent,
+            Action::Outdent,
+            Action::ToggleTask { line: 0 }
+        ]
+    );
+}
+
+#[test]
+fn a_click_on_a_drawn_checkbox_ticks_its_task_and_leaves_the_caret() {
+    // Line 1 is away from the caret, so it shows its checkbox at the
+    // start of the text area.
+    let document = Document::new("first\n- [ ] task");
+    assert_eq!(
+        click_with(&document, Point::new(24.0, row(1)), Modifiers::empty()),
+        [Published::Edit(Action::ToggleTask { line: 1 })]
+    );
+    assert!(matches!(
+        click_with(&document, Point::new(200.0, row(1)), Modifiers::empty())[..],
+        [Published::Edit(Action::MoveTo { .. })]
+    ));
+    // On the caret's line the checkbox shows as source, `[ ]`, and a click
+    // places the caret.
+    assert!(matches!(
+        click_with(
+            &Document::new("- [ ] task"),
+            Point::new(24.0, row(0)),
+            Modifiers::empty()
+        )[..],
+        [Published::Edit(Action::MoveTo { .. })]
+    ));
+}
+
+#[test]
+fn the_pointer_is_a_hand_over_a_drawn_checkbox() {
+    let document = Document::new("first\n- [x] task");
+    assert_eq!(
+        pointer_over(&document, Point::new(24.0, row(1)), Modifiers::empty()),
+        mouse::Interaction::Pointer
+    );
+    assert_eq!(
+        pointer_over(&document, Point::new(200.0, row(1)), Modifiers::empty()),
+        mouse::Interaction::Text
+    );
+}
+
+#[test]
+fn checkboxes_and_bullets_draw_their_marks() {
+    let open = render(&Document::new("first\n- [ ] task"), "task-open");
+    for other in ["first\n- [x] task", "first\n  task", "first\n- task"] {
+        let document = Document::new(other);
+        let element: Element<'_, Action> = live_preview(&document).into();
+        let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(&open)
+            .expect("the snapshot is compared");
+        assert!(!matches, "{other:?} looks the same as an open task");
+    }
+}

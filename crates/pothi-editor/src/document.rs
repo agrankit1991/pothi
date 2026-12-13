@@ -4,6 +4,7 @@
 //! together so every edit sees one consistent state.
 
 use crate::history::{Edit, EditKind, History, end_of};
+use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, TextStyle};
 use pothi_highlight::CodeHighlights;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,9 +68,12 @@ pub enum Action {
     /// Replaces the selection, if any, with the text. `\n` and `\r\n` start
     /// new lines.
     Insert(String),
-    /// Breaks the line at the caret, replacing the selection.
+    /// Breaks the line at the caret, replacing the selection. In a list
+    /// item's text it starts the next item; on an empty item it ends the
+    /// list there, a nested item moving out a level instead (D51).
     Enter,
-    /// Deletes the selection, or the grapheme cluster before the caret.
+    /// Deletes the selection, or the grapheme cluster before the caret; in
+    /// the indentation before a list item's marker, one level (D51).
     Backspace,
     /// Deletes the selection, or the grapheme cluster after the caret.
     Delete,
@@ -81,6 +85,23 @@ pub enum Action {
     /// [`Motion::WordRight`] would take it: the rest of the word after the
     /// caret. One undo step each.
     DeleteWordForward,
+    /// Nests the list items the selection touches one level deeper, their
+    /// nested lines with them; an item that opens its list stays, having
+    /// nothing to nest under. Outside lists, puts four spaces in place of
+    /// the selection, or indents every line of a selection across lines.
+    /// One undo step (D51).
+    Indent,
+    /// Moves the list items the selection touches one level out, their
+    /// nested lines with them; outside lists, takes one level of
+    /// indentation off each selected line. One undo step (D51).
+    Outdent,
+    /// Ticks or unticks the task on `line`; on a list item without a
+    /// checkbox, adds one, and on any other line outside code, makes it a
+    /// task. The selection keeps its place. One undo step (D51).
+    ToggleTask {
+        /// The line whose task to tick.
+        line: usize,
+    },
     /// Moves the caret. With `select` the selection grows to the new caret;
     /// otherwise it collapses there.
     Move {
@@ -289,13 +310,19 @@ impl Document {
                 };
                 self.replace_selection(&text, kind);
             }
-            Action::Enter => self.replace_selection("\n", EditKind::Other),
-            Action::Backspace => {
-                let range = self
-                    .selection()
-                    .unwrap_or((self.step_left(self.head), self.head));
-                self.delete(range, EditKind::Backspace);
+            Action::Enter => {
+                if !self.apply_list_edit(list_edits::enter) {
+                    self.replace_selection("\n", EditKind::Other);
+                }
             }
+            Action::Backspace => self.backspace(),
+            Action::Indent => {
+                self.apply_list_edit(list_edits::indent);
+            }
+            Action::Outdent => {
+                self.apply_list_edit(list_edits::outdent);
+            }
+            Action::ToggleTask { line } => self.toggle_task(line),
             Action::Delete => {
                 let range = self
                     .selection()
@@ -363,6 +390,48 @@ impl Document {
                     self.after_text_change();
                 }
             }
+        }
+    }
+
+    /// Deletes the selection, or before the caret: one level of a list
+    /// item's indentation when the caret is in it (D51), otherwise one
+    /// character.
+    fn backspace(&mut self) {
+        let range = self.selection().unwrap_or_else(|| {
+            list_edits::backspace(&self.lines, &self.styling.items, self.head).map_or(
+                (self.step_left(self.head), self.head),
+                |level| {
+                    (
+                        Position::new(self.head.line, level.start),
+                        Position::new(self.head.line, level.end),
+                    )
+                },
+            )
+        });
+        self.delete(range, EditKind::Backspace);
+    }
+
+    /// Applies `edit` to the selection when it applies there, and tells
+    /// whether it did.
+    fn apply_list_edit(&mut self, edit: ListEdit) -> bool {
+        let replacement = edit(&self.lines, &self.styling.items, (self.anchor, self.head));
+        replacement
+            .map(|replacement| self.apply(replacement))
+            .is_some()
+    }
+
+    /// Ticks or unticks the task on `line`, or makes the line a task.
+    fn toggle_task(&mut self, line: usize) {
+        let in_code = self
+            .styling
+            .code_lines
+            .get(line)
+            .is_some_and(Option::is_some);
+        let selection = (self.anchor, self.head);
+        if let Some(replacement) =
+            list_edits::toggle_task(&self.lines, &self.styling.items, line, in_code, selection)
+        {
+            self.apply(replacement);
         }
     }
 
@@ -537,6 +606,34 @@ impl Document {
             after: (end, end),
         };
         self.history.record(edit, kind);
+        self.after_text_change();
+    }
+
+    /// Makes `replacement` as one undo step and restyles once; a
+    /// replacement that changes nothing records nothing.
+    fn apply(&mut self, replacement: Replacement) {
+        let Replacement {
+            start,
+            end,
+            text,
+            selection,
+        } = replacement;
+        let removed = self.text_between(start, end);
+        if removed == text {
+            return;
+        }
+        let before = (self.anchor, self.head);
+        self.remove(start, end);
+        self.insert_at(start, &text);
+        (self.anchor, self.head) = selection;
+        let edit = Edit {
+            start,
+            removed,
+            inserted: text,
+            before,
+            after: selection,
+        };
+        self.history.record(edit, EditKind::Other);
         self.after_text_change();
     }
 
