@@ -4,10 +4,12 @@
 //!
 //! `pothi [PATH]` opens the folder `PATH` as the vault, or, when `PATH` is a
 //! note, opens the note with its folder as the vault. Without `PATH` a
-//! welcome note shows until a folder is opened.
+//! welcome note shows until a folder is opened. The diagnostic log starts
+//! first, so everything after it is recorded (D41).
 
 mod app;
 mod destination;
+mod diagnostic_log;
 mod explorer;
 mod file_change;
 mod file_drop;
@@ -25,6 +27,13 @@ use cosmic::iced::{Limits, Size};
 use std::path::PathBuf;
 
 fn main() -> cosmic::iced::Result {
+    let setting = std::env::var(diagnostic_log::FILTER_VARIABLE).ok();
+    let folder = diagnostic_log::folder();
+    if let Err(error) =
+        diagnostic_log::start(setting.as_deref(), folder.as_deref(), std::io::stderr)
+    {
+        eprintln!("pothi: the diagnostic log couldn't start: {error}");
+    }
     i18n::init(&i18n_embed::DesktopLanguageRequester::requested_languages());
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     let settings = cosmic::app::Settings::default()

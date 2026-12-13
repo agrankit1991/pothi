@@ -95,11 +95,27 @@ rust-embed = "8.8.0"
 # portal (OpenURI's OpenDirectory). Already in the tree through libcosmic's
 # xdg-portal feature; this adds only its open_uri portal.
 ashpd = { version = "0.14", default-features = false, features = ["open_uri"] }
+# The diagnostic log (D41): records from Pothi and, bridged from the log
+# crate, from libcosmic, filtered by POTHI_LOG, to the terminal and a file.
+dirs = "7"
+tracing = "0.1"
+# Bridges records from crates using the log facade, libcosmic among them,
+# into the diagnostic log (D41). Already in the tree through
+# tracing-subscriber.
+tracing-log = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+    "env-filter",
+    "fmt",
+    "std",
+    "tracing-log",
+] }
 # Reads the file:// addresses a drag of files carries (D40). Already in the
 # tree through libcosmic.
 url = "2.5"
 
 [dev-dependencies]
+# Checks that records from crates using the log facade reach the log.
+log = "0.4"
 # Headless UI tests; see crates/pothi-editor/Cargo.toml.
 iced_test = { git = "https://github.com/pop-os/libcosmic.git" }
 # Vaults in temporary folders, so tests never touch real notes.

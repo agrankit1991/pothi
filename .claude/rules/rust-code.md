@@ -45,6 +45,11 @@ pub fn line(&self, index: usize) -> &str
 - The same scrutiny applies to files, modules, crates and directories.
 - Booleans read as predicates (`is_focused`, `hides_syntax`); functions read as actions or questions.
 
+## Logging
+
+- Record through `tracing` (`tracing::warn!`, `tracing::debug!`), never `println!` or `eprintln!` outside `main.rs`, so every record reaches the diagnostic log (D41) and its filter. Give each record a target under `pothi::` naming its module (`target: "pothi::session"`).
+- Never log note contents or anything typed; paths and counts are fine.
+
 ## Errors and panics
 
 - Fallible library functions return `Result` with a typed error enum per crate; add `thiserror` when the first one appears.

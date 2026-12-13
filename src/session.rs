@@ -673,7 +673,7 @@ impl Session {
                 true
             }
             Err(error) => {
-                self.error = Some(error);
+                self.show_error(error);
                 false
             }
         }
@@ -682,6 +682,13 @@ impl Session {
     /// Reports a failure the session did not cause, such as a vault that
     /// would not open.
     pub(crate) fn fail(&mut self, error: String) {
+        self.show_error(error);
+    }
+
+    /// Shows `error` to the user and records it in the diagnostic log
+    /// (D41). Errors name notes and folders, never what notes say.
+    fn show_error(&mut self, error: String) {
+        tracing::warn!(target: "pothi::session", %error, "shown to the user");
         self.error = Some(error);
     }
 
@@ -805,7 +812,7 @@ impl Session {
                 self.prompt = None;
                 self.pending = None;
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.show_error(error),
         }
     }
 
@@ -872,7 +879,7 @@ impl Session {
                     return None;
                 }
                 Err(SaveFailure::Other(error)) => {
-                    self.error = Some(error);
+                    self.show_error(error);
                     self.pending = None;
                     return None;
                 }
@@ -901,7 +908,7 @@ impl Session {
                         return Some(effect);
                     }
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => self.show_error(error),
             }
         }
         if let Some(path) = self.load_after_change.take() {
