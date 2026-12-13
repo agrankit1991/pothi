@@ -2359,9 +2359,10 @@ fn comparisons_show_context_counts_and_tinted_changes() {
     let mut ui = simulator(comparison_rows(&comparison));
     // Far below the window, so searched by its text alone.
     let more = ui.find(|candidate: Candidate<'_>| match candidate {
-        Candidate::Text { content, .. } if content == "and \u{2068}100\u{2069} more lines" => {
-            Some(())
-        }
+        Candidate::Text {
+            content: "and \u{2068}100\u{2069} more lines",
+            ..
+        } => Some(()),
         _ => None,
     });
     assert!(more.is_ok());
