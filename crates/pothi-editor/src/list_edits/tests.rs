@@ -123,6 +123,51 @@ fn enter_on_an_empty_item_ends_the_list_or_moves_it_out() {
 }
 
 #[test]
+fn enter_on_an_empty_numbered_sub_item_counts_on_in_the_list_it_joins() {
+    let note = "1. First\n2. Second\n    1. sd\n    2. asd \n    3. asd\n    4. asd\n    5. ";
+    assert_eq!(
+        at_caret(enter, note, at(6, 7)),
+        Some(caret(
+            "1. First\n2. Second\n    1. sd\n    2. asd \n    3. asd\n    4. asd\n3. ",
+            at(6, 3)
+        ))
+    );
+    // The sub items after it start a list of their own under it.
+    assert_eq!(
+        at_caret(enter, "1. a\n    1. x\n    2. \n    3. z\n2. b", at(2, 7)),
+        Some(caret("1. a\n    1. x\n2. \n    1. z\n3. b", at(2, 3)))
+    );
+}
+
+#[test]
+fn enter_in_a_numbered_list_counts_the_items_after_it_on() {
+    assert_eq!(
+        at_caret(enter, "1. a\n2. b\n3. c", at(0, 4)),
+        Some(caret("1. a\n2. \n3. b\n4. c", at(1, 3)))
+    );
+    // Splitting an item, with its nested lines left under the new one.
+    assert_eq!(
+        at_caret(enter, "1. ab\n    - x\n2. c\n\ntext", at(0, 4)),
+        Some(caret("1. a\n2. b\n    - x\n3. c\n\ntext", at(1, 3)))
+    );
+    // A selection across lines goes, and the list counts on past it.
+    assert_eq!(
+        run(enter, "1. ab\n2. cd\n3. e", at(0, 4), at(1, 4)),
+        Some(("1. a\n2. d\n3. e".to_owned(), (at(1, 3), at(1, 3))))
+    );
+    // A number that grows a digit moves the caret with it.
+    assert_eq!(
+        at_caret(enter, "8. a\n9. b\n10. c", at(1, 4)),
+        Some(caret("8. a\n9. b\n10. \n11. c", at(2, 4)))
+    );
+    // A nested list counts from 1 whatever it said.
+    assert_eq!(
+        at_caret(enter, "- a\n    1. x\n    1. y", at(1, 8)),
+        Some(caret("- a\n    1. x\n    2. \n    3. y", at(2, 7)))
+    );
+}
+
+#[test]
 fn enter_outside_an_items_text_is_a_plain_line_break() {
     assert_eq!(at_caret(enter, "- a", at(0, 1)), None);
     assert_eq!(at_caret(enter, "plain", at(0, 5)), None);
@@ -314,16 +359,40 @@ fn shift_tab_outside_lists_takes_a_level_off_each_selected_line() {
 
 #[test]
 fn backspace_in_an_items_indentation_steps_back_a_level() {
-    let lines = lines_of("- a\n    - b\n        - c\n- d\n\t- e");
-    let items = items_of(&lines);
-    assert_eq!(backspace(&lines, &items, at(2, 8)), Some(4..8));
-    assert_eq!(backspace(&lines, &items, at(2, 6)), Some(4..6));
-    assert_eq!(backspace(&lines, &items, at(2, 5)), None);
+    let note = "- a\n    - b\n        - c\n- d\n\t- e";
+    let stepped = |caret| {
+        let lines = lines_of(note);
+        backspace(&lines, &items_of(&lines), caret)
+            .map(|replacement| (applied(note, &replacement), replacement.selection.1))
+    };
+    assert_eq!(
+        stepped(at(2, 8)),
+        Some(caret("- a\n    - b\n    - c\n- d\n\t- e", at(2, 4)))
+    );
+    assert_eq!(
+        stepped(at(2, 6)),
+        Some(caret("- a\n    - b\n      - c\n- d\n\t- e", at(2, 4)))
+    );
+    assert_eq!(stepped(at(2, 5)), None);
     // Elsewhere Backspace takes one character as usual.
-    assert_eq!(backspace(&lines, &items, at(4, 1)), None);
-    assert_eq!(backspace(&lines, &items, at(2, 9)), None);
-    assert_eq!(backspace(&lines, &items, at(0, 0)), None);
-    assert_eq!(backspace(&lines, &items, at(9, 0)), None);
+    assert_eq!(stepped(at(4, 1)), None);
+    assert_eq!(stepped(at(2, 9)), None);
+    assert_eq!(stepped(at(0, 0)), None);
+    assert_eq!(stepped(at(9, 0)), None);
+}
+
+#[test]
+fn backspace_moving_a_numbered_item_out_counts_both_lists_on() {
+    let note = "1. a\n2. b\n    1. x\n    2. y\n    3. z";
+    let lines = lines_of(note);
+    let replacement = backspace(&lines, &items_of(&lines), at(3, 4)).unwrap();
+    assert_eq!(
+        (applied(note, &replacement), replacement.selection),
+        (
+            "1. a\n2. b\n    1. x\n3. y\n    1. z".to_owned(),
+            (at(3, 0), at(3, 0))
+        )
+    );
 }
 
 #[test]

@@ -90,7 +90,7 @@ fn next_item(edited: &EditedLines<'_>, from: usize, list: &Numbered) -> Option<u
 /// Numbers the list whose item starts on line `item` again, one up from
 /// item to item: from 1 when the list is nested, else from its first
 /// item's number. Gives the lines its items start on.
-fn count(edited: &mut EditedLines<'_>, item: usize) -> Vec<usize> {
+pub(super) fn count(edited: &mut EditedLines<'_>, item: usize) -> Vec<usize> {
     let Some(list) = numbered(edited.line(item)) else {
         return Vec::new();
     };

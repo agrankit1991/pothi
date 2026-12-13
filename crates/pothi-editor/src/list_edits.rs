@@ -35,11 +35,12 @@ pub(crate) struct Replacement {
 pub(crate) type ListEdit =
     fn(&[String], &[Option<ListItem>], (Position, Position)) -> Option<Replacement>;
 
-/// What Enter does in a list item, with the selection from `start` to
-/// `end` (`start <= end`): in an item's text it breaks the line and starts
-/// the next item, numbered one up and with an empty checkbox for a task;
-/// on an empty item it ends the list there, moving a nested item out a
-/// level. `None` outside an item's text, where Enter only breaks the line.
+/// What Enter does in a list item: in an item's text it breaks the line
+/// and starts the next item, numbered one up and with an empty checkbox
+/// for a task; on an empty item it ends the list there, moving a nested
+/// item out a level. A numbered list the new or moved item is in counts
+/// again, so the items after it follow on. `None` outside an item's text,
+/// where Enter only breaks the line.
 pub(crate) fn enter(
     lines: &[String],
     items: &[Option<ListItem>],
@@ -53,24 +54,29 @@ pub(crate) fn enter(
     }
     if start == end && item.content == line.len() {
         let indent = indentation(line);
-        let removed = if indent.is_empty() {
-            item.marker.start..line.len()
-        } else {
-            last_level(line, indent)
-        };
-        let caret = Position::new(start.line, start.byte - removed.len());
-        return Some(Replacement {
-            start: Position::new(start.line, removed.start),
-            end: Position::new(start.line, removed.end),
-            text: String::new(),
-            selection: (caret, caret),
-        });
+        if indent.is_empty() {
+            let caret = Position::new(start.line, item.marker.start);
+            return Some(Replacement {
+                start: caret,
+                end: start,
+                text: String::new(),
+                selection: (caret, caret),
+            });
+        }
+        let mut edited = EditedLines::new(lines);
+        edited.replace(start.line, last_level(line, indent), "");
+        numbering::renumber(&mut edited, lines, items, &[start.line]);
+        return edited.into_replacement(selection);
     }
+    let marker = &line[item.marker.clone()];
     let mut prefix = line[..item.marker.start].to_owned();
-    prefix.push_str(&next_marker(&line[item.marker.clone()]));
+    prefix.push_str(&next_marker(marker));
     prefix.push(' ');
     if item.task.is_some() {
         prefix.push_str("[ ] ");
+    }
+    if marker.ends_with(['.', ')']) {
+        return Some(numbered_item_after(lines, start, end, &prefix));
     }
     let caret = Position::new(start.line + 1, prefix.len());
     Some(Replacement {
@@ -79,6 +85,41 @@ pub(crate) fn enter(
         text: format!("\n{prefix}"),
         selection: (caret, caret),
     })
+}
+
+/// Enter in a numbered item's text: the selection from `start` to `end`
+/// gives way to a line break and `prefix` (the next item's indentation,
+/// marker and checkbox), and the item's list counts again, so the items
+/// after the new one follow on.
+fn numbered_item_after(
+    lines: &[String],
+    start: Position,
+    end: Position,
+    prefix: &str,
+) -> Replacement {
+    let new_item = start.line + 1;
+    let mut after = Vec::with_capacity(lines.len() + 1);
+    after.extend_from_slice(&lines[..start.line]);
+    after.push(lines[start.line][..start.byte].to_owned());
+    after.push(format!("{prefix}{}", &lines[end.line][end.byte..]));
+    after.extend_from_slice(&lines[end.line + 1..]);
+    let mut edited = EditedLines::new(&after);
+    numbering::count(&mut edited, new_item);
+    let (first, last) = edited.changed().map_or((start.line, new_item), |changed| {
+        (
+            (*changed.start()).min(start.line),
+            (*changed.end()).max(new_item),
+        )
+    });
+    // From the new item on, a line of `after` stood this much earlier.
+    let last_before = last - 1 + (end.line - start.line);
+    let caret = edited.moved(Position::new(new_item, prefix.len()));
+    Replacement {
+        start: Position::new(first, 0),
+        end: Position::new(last_before, lines[last_before].len()),
+        text: edited.text(first..=last),
+        selection: (caret, caret),
+    }
 }
 
 /// What Tab does: nests the list items the selection touches one level
@@ -155,16 +196,16 @@ pub(crate) fn outdent(
     edited.into_replacement(selection)
 }
 
-/// What Backspace takes with the caret at `caret` and nothing selected,
-/// when that is more than one character: in the indentation before a list
-/// item's marker, the spaces back to the previous level's edge (levels
-/// are four columns from where the indentation starts). Gives the byte
-/// range on the caret's line.
+/// What Backspace does with the caret at `caret` and nothing selected,
+/// when that is more than taking one character: in the indentation before
+/// a list item's marker it takes the spaces back to the previous level's
+/// edge (levels are four columns from where the indentation starts), and
+/// numbered lists the item joins and leaves count on.
 pub(crate) fn backspace(
     lines: &[String],
     items: &[Option<ListItem>],
     caret: Position,
-) -> Option<Range<usize>> {
+) -> Option<Replacement> {
     let item = items.get(caret.line)?.as_ref()?;
     let line = &lines[caret.line];
     let indent = indentation(line);
@@ -178,7 +219,13 @@ pub(crate) fn backspace(
         .take(past_level)
         .take_while(|byte| **byte == b' ')
         .count();
-    (spaces > 1).then(|| caret.byte - spaces..caret.byte)
+    if spaces <= 1 {
+        return None;
+    }
+    let mut edited = EditedLines::new(lines);
+    edited.replace(caret.line, caret.byte - spaces..caret.byte, "");
+    numbering::renumber(&mut edited, lines, items, &[caret.line]);
+    edited.into_replacement((caret, caret))
 }
 
 /// What ticking the task on `line` does: a task's checkbox flips between
@@ -353,20 +400,30 @@ impl<'a> EditedLines<'a> {
         Position::new(position.line, byte)
     }
 
+    /// The lines from the first changed to the last; `None` when no line
+    /// changed.
+    fn changed(&self) -> Option<RangeInclusive<usize>> {
+        Some(*self.changed.keys().next()?..=*self.changed.keys().next_back()?)
+    }
+
+    /// The lines `range` as edited, joined with `\n`.
+    fn text(&self, range: RangeInclusive<usize>) -> String {
+        range
+            .map(|index| self.line(index))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The changes as one replacement of the lines from the first changed
     /// to the last, with `(anchor, head)` kept on the same text. `None`
     /// when no line changed.
     fn into_replacement(self, (anchor, head): (Position, Position)) -> Option<Replacement> {
-        let first = *self.changed.keys().next()?;
-        let last = *self.changed.keys().next_back()?;
-        let text = (first..=last)
-            .map(|index| self.line(index))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let changed = self.changed()?;
+        let last = *changed.end();
         Some(Replacement {
-            start: Position::new(first, 0),
+            start: Position::new(*changed.start(), 0),
             end: Position::new(last, self.lines[last].len()),
-            text,
+            text: self.text(changed),
             selection: (self.moved(anchor), self.moved(head)),
         })
     }

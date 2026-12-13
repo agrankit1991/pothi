@@ -436,17 +436,16 @@ impl Document {
     /// item's indentation when the caret is in it (D51), otherwise one
     /// character.
     fn backspace(&mut self) {
-        let range = self.selection().unwrap_or_else(|| {
-            list_edits::backspace(&self.lines, &self.styling.items, self.head).map_or(
-                (self.step_left(self.head), self.head),
-                |level| {
-                    (
-                        Position::new(self.head.line, level.start),
-                        Position::new(self.head.line, level.end),
-                    )
-                },
-            )
-        });
+        let range = if let Some(selection) = self.selection() {
+            selection
+        } else {
+            let level = list_edits::backspace(&self.lines, &self.styling.items, self.head);
+            if let Some(level) = level {
+                self.apply(level);
+                return;
+            }
+            (self.step_left(self.head), self.head)
+        };
         self.delete(range, EditKind::Backspace);
     }
 
