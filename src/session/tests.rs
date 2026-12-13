@@ -229,7 +229,7 @@ fn a_save_asked_for_during_a_save_follows_it() {
 }
 
 #[test]
-fn unsaved_changes_stop_a_request_until_the_user_answers() {
+fn leaving_an_edited_note_saves_it_first_then_goes_ahead() {
     for intent in [
         Intent::Open(path("other.md")),
         Intent::OpenVault("/notes".into()),
@@ -237,46 +237,85 @@ fn unsaved_changes_stop_a_request_until_the_user_answers() {
     ] {
         let (_folder, vault) = vault();
         let mut session = edited(&vault);
-        assert_eq!(session.request(intent.clone()), None);
-        assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
-        assert!(session.offers_discard());
+        let save = session.request(intent.clone());
+        assert!(matches!(save, Some(Effect::Work(VaultWork::Save { .. }))));
         assert!(session.has_waiting_request());
-        // Saving waits for the answer.
-        assert_eq!(session.save(), None);
-
-        // Discarding goes ahead with what was asked.
-        let effect = session.answer(Answer::Discard);
+        let effect = settle(&mut session, &vault, save);
         match intent {
-            Intent::Open(_) => assert!(matches!(effect, Some(Effect::Work(_)))),
+            Intent::Open(_) => {
+                assert_eq!(effect, None);
+                assert_eq!(session.note(), Some(&path("other.md")));
+            }
             Intent::OpenVault(folder) => {
                 assert!(opens_vault(effect.as_ref(), folder.to_str().unwrap()));
             }
             Intent::Exit => assert_eq!(effect, Some(Effect::Exit)),
         }
         assert_eq!(session.prompt(), None);
-        assert_eq!(on_disk(&vault, "plan.md"), "plan");
+        assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     }
 }
 
+/// `edited`, with `plan.md` made read-only so saving it fails.
+fn locked(vault: &Vault) -> Session {
+    use std::os::unix::fs::PermissionsExt as _;
+    let session = edited(vault);
+    let file = vault.root().join("plan.md");
+    fs::set_permissions(file, fs::Permissions::from_mode(0o444)).unwrap();
+    session
+}
+
+fn unlock(vault: &Vault) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = vault.root().join("plan.md");
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 #[test]
-fn keeping_saves_first_then_goes_ahead() {
+fn a_failed_save_asks_before_leaving_and_trying_again_saves() {
     let (_folder, vault) = vault();
-    let mut session = edited(&vault);
-    session.request(Intent::Open(path("other.md")));
-    let save = session.answer(Answer::Keep);
-    assert!(matches!(save, Some(Effect::Work(VaultWork::Save { .. }))));
+    let mut session = locked(&vault);
+    let save = session.request(Intent::Open(path("other.md")));
     assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(session.prompt(), Some(Prompt::SaveFailed));
+    assert_eq!(session.error(), Some("plan.md is read-only"));
+    assert!(session.offers_discard());
+    assert_eq!(session.note(), Some(&path("plan.md")));
+
+    unlock(&vault);
+    let again = session.answer(Answer::Keep);
+    assert!(matches!(again, Some(Effect::Work(VaultWork::Save { .. }))));
+    assert_eq!(settle(&mut session, &vault, again), None);
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     assert_eq!(session.note(), Some(&path("other.md")));
-    assert_eq!(session.document().text(), "other");
+}
+
+#[test]
+fn letting_go_after_a_failed_save_goes_ahead_unsaved() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    let save = session.request(Intent::Exit);
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(session.answer(Answer::Discard), Some(Effect::Exit));
+    assert_eq!(on_disk(&vault, "plan.md"), "plan");
+}
+
+#[test]
+fn a_failed_save_with_nothing_waiting_only_reports() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    let save = session.save();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(session.prompt(), None);
+    assert_eq!(session.error(), Some("plan.md is read-only"));
+    assert!(session.is_dirty());
 }
 
 #[test]
 fn a_request_waits_for_edits_made_while_its_save_ran() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
-    session.request(Intent::Exit);
-    let save = work(session.answer(Answer::Keep));
+    let save = work(session.request(Intent::Exit));
     type_text(&mut session, "late");
     // The late edit is saved before Pothi exits.
     let next = session.finish(save.run(&vault));
@@ -286,43 +325,43 @@ fn a_request_waits_for_edits_made_while_its_save_ran() {
 }
 
 #[test]
-fn a_save_that_lands_while_the_user_decides_leaves_the_question_open() {
+fn leaving_while_a_save_runs_waits_for_it() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let save = work(session.save());
-    session.request(Intent::Exit);
-    assert_eq!(session.finish(save.run(&vault)), None);
-    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
-    // Everything is saved now, so keeping goes straight ahead.
-    assert_eq!(session.answer(Answer::Keep), Some(Effect::Exit));
-}
-
-#[test]
-fn exiting_waits_for_a_write_on_its_way() {
-    let (_folder, vault) = vault();
-    let mut session = edited(&vault);
-    let save = work(session.save());
-    type_text(&mut session, "x");
-    session.request(Intent::Exit);
-    // "Don't save" lets the newest edit go, but the write already
-    // running finishes before Pothi exits, so no temporary file is left.
-    assert_eq!(session.answer(Answer::Discard), None);
+    assert_eq!(session.request(Intent::Exit), None);
     assert_eq!(session.finish(save.run(&vault)), Some(Effect::Exit));
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
 }
 
 #[test]
-fn cancelling_keeps_editing_and_forgets_the_request() {
+fn exiting_saves_edits_made_while_a_save_runs() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
-    session.request(Intent::Exit);
+    let save = work(session.save());
+    type_text(&mut session, "x");
+    assert_eq!(session.request(Intent::Exit), None);
+    let next = session.finish(save.run(&vault));
+    assert!(matches!(next, Some(Effect::Work(VaultWork::Save { .. }))));
+    assert_eq!(settle(&mut session, &vault, next), Some(Effect::Exit));
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!x");
+}
+
+#[test]
+fn cancelling_keeps_editing_and_forgets_the_request() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    let save = session.request(Intent::Exit);
+    settle(&mut session, &vault, save);
     assert_eq!(session.answer(Answer::Cancel), None);
     assert_eq!(session.prompt(), None);
     assert!(!session.offers_discard());
     assert!(session.is_dirty());
     // A later save does not resume the forgotten request.
+    unlock(&vault);
     let save = session.save();
     assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!");
 }
 
 #[test]
@@ -338,8 +377,7 @@ fn a_note_changed_on_disk_asks_and_can_overwrite() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     fs::write(vault.root().join("plan.md"), "theirs").unwrap();
-    session.request(Intent::Exit);
-    let save = session.answer(Answer::Keep);
+    let save = session.request(Intent::Exit);
     assert_eq!(settle(&mut session, &vault, save), None);
     assert_eq!(session.prompt(), Some(Prompt::ChangedOnDisk));
     assert!(session.offers_discard());
@@ -407,8 +445,7 @@ fn a_note_deleted_on_disk_can_be_let_go_for_the_waiting_request() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     fs::remove_file(vault.root().join("plan.md")).unwrap();
-    session.request(Intent::Open(path("other.md")));
-    let save = session.answer(Answer::Keep);
+    let save = session.request(Intent::Open(path("other.md")));
     settle(&mut session, &vault, save);
     assert!(session.offers_discard());
     let open = session.answer(Answer::Discard);
@@ -418,12 +455,11 @@ fn a_note_deleted_on_disk_can_be_let_go_for_the_waiting_request() {
 }
 
 #[test]
-fn other_save_failures_are_reported_and_drop_the_request() {
+fn other_save_failures_are_reported_and_saving_works_again() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
-    session.request(Intent::Exit);
-    let Some(Effect::Work(VaultWork::Save { ticket, .. })) = session.answer(Answer::Keep) else {
-        panic!("keeping saves")
+    let Some(Effect::Work(VaultWork::Save { ticket, .. })) = session.request(Intent::Exit) else {
+        panic!("leaving saves first")
     };
     let failure = Outcome::Saved {
         ticket,
@@ -433,7 +469,8 @@ fn other_save_failures_are_reported_and_drop_the_request() {
     assert_eq!(session.finish(failure), None);
     assert_eq!(session.error(), Some("disk full"));
     assert!(session.is_dirty());
-    assert_eq!(session.prompt(), None);
+    assert_eq!(session.prompt(), Some(Prompt::SaveFailed));
+    assert_eq!(session.answer(Answer::Cancel), None);
     session.dismiss_error();
     assert_eq!(session.error(), None);
     // Saving works again after a failure.
@@ -463,8 +500,8 @@ fn a_note_that_fails_to_load_leaves_the_open_note_in_place() {
 fn edits_and_saves_wait_while_a_note_loads_and_requests_go_ahead() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
-    session.request(Intent::Open(path("other.md")));
-    let load = work(session.answer(Answer::Discard));
+    let save = work(session.request(Intent::Open(path("other.md"))));
+    let load = work(session.finish(save.run(&vault)));
     type_text(&mut session, "lost?");
     assert_eq!(session.document().text(), "plan!");
     assert_eq!(session.save(), None);
@@ -483,8 +520,10 @@ fn a_late_save_never_marks_a_reopened_note_saved() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let slow = work(session.save());
-    session.request(Intent::Open(path("other.md")));
-    let open = session.answer(Answer::Discard);
+    // Undone back to the text on disk, the note leaves without a save, and
+    // the save still on its way no longer speaks for what is shown.
+    session.edit(Action::Undo);
+    let open = session.request(Intent::Open(path("other.md")));
     settle(&mut session, &vault, open);
     let reopen = session.request(Intent::Open(path("plan.md")));
     settle(&mut session, &vault, reopen);
@@ -492,8 +531,7 @@ fn a_late_save_never_marks_a_reopened_note_saved() {
 
     assert_eq!(session.finish(slow.run(&vault)), None);
     assert!(session.is_dirty(), "the new edit is still unsaved");
-    assert_eq!(session.request(Intent::Exit), None);
-    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+    assert_eq!(session.save_state(), Some(SaveState::Unsaved));
 }
 
 #[test]
@@ -501,8 +539,8 @@ fn a_save_asked_for_while_a_let_go_write_runs_follows_it() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let slow = work(session.save());
-    session.request(Intent::Open(path("other.md")));
-    let open = session.answer(Answer::Discard);
+    session.edit(Action::Undo);
+    let open = session.request(Intent::Open(path("other.md")));
     settle(&mut session, &vault, open);
     type_text(&mut session, "!");
     // One write at a time: other.md waits for plan.md's write.
@@ -523,11 +561,8 @@ fn results_from_a_previous_vault_are_ignored() {
 
     let mut session = edited(&vault);
     let slow_save = work(session.save());
-    let slow_load = work(
-        session
-            .request(Intent::Open(path("other.md")))
-            .or_else(|| session.answer(Answer::Discard)),
-    );
+    session.edit(Action::Undo);
+    let slow_load = work(session.request(Intent::Open(path("other.md"))));
     session.reset("welcome");
     let open = session.request(Intent::Open(path("plan.md")));
     settle(&mut session, &other_vault, open);
@@ -633,14 +668,12 @@ fn a_created_note_opens_once_it_exists() {
 }
 
 #[test]
-fn a_created_note_waits_for_the_answer_about_unsaved_changes() {
+fn a_created_note_opens_once_the_edited_note_is_saved() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let create = session.change_files(FileChange::CreateNote(path("new.md")));
     assert_eq!(settle(&mut session, &vault, create), None);
-    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
-    let keep = session.answer(Answer::Keep);
-    assert_eq!(settle(&mut session, &vault, keep), None);
+    assert_eq!(session.prompt(), None);
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     assert_eq!(session.note(), Some(&path("new.md")));
 }
@@ -665,12 +698,13 @@ fn the_open_note_and_a_waiting_request_follow_their_folder() {
     let (_folder, vault) = vault();
     let mut session = editing_in_projects(&vault);
     let change = work(session.change_files(rename("projects", "work")));
-    // Asked for while the folder moves: it waits on the unsaved changes.
+    // Asked for while the folder moves: it waits for the save it needs.
     assert_eq!(session.request(Intent::Open(path("projects/b.md"))), None);
-    assert_eq!(session.finish(change.run(&vault)), None);
+    let save = session.finish(change.run(&vault));
     assert_eq!(session.note(), Some(&path("work/a.md")));
-    let open = session.answer(Answer::Discard);
-    assert_eq!(settle(&mut session, &vault, open), None);
+    assert!(matches!(save, Some(Effect::Work(VaultWork::Save { .. }))));
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "work/a.md"), "a!");
     assert_eq!(session.note(), Some(&path("work/b.md")));
     assert_eq!(session.document().text(), "b");
 }
@@ -720,8 +754,9 @@ fn a_change_waits_for_a_note_to_load() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let save = work(session.save());
-    assert_eq!(session.request(Intent::Open(path("other.md"))), None);
-    let load = session.answer(Answer::Discard);
+    // Back at the text on disk, the note leaves without waiting.
+    session.edit(Action::Undo);
+    let load = session.request(Intent::Open(path("other.md")));
     assert_eq!(
         session.change_files(FileChange::CreateFolder(path("x"))),
         None
@@ -853,14 +888,14 @@ fn trashing_another_note_leaves_the_open_one() {
 }
 
 #[test]
-fn a_question_about_a_note_sent_to_the_trash_is_dropped() {
+fn a_request_waiting_on_a_note_sent_to_the_trash_goes_ahead() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let trash = session.change_files(FileChange::Trash(path("plan.md")));
+    // The save it needs first waits for the trash, which ends the note.
     assert_eq!(session.request(Intent::Open(path("other.md"))), None);
-    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
-    let open = pretend_done(&mut session, trash);
     assert_eq!(session.prompt(), None);
+    let open = pretend_done(&mut session, trash);
     assert_eq!(settle(&mut session, &vault, open), None);
     assert_eq!(session.note(), Some(&path("other.md")));
 }
@@ -936,15 +971,14 @@ fn a_created_note_gives_way_to_a_note_asked_for_meanwhile() {
 }
 
 #[test]
-fn a_created_note_gives_way_to_a_question_asked_meanwhile() {
+fn a_note_asked_for_during_a_creation_waits_for_the_save_it_needs() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
     let create = work(session.change_files(FileChange::CreateNote(path("new.md"))));
     assert_eq!(session.request(Intent::Open(path("other.md"))), None);
-    assert_eq!(session.finish(create.run(&vault)), None);
-    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
-    let open = session.answer(Answer::Discard);
-    assert_eq!(settle(&mut session, &vault, open), None);
+    let next = session.finish(create.run(&vault));
+    assert_eq!(settle(&mut session, &vault, next), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     assert_eq!(session.note(), Some(&path("other.md")));
 }
 
@@ -1000,19 +1034,18 @@ fn an_opened_vault_starts_over_and_edits_wait_meanwhile() {
 fn a_vault_that_fails_to_open_leaves_the_note_and_reports_why() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
-    session.request(Intent::OpenVault("/notes".into()));
-    let Some(Effect::OpenVault { ticket, .. }) = session.answer(Answer::Discard) else {
-        panic!("the vault opens once the changes are let go")
+    let save = session.request(Intent::OpenVault("/notes".into()));
+    let Some(Effect::OpenVault { ticket, .. }) = settle(&mut session, &vault, save) else {
+        panic!("the vault opens once the note is saved")
     };
-    // Nothing is saved while the vault opens: the user let the text go.
-    assert_eq!(session.save(), None);
+    // Edits wait while the vault opens.
+    type_text(&mut session, "lost?");
     assert!(!session.vault_opened(ticket, Err("/notes: denied".into())));
     assert_eq!(session.error(), Some("/notes: denied"));
     assert_eq!(session.note(), Some(&path("plan.md")));
     assert_eq!(session.document().text(), "plan!");
-    let save = session.save();
-    assert_eq!(settle(&mut session, &vault, save), None);
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
+    assert!(!session.is_dirty());
 }
 
 #[test]
@@ -1033,8 +1066,8 @@ fn only_the_newest_vault_opening_counts() {
 fn closing_while_a_vault_opens_asks_nothing() {
     let (_folder, vault) = vault();
     let mut session = edited(&vault);
-    session.request(Intent::OpenVault("/notes".into()));
-    assert!(session.answer(Answer::Discard).is_some());
+    let save = session.request(Intent::OpenVault("/notes".into()));
+    assert!(settle(&mut session, &vault, save).is_some());
     assert_eq!(session.request(Intent::Exit), Some(Effect::Exit));
 }
 
@@ -1247,17 +1280,16 @@ fn going_back_and_forward_opens_the_notes_shown_before() {
 }
 
 #[test]
-fn going_back_with_unsaved_changes_asks_first_and_a_cancel_stays() {
+fn going_back_from_an_edited_note_saves_it_first() {
     let (_folder, vault) = vault();
     let mut session = with_plan(&vault);
     open(&mut session, &vault, "other.md");
     type_text(&mut session, "!");
-    assert_eq!(session.go(Direction::Back), None);
-    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
-    assert_eq!(session.answer(Answer::Cancel), None);
-    assert_eq!(session.note(), Some(&path("other.md")));
-    assert!(session.navigation().can_go(Direction::Back));
-    assert!(!session.navigation().can_go(Direction::Forward));
+    let save = session.go(Direction::Back);
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "other.md"), "other!");
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert!(session.navigation().can_go(Direction::Forward));
 }
 
 #[test]
@@ -1267,4 +1299,64 @@ fn notes_gone_from_the_vault_leave_the_way_back() {
     open(&mut session, &vault, "other.md");
     session.forget_missing(|note| note.as_str() != "plan.md");
     assert!(!session.navigation().can_go(Direction::Back));
+}
+
+#[test]
+fn autosave_saves_once_the_text_stood_still_for_a_tick() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    // The first tick sees the text; typing meanwhile starts the wait over.
+    assert_eq!(session.autosave(), None);
+    type_text(&mut session, "?");
+    assert_eq!(session.autosave(), None);
+    let save = session.autosave();
+    assert!(matches!(save, Some(Effect::Work(VaultWork::Save { .. }))));
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!?");
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn autosave_tries_each_text_once() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    assert_eq!(session.autosave(), None);
+    let save = session.autosave();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(session.error(), Some("plan.md is read-only"));
+    // The failed text is not tried again until the next edit.
+    assert_eq!(session.autosave(), None);
+    assert_eq!(session.autosave(), None);
+    unlock(&vault);
+    type_text(&mut session, "?");
+    assert_eq!(session.autosave(), None);
+    let save = session.autosave();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!?");
+}
+
+#[test]
+fn autosave_starts_over_with_each_note() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    assert_eq!(session.autosave(), None);
+    let save = session.request(Intent::Open(path("other.md")));
+    settle(&mut session, &vault, save);
+    type_text(&mut session, "!");
+    // The new note's text ids start over, so its first tick only looks.
+    assert_eq!(session.autosave(), None);
+    assert!(session.autosave().is_some());
+}
+
+#[test]
+fn autosave_waits_while_a_question_shows() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    let save = session.request(Intent::Exit);
+    settle(&mut session, &vault, save);
+    unlock(&vault);
+    type_text(&mut session, "?");
+    assert_eq!(session.autosave(), None);
+    assert_eq!(session.autosave(), None);
+    assert_eq!(session.prompt(), Some(Prompt::SaveFailed));
 }

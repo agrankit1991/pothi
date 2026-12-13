@@ -11,7 +11,7 @@ welcome-title = Welcome - Pothi
 ## Header bar buttons (shown as tooltips).
 
 open-folder = Open folder
-save = Save
+try-again = Try again
 
 ## The folder picker.
 
@@ -19,8 +19,8 @@ choose-folder = Choose a folder of notes
 
 ## Dialogs. $note is the note's name without `.md`.
 
-unsaved-title = Save changes to { $note }?
-unsaved-body = Your changes will be lost if you don't save them.
+save-failed-title = { $note } couldn't be saved
+save-failed-body = { $reason }. Try saving again, or let your changes go?
 dont-save = Don't save
 changed-title = { $note } changed on disk
 changed-body = Another program changed this note after you opened it. Overwrite it with your version, or let your changes go?

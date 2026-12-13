@@ -299,19 +299,66 @@ fn selecting_notes_opens_them_and_ctrl_s_saves() {
 }
 
 #[test]
-fn closing_with_unsaved_changes_asks_first() {
+fn closing_saves_unsaved_changes_first() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().join("plan.md")));
     type_text(&mut pothi, "my ");
     assert_eq!(
         pothi.on_app_exit().map(|message| send(&mut pothi, message)),
-        Some(false)
+        Some(true)
     );
-    assert_eq!(pothi.session.prompt(), Some(Prompt::UnsavedChanges));
+    assert_eq!(pothi.session.prompt(), None);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan.md")).unwrap(),
+        "my plan"
+    );
+}
 
-    assert!(!send(&mut pothi, Message::Answer(Answer::Cancel)));
+/// Makes `plan.md` in `folder` read-only, or writable again, so saving it
+/// fails or works.
+fn lock_plan(folder: &TempDir, is_locked: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = if is_locked { 0o444 } else { 0o644 };
+    fs::set_permissions(
+        folder.path().join("plan.md"),
+        fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+}
+
+#[test]
+fn closing_when_the_save_fails_asks_and_names_the_reason() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    type_text(&mut pothi, "my ");
+    lock_plan(&folder, true);
     assert!(!send(&mut pothi, Message::CloseRequested));
+    assert_eq!(pothi.session.prompt(), Some(Prompt::SaveFailed));
+    assert!(dialog_shows(
+        &pothi,
+        "\u{2068}plan.md is read-only\u{2069}. Try saving again, or let your changes go?"
+    ));
+
+    lock_plan(&folder, false);
     assert!(send(&mut pothi, Message::Answer(Answer::Keep)));
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan.md")).unwrap(),
+        "my plan"
+    );
+}
+
+#[test]
+fn the_autosave_timer_runs_only_with_unsaved_changes_and_saves() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let resting = subscription_sources(&pothi);
+    type_text(&mut pothi, "my ");
+    assert_eq!(subscription_sources(&pothi), resting + 1);
+    send(&mut pothi, Message::AutosaveTick);
+    assert!(pothi.session.is_dirty());
+    send(&mut pothi, Message::AutosaveTick);
+    assert!(!pothi.session.is_dirty());
+    assert_eq!(subscription_sources(&pothi), resting);
     assert_eq!(
         fs::read_to_string(folder.path().join("plan.md")).unwrap(),
         "my plan"
@@ -408,9 +455,10 @@ fn each_prompt_offers_its_answers() {
     let mut pothi = start(Some(folder.path().join("plan.md")));
     assert!(pothi.dialog().is_none());
     type_text(&mut pothi, "my ");
+    lock_plan(&folder, true);
     send(&mut pothi, Message::CloseRequested);
     for (label, answer) in [
-        ("Save", Answer::Keep),
+        ("Try again", Answer::Keep),
         ("Don't save", Answer::Discard),
         ("Cancel", Answer::Cancel),
     ] {
@@ -423,6 +471,7 @@ fn each_prompt_offers_its_answers() {
 
     // Changed on disk: overwrite or reload.
     send(&mut pothi, Message::Answer(Answer::Cancel));
+    lock_plan(&folder, false);
     fs::write(folder.path().join("plan.md"), "theirs").unwrap();
     send(&mut pothi, Message::Save);
     assert_eq!(pothi.session.prompt(), Some(Prompt::ChangedOnDisk));
@@ -703,9 +752,10 @@ fn escape_cancels_a_question_before_a_file_dialog() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().join("plan.md")));
     type_text(&mut pothi, "my ");
+    lock_plan(&folder, true);
     send(&mut pothi, Message::NewNote);
     send(&mut pothi, Message::CloseRequested);
-    assert_eq!(pothi.session.prompt(), Some(Prompt::UnsavedChanges));
+    assert_eq!(pothi.session.prompt(), Some(Prompt::SaveFailed));
     assert!(dialog_shows(&pothi, "Don't save"));
     let task = pothi.on_escape();
     drive(&mut pothi, task);
@@ -999,8 +1049,6 @@ fn the_status_bar_tells_the_save_state_caret_words_and_backlinks() {
         assert!(footer_shows(&pothi, shown), "{shown} is shown");
     }
     assert_eq!(pothi.context_hint(), "\u{2068}1\u{2069} backlink");
-    // A clean note offers no Save.
-    assert!(!footer_shows(&pothi, "Save"));
     type_text(&mut pothi, "x");
     send(
         &mut pothi,
@@ -1016,11 +1064,8 @@ fn the_status_bar_tells_the_save_state_caret_words_and_backlinks() {
     ] {
         assert!(footer_shows(&pothi, shown), "{shown} is shown");
     }
-    let messages = click_in_footer(&pothi, "Save");
-    assert!(
-        matches!(messages.as_slice(), [Message::Save]),
-        "{messages:?}"
-    );
+    // Autosave (D47) leaves no Save button to press.
+    assert!(!footer_shows(&pothi, "Save"));
     let messages = click_in_footer(&pothi, "Context");
     assert!(
         matches!(messages.as_slice(), [Message::ShowContext(true)]),

@@ -48,6 +48,11 @@ use std::time::Duration;
 /// short enough to feel immediate.
 const WATCH_WINDOW: Duration = Duration::from_millis(250);
 
+/// How often the autosave timer ticks while the open note has unsaved
+/// changes (D47): a note saves once its text stood still for a whole tick,
+/// so between half a second and a second after typing stops.
+const AUTOSAVE_TICK: Duration = Duration::from_millis(500);
+
 /// The note Pothi shows when no note is open.
 const WELCOME: &str = include_str!("../resources/welcome.md");
 
@@ -154,6 +159,9 @@ pub(crate) enum Message {
     Suggestion(SuggestionEvent),
     /// Save the open note.
     Save,
+    /// The autosave timer ticked while the open note had unsaved changes
+    /// (D47).
+    AutosaveTick,
     /// The user answered the current prompt.
     Answer(Answer),
     /// Ask the user for a folder to open as the vault.
@@ -311,10 +319,6 @@ impl cosmic::Application for Pothi {
             SaveState::Unsaved => fl!("unsaved"),
             SaveState::Saving => fl!("saving"),
         });
-        // Save sits beside the state it changes, only while there is
-        // something to save (D40).
-        let save = (status.save == Some(SaveState::Unsaved))
-            .then(|| button::text(fl!("save")).on_press(Message::Save));
         let words = if status.counts_selection {
             fl!("selected-words", count = status.words)
         } else {
@@ -323,7 +327,6 @@ impl cosmic::Application for Pothi {
         let caret = fl!("caret-place", line = status.line, column = status.column);
         let mut bar = cosmic::iced::widget::row![
             text::caption(state),
-            cosmic::iced::widget::Row::new().push_maybe(save),
             cosmic::iced::widget::space().width(Length::Fill),
             text::caption(caret),
             text::caption(words),
@@ -411,6 +414,11 @@ impl cosmic::Application for Pothi {
             .vault
             .clone()
             .map(|vault| Subscription::run_with(vault, watch_changes));
+        // The timer runs only while there is something to save (D47).
+        let autosave = self
+            .session
+            .is_dirty()
+            .then(|| cosmic::iced::time::every(AUTOSAVE_TICK).map(|_| Message::AutosaveTick));
         // The pointer is followed only while a note in the tree is pressed.
         let pointer = self
             .link_drag
@@ -424,6 +432,7 @@ impl cosmic::Application for Pothi {
             ]
             .into_iter()
             .chain(watch)
+            .chain(autosave)
             .chain(pointer),
         )
     }
@@ -470,6 +479,7 @@ impl cosmic::Application for Pothi {
                 None
             }
             Message::Save => self.session.save(),
+            Message::AutosaveTick => self.session.autosave(),
             Message::Go(direction) => self.session.go(direction),
             Message::Key(event) => return self.key_pressed(&event),
             Message::FolderChosen(None) | Message::ShownInFolder(Ok(())) => None,
@@ -659,10 +669,13 @@ impl Pothi {
             return dialog.into();
         }
         let (title, body, keep, discard) = match prompt {
-            Prompt::UnsavedChanges | Prompt::UnsavedScratch => (
-                fl!("unsaved-title", note = note),
-                fl!("unsaved-body"),
-                button::suggested(fl!("save")),
+            Prompt::SaveFailed | Prompt::UnsavedScratch => (
+                fl!("save-failed-title", note = note),
+                fl!(
+                    "save-failed-body",
+                    reason = self.session.error().unwrap_or_default()
+                ),
+                button::suggested(fl!("try-again")),
                 fl!("dont-save"),
             ),
             Prompt::ChangedOnDisk => (

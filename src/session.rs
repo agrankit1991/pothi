@@ -229,9 +229,9 @@ pub(crate) enum Outcome {
 /// A question the user answers before Pothi goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Prompt {
-    /// The note has unsaved changes and the user asked for something that
-    /// replaces it.
-    UnsavedChanges,
+    /// The user asked for something that replaces the open note, and saving
+    /// its changes first failed (the reason is the session's error).
+    SaveFailed,
     /// Text was typed with no note open, so it can't be saved, and the user
     /// asked for something that replaces it.
     UnsavedScratch,
@@ -344,6 +344,11 @@ pub(crate) struct Session {
     start_text: String,
     /// Whether Pothi should exit once the running write is done.
     exiting: bool,
+    /// The text the last autosave tick saw (D47). Text ids name states of
+    /// one document only, so both autosave fields start over with each.
+    autosave_seen: Option<TextId>,
+    /// The text autosave last tried to save.
+    autosave_tried: Option<TextId>,
     /// The last ticket handed out.
     last_ticket: u64,
 }
@@ -371,6 +376,8 @@ impl Session {
             made_change: None,
             start_text: text.to_owned(),
             exiting: false,
+            autosave_seen: None,
+            autosave_tried: None,
             last_ticket: 0,
         }
     }
@@ -508,11 +515,13 @@ impl Session {
         }
     }
 
-    /// Asks for `intent`. It goes ahead unless unsaved text is in the way,
-    /// in which case the user is asked first; while a question is already
-    /// showing, the request waits on that question's answer. Opening the
-    /// note already open does nothing, and while a note loads the text is
-    /// already being replaced, so nothing stands in the way.
+    /// Asks for `intent`. The open note's unsaved changes are saved first
+    /// (D47), and the user is asked only when that save fails; text typed
+    /// with no note open can't be saved, so the user is asked about it.
+    /// While a question is already showing, the request waits on that
+    /// question's answer. Opening the note already open does nothing, and
+    /// while a note loads the text is already being replaced, so nothing
+    /// stands in the way.
     pub(crate) fn request(&mut self, intent: Intent) -> Option<Effect> {
         if let Intent::Open(path) = &intent
             && self.loading.is_none()
@@ -525,15 +534,30 @@ impl Session {
             return None;
         }
         if self.has_unsaved_text() && !self.is_replacing_text() {
-            self.prompt = Some(if self.note.is_some() {
-                Prompt::UnsavedChanges
-            } else {
-                Prompt::UnsavedScratch
-            });
             self.pending = Some(intent);
+            if self.note.is_some() {
+                return self.save_then_go_ahead();
+            }
+            self.prompt = Some(Prompt::UnsavedScratch);
             return None;
         }
         self.carry_out(intent)
+    }
+
+    /// Takes a tick of the autosave timer (D47), which runs while the open
+    /// note has unsaved changes: once its text has stood still for a whole
+    /// tick, the note is saved, so a save lands between one and two ticks
+    /// after the user stops typing. Each text is tried once: after a failed
+    /// save or a question, the next autosave waits for the next edit, and
+    /// Ctrl+S tries again at once.
+    pub(crate) fn autosave(&mut self) -> Option<Effect> {
+        let current = self.document.text_id();
+        let stood_still = self.autosave_seen.replace(current) == Some(current);
+        if !stood_still || self.autosave_tried == Some(current) {
+            return None;
+        }
+        self.autosave_tried = Some(current);
+        self.save()
     }
 
     /// Saves the open note if it has unsaved changes. Nothing is saved while
@@ -605,9 +629,9 @@ impl Session {
                 self.pending = None;
                 None
             }
-            (Prompt::UnsavedChanges, Answer::Keep) => self.save_then_go_ahead(),
+            (Prompt::SaveFailed, Answer::Keep) => self.save_then_go_ahead(),
             (
-                Prompt::UnsavedChanges | Prompt::UnsavedScratch | Prompt::DeletedOnDisk,
+                Prompt::SaveFailed | Prompt::UnsavedScratch | Prompt::DeletedOnDisk,
                 Answer::Discard,
             ) => self.go_ahead(),
             (Prompt::ChangedOnDisk | Prompt::DeletedOnDisk, Answer::Keep) => {
@@ -869,6 +893,8 @@ impl Session {
     fn show(&mut self, path: VaultPath, note: &Note) {
         self.document = Document::new(&note.text);
         self.clean_text = self.document.text_id();
+        self.autosave_seen = None;
+        self.autosave_tried = None;
         self.recent.opened(&path);
         let from = self.note.as_ref().map(|open| &open.path);
         self.navigation.shown(from, &path);
@@ -906,7 +932,11 @@ impl Session {
                 }
                 Err(SaveFailure::Other(error)) => {
                     self.show_error(error);
-                    self.pending = None;
+                    // Leaving the note waits on the user: try again, let the
+                    // changes go, or stay.
+                    if self.pending.is_some() {
+                        self.prompt = Some(Prompt::SaveFailed);
+                    }
                     return None;
                 }
             }
@@ -977,13 +1007,6 @@ impl Session {
             if self.load_after_change.is_none() {
                 self.loading = None;
             }
-        }
-        // Unsaved changes are asked about only while a note is open, so this
-        // question was about the note just sent to the trash: nothing is
-        // left to ask.
-        if self.note.is_none() && self.prompt == Some(Prompt::UnsavedChanges) {
-            self.prompt = None;
-            return self.go_ahead();
         }
         match change {
             FileChange::CreateNote(path) if self.loading.is_none() && self.pending.is_none() => {
