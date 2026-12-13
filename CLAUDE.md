@@ -81,6 +81,7 @@ Models (no UI types) sit under widgets, which sit under the app; dependencies po
   - Scope (required): the area touched, by its noun: `app`, `editor`, `vault`, `xtask`, `coverage`, `deps`, `rules`, `i18n`, `resources`, `ci`, `repo`. Pick the one that best names the change; a change that spans many areas is usually several commits.
   - Breaking change: `!` after the scope, plus a `BREAKING CHANGE:` footer saying what breaks.
   - Body: why the change exists and what it affects, wrapped at 72 columns.
+  - Voice: the committer's own words (user, 2026-12-13). State the change and its reason directly; never narrate the person committing in the third person ("The user asked for...", "The user tried..."). A check done by hand reads "Tried in a real window: ...". "The user" in a message means a person using Pothi.
 
 ## Definition of done
 
