@@ -17,10 +17,12 @@ use cosmic::iced::keyboard::{self, Key, Modifiers};
 use cosmic::iced::{Subscription, stream, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, button, icon, menu, nav_bar, text_input, tooltip};
-use pothi_editor::{Action, live_preview};
+use pothi_editor::{Action, Position, live_preview};
+use pothi_index::Index;
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long a burst of changes on disk gathers before the tree and the open
@@ -61,6 +63,8 @@ pub(crate) struct Pothi {
     /// The entry last right-clicked in the navigation bar, which its menu
     /// acts on.
     menu_entry: Option<Entry>,
+    /// The vault's index as last read; empty until the first read lands.
+    index: Arc<Index>,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -104,6 +108,11 @@ pub(crate) enum Message {
     VaultOpened(Ticket, Result<OpenedVault, String>),
     /// A listing of the vault arrived, or why it failed.
     Scanned(ScanTicket, Result<Tree, String>),
+    /// An index of the vault arrived, read alongside the listing with the
+    /// same ticket; `None` when the vault could not be listed.
+    Indexed(ScanTicket, Option<Arc<Index>>),
+    /// The user followed the link at this position in the open note.
+    Follow(Position),
     /// Ask for a new note, in the folder the user is working in.
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
@@ -154,6 +163,7 @@ impl cosmic::Application for Pothi {
             title: String::new(),
             form: None,
             menu_entry: None,
+            index: Arc::default(),
         };
         let work = flags
             .path
@@ -287,7 +297,9 @@ impl cosmic::Application for Pothi {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let editor = live_preview(self.session.document()).on_action(Message::Edit);
+        let editor = live_preview(self.session.document())
+            .on_action(Message::Edit)
+            .on_follow(Message::Follow);
         match self.session.error() {
             Some(error) => cosmic::iced::widget::column![
                 widget::warning(error).on_close(Message::DismissError),
@@ -370,6 +382,13 @@ impl cosmic::Application for Pothi {
             Message::ChooseFolder => return choose_folder(),
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
             Message::Done(outcome) => return self.work_done(outcome),
+            Message::Indexed(ticket, index) => {
+                if let Some(index) = index.filter(|_| self.explorer.is_newest(ticket)) {
+                    self.index = index;
+                }
+                None
+            }
+            Message::Follow(position) => self.session.follow_link(position, &self.index),
             Message::FilesChanged => {
                 let scan = self.rescan();
                 let effect = self.session.files_changed();
@@ -460,9 +479,12 @@ impl Pothi {
             Some(OpenedVault { vault, tree, note }) if switches => {
                 self.vault = Some(vault);
                 self.explorer.reset(tree);
+                self.index = Arc::default();
                 self.form = None;
                 self.menu_entry = None;
-                note.and_then(|note| self.session.request(Intent::Open(note)))
+                let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
+                self.rebuild_nav();
+                return Task::batch([self.rescan(), self.finish(effect)]);
             }
             _ => None,
         };
@@ -615,16 +637,29 @@ impl Pothi {
         Task::batch([scan, self.finish(effect)])
     }
 
-    /// Lists the vault again in the background; the listing arrives as
-    /// [`Message::Scanned`].
+    /// Lists and indexes the vault again in the background, as two jobs so
+    /// the tree updates without waiting for every note to be read. The
+    /// listing arrives as [`Message::Scanned`] and the index as
+    /// [`Message::Indexed`], under one ticket.
     fn rescan(&mut self) -> Task<Message> {
         let Some(vault) = self.vault.clone() else {
             return Task::none();
         };
         let ticket = self.explorer.start_scan();
-        in_background(move || {
-            Message::Scanned(ticket, vault.scan().map_err(|error| error.to_string()))
-        })
+        let listing = {
+            let vault = vault.clone();
+            in_background(move || {
+                Message::Scanned(ticket, vault.scan().map_err(|error| error.to_string()))
+            })
+        };
+        let index = in_background(move || {
+            let index = vault
+                .scan()
+                .ok()
+                .map(|tree| Arc::new(Index::read(&vault, &tree)));
+            Message::Indexed(ticket, index)
+        });
+        Task::batch([listing, index])
     }
 
     /// Shows `form` with its name field focused and selected, so typing

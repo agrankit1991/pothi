@@ -221,3 +221,14 @@ fn a_selected_folder_gone_from_a_scan_is_no_longer_selected() {
     assert_eq!(explorer.scanned(ticket, Ok(listing())), Ok(true));
     assert_eq!(explorer.working_folder(None), None);
 }
+
+#[test]
+fn only_the_newest_scans_ticket_is_newest() {
+    let mut explorer = explorer();
+    let older = explorer.start_scan();
+    let newer = explorer.start_scan();
+    assert!(!explorer.is_newest(older));
+    assert!(explorer.is_newest(newer));
+    explorer.reset(Tree::default());
+    assert!(!explorer.is_newest(newer));
+}

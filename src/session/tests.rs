@@ -1158,3 +1158,63 @@ fn nothing_is_read_without_a_note_or_while_other_text_is_due() {
     assert_eq!(session.finish(check.run(&vault)), None);
     assert_eq!(session.document().text(), "plan");
 }
+
+/// A vault whose `plan.md` reads "Go to [[other]], [[#Top]], [[Missing]] or
+/// [web](https://example.org)." and whose `other.md` holds "other", with
+/// `plan.md` open and the vault indexed.
+fn linked() -> (TempDir, Vault, Session, Index) {
+    let (folder, vault) = vault();
+    fs::write(
+        vault.root().join("plan.md"),
+        "Top\nGo to [[other]], [[#Top]], [[Missing]] or [web](https://example.org).",
+    )
+    .unwrap();
+    let session = with_plan(&vault);
+    let index = Index::read(&vault, &vault.scan().unwrap());
+    (folder, vault, session, index)
+}
+
+#[test]
+fn following_a_link_opens_the_note_it_points_to() {
+    let (_folder, vault, mut session, index) = linked();
+    let follow = session.follow_link(Position::new(1, 8), &index);
+    assert_eq!(settle(&mut session, &vault, follow), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+    assert_eq!(session.document().text(), "other");
+}
+
+#[test]
+fn links_to_the_same_note_to_no_note_or_off_any_link_do_nothing() {
+    let (_folder, _vault, mut session, index) = linked();
+    // [[#Top]], [[Missing]], the web link, plain text, the first line.
+    for byte in [20, 31, 48, 2] {
+        assert_eq!(
+            session.follow_link(Position::new(1, byte), &index),
+            None,
+            "byte {byte}"
+        );
+    }
+    assert_eq!(session.follow_link(Position::new(0, 1), &index), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+}
+
+#[test]
+fn following_a_link_with_unsaved_changes_asks_first() {
+    let (_folder, _vault, mut session, index) = linked();
+    session.edit(Action::Move {
+        motion: Motion::DocumentStart,
+        select: false,
+    });
+    session.edit(Action::Insert("! ".into()));
+    // The edit shifted line 0 only; the link on line 1 stays put.
+    assert_eq!(session.follow_link(Position::new(1, 8), &index), None);
+    assert_eq!(session.prompt(), Some(Prompt::UnsavedChanges));
+}
+
+#[test]
+fn nothing_is_followed_without_a_note_open() {
+    let (_folder, vault) = vault();
+    let index = Index::read(&vault, &vault.scan().unwrap());
+    let mut session = Session::new("[[plan]]");
+    assert_eq!(session.follow_link(Position::new(0, 2), &index), None);
+}

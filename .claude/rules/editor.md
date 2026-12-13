@@ -17,7 +17,7 @@ paths:
 - **`text_id` names the text, `revision` counts changes.** `History` gives each step an id never reused, and a fresh one whenever a step takes in another edit, so equal `TextId`s from one document mean equal text; the app's unsaved mark relies on this. `revision` is for caches only. The seeded test also checks that one id never names two texts.
 - `markdown` turns the whole text into one `TextStyle` per byte per line. Syntax bytes carry `markup = true`. It parses the whole document because markdown is not line-local.
 - `DisplayLine` is one line as shown, `Rendered` (syntax removed) or `Source` (syntax dimmed), with byte maps both ways. Hidden bytes map to the next shown byte.
-- `LivePreview` publishes `Action`s and changes no model state itself; the app applies them with `Document::perform`.
+- `LivePreview` publishes `Action`s and changes no model state itself; the app applies them with `Document::perform`. With `on_follow` it also publishes followed links (D33): a single click on a link in a rendered line, or a Ctrl+click on any line. The pointer is tested against the link run's rectangles (`span_bounds`, one paragraph span per display run), and the published position is the start of the link's shown text, so it always lies inside the link.
 
 ## Rules
 

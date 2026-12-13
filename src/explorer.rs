@@ -126,6 +126,12 @@ impl Explorer {
         }
     }
 
+    /// Whether `ticket` names the newest scan, so work started with it (an
+    /// index read alongside the listing) still applies.
+    pub(crate) fn is_newest(&self, ticket: ScanTicket) -> bool {
+        ticket == ScanTicket(self.last_scan)
+    }
+
     /// Starts listing the vault again; the listing to take in is the one
     /// this ticket names.
     pub(crate) fn start_scan(&mut self) -> ScanTicket {
@@ -146,7 +152,7 @@ impl Explorer {
         ticket: ScanTicket,
         listing: Result<Tree, String>,
     ) -> Result<bool, String> {
-        if ticket != ScanTicket(self.last_scan) {
+        if !self.is_newest(ticket) {
             return Ok(false);
         }
         self.tree = listing?;

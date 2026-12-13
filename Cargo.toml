@@ -16,6 +16,7 @@ members = ["crates/*", "xtask"]
 [workspace.dependencies]
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git" }
 pothi-editor = { path = "crates/pothi-editor" }
+pothi-index = { path = "crates/pothi-index" }
 pothi-markdown = { path = "crates/pothi-markdown" }
 pothi-vault = { path = "crates/pothi-vault" }
 
@@ -57,7 +58,7 @@ unused_dependencies = "deny"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 95.3
+total-floor = 95.4
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
@@ -81,6 +82,8 @@ workspace = true
 
 [dependencies]
 pothi-editor = { workspace = true }
+pothi-index = { workspace = true }
+pothi-markdown = { workspace = true }
 pothi-vault = { workspace = true }
 i18n-embed = { version = "0.16", features = [
     "fluent-system",

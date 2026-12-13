@@ -860,3 +860,33 @@ fn the_watch_reports_a_note_written_by_another_program() {
     writer.join().unwrap();
     assert!(matches!(first, Some(Message::FilesChanged)));
 }
+
+#[test]
+fn a_followed_link_opens_its_note_once_the_vault_is_indexed() {
+    let folder = notes();
+    fs::write(folder.path().join("plan.md"), "See [[old]].").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::Follow(Position::new(0, 6)));
+    assert_eq!(
+        pothi.session.note(),
+        Some(&VaultPath::new("projects/old.md").unwrap())
+    );
+    assert_eq!(pothi.session.document().text(), "old");
+}
+
+#[test]
+fn an_index_from_an_older_scan_is_dropped() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let older = pothi.explorer.start_scan();
+    let _newer = pothi.explorer.start_scan();
+    let stale = Arc::new(Index::new([(VaultPath::new("stale.md").unwrap(), "")]));
+    send(&mut pothi, Message::Indexed(older, Some(stale)));
+    assert_eq!(
+        pothi
+            .index
+            .resolve("stale", &VaultPath::new("plan.md").unwrap()),
+        None
+    );
+}
