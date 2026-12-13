@@ -3978,6 +3978,7 @@ dependencies = [
  "dirs",
  "i18n-embed",
  "i18n-embed-fl",
+ "iced_accessibility",
  "iced_test",
  "libcosmic",
  "log",

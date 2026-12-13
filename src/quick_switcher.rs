@@ -17,9 +17,26 @@ pub(crate) const SHOWN: usize = 8;
 pub(crate) struct QuickSwitcher {
     query: String,
     selected: usize,
+    /// Whether the switcher reported the press being handled as its own.
+    is_pressed_inside: bool,
 }
 
 impl QuickSwitcher {
+    /// Notes that a press landed inside the switcher. The switcher reports
+    /// each press on it before the app hears of the press itself, so
+    /// [`QuickSwitcher::press_landed_outside`] can tell the two apart.
+    pub(crate) fn pressed_inside(&mut self) {
+        self.is_pressed_inside = true;
+    }
+
+    /// Takes in a press anywhere in Pothi's window and says whether it
+    /// landed outside the switcher, which then closes, as a popup does when
+    /// clicked away from (D48). Each press is judged once: the note of a
+    /// press inside is used up here.
+    pub(crate) fn press_landed_outside(&mut self) -> bool {
+        !std::mem::take(&mut self.is_pressed_inside)
+    }
+
     /// What the user typed.
     pub(crate) fn query(&self) -> &str {
         &self.query

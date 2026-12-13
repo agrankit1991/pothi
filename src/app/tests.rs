@@ -1212,14 +1212,20 @@ fn the_switcher_needs_a_vault_opens_with_ctrl_o_and_escape_closes_it() {
 fn enter_in_the_switcher_opens_the_best_match() {
     let (_folder, mut pothi) = three_notes();
     send(&mut pothi, Message::OpenSwitcher);
-    send(&mut pothi, Message::SwitcherQuery("old".into()));
-    send(&mut pothi, Message::SwitcherSubmit);
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("old".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
     assert!(pothi.switcher.is_none());
     assert_eq!(open_note(&pothi), Some("projects/old.md"));
     // The open note needs nothing when picked again.
     send(&mut pothi, Message::OpenSwitcher);
-    send(&mut pothi, Message::SwitcherQuery("old".into()));
-    send(&mut pothi, Message::SwitcherSubmit);
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("old".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
     assert_eq!(open_note(&pothi), Some("projects/old.md"));
 }
 
@@ -1239,7 +1245,7 @@ fn the_arrow_keys_move_the_switchers_selection_and_never_the_caret() {
     let mut ui = simulator(pothi.view());
     ui.simulate([named_key(key::Named::ArrowDown)]);
     assert_eq!(ui.into_messages().count(), 0);
-    send(&mut pothi, Message::SwitcherSubmit);
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
     assert_eq!(open_note(&pothi), Some("top.md"));
 }
 
@@ -1252,8 +1258,15 @@ fn a_click_on_a_choice_opens_it() {
     let top = text_at(&mut ui, "top").expect("top is offered");
     press_at(&mut ui, top.center());
     let messages: Vec<_> = ui.into_messages().collect();
+    // The switcher reports the press as its own before the choice takes it.
     assert!(
-        matches!(messages.as_slice(), [Message::SwitcherPick(1)]),
+        matches!(
+            messages.as_slice(),
+            [
+                Message::Switcher(SwitcherEvent::PressedInside),
+                Message::Switcher(SwitcherEvent::Pick(1))
+            ]
+        ),
         "{messages:?}"
     );
     for message in messages {
@@ -1267,9 +1280,12 @@ fn a_name_no_note_has_is_asked_for_with_the_working_folder() {
     let (_folder, mut pothi) = three_notes();
     select(&mut pothi, "projects");
     send(&mut pothi, Message::OpenSwitcher);
-    send(&mut pothi, Message::SwitcherQuery("Fresh idea".into()));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("Fresh idea".into())),
+    );
     assert!(dialog_shows(&pothi, "Create \u{2068}Fresh idea\u{2069}"));
-    send(&mut pothi, Message::SwitcherSubmit);
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
     assert!(pothi.switcher.is_none());
     assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
     assert_eq!(pothi.form.as_ref().map(FileForm::name), Some("Fresh idea"));
@@ -1280,10 +1296,13 @@ fn a_name_no_note_has_is_asked_for_with_the_working_folder() {
 fn with_no_choices_the_switcher_says_so_and_stays_open() {
     let (_folder, mut pothi) = three_notes();
     send(&mut pothi, Message::OpenSwitcher);
-    send(&mut pothi, Message::SwitcherQuery("zzz/".into()));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("zzz/".into())),
+    );
     assert!(dialog_shows(&pothi, "No note matches."));
-    send(&mut pothi, Message::SwitcherSubmit);
-    send(&mut pothi, Message::SwitcherPick(4));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Pick(4)));
     assert!(pothi.switcher.is_some());
     assert_eq!(open_note(&pothi), Some("plan.md"));
 }
@@ -1940,4 +1959,77 @@ fn with_a_window_the_rows_menus_belong_to_it() {
     pothi.core.set_main_window_id(Some(window::Id::unique()));
     let mut ui = tree(&pothi);
     assert!(text_at(&mut ui, "plan").is_some());
+}
+
+#[test]
+fn a_press_outside_the_switcher_closes_it_and_one_inside_keeps_it() {
+    let (_folder, mut pothi) = three_notes();
+    send(&mut pothi, Message::OpenSwitcher);
+    // The switcher reports a press on it before the window's listener does.
+    send(&mut pothi, Message::Switcher(SwitcherEvent::PressedInside));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Pressed));
+    assert!(pothi.switcher.is_some());
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Pressed));
+    assert!(pothi.switcher.is_none());
+    // With the switcher closed, presses change nothing.
+    send(&mut pothi, Message::Switcher(SwitcherEvent::PressedInside));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Pressed));
+    assert!(pothi.switcher.is_none());
+}
+
+#[test]
+fn the_switcher_reports_a_press_inside_it() {
+    let (_folder, mut pothi) = three_notes();
+    send(&mut pothi, Message::OpenSwitcher);
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("zzz/".into())),
+    );
+    let mut ui = simulator(pothi.dialog().expect("the switcher shows"));
+    let bounds = text_at(&mut ui, "No note matches.").expect("the message shows");
+    press_at(&mut ui, bounds.center());
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Switcher(SwitcherEvent::PressedInside)]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn presses_are_watched_only_while_the_switcher_shows() {
+    let (_folder, mut pothi) = three_notes();
+    let resting = subscription_sources(&pothi);
+    send(&mut pothi, Message::OpenSwitcher);
+    assert_eq!(subscription_sources(&pothi), resting + 1);
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert_eq!(subscription_sources(&pothi), resting);
+}
+
+#[test]
+fn every_press_and_touch_is_reported_and_nothing_else() {
+    let id = window::Id::unique();
+    let position = Point::new(1.0, 1.0);
+    for event in [
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        Event::Touch(cosmic::iced::touch::Event::FingerPressed {
+            id: cosmic::iced::touch::Finger(0),
+            position,
+        }),
+    ] {
+        assert!(matches!(
+            pointer_press(event, event::Status::Captured, id),
+            Some(Message::Switcher(SwitcherEvent::Pressed))
+        ));
+    }
+    for event in [
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::CursorMoved { position }),
+    ] {
+        assert!(pointer_press(event, event::Status::Ignored, id).is_none());
+    }
 }

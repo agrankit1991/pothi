@@ -145,3 +145,13 @@ fn the_selection_moves_round_the_choices_and_resets_on_typing() {
     assert_eq!(switcher.query(), "x");
     assert_eq!(switcher.selected(3), Some(0));
 }
+
+#[test]
+fn a_press_is_outside_unless_the_switcher_reported_it_first() {
+    let mut switcher = QuickSwitcher::default();
+    assert!(switcher.press_landed_outside());
+    switcher.pressed_inside();
+    assert!(!switcher.press_landed_outside());
+    // The report covers one press only.
+    assert!(switcher.press_landed_outside());
+}

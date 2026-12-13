@@ -22,6 +22,7 @@ mod link_suggestions;
 mod navigation_history;
 mod note_lookup;
 mod note_status;
+mod press_sensor;
 mod quick_switcher;
 mod recent_notes;
 mod session;

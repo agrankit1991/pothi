@@ -18,6 +18,7 @@ use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
 use crate::note_lookup::Scope;
 use crate::note_status::NoteStatus;
+use crate::press_sensor::press_sensor;
 use crate::quick_switcher::QuickSwitcher;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
@@ -148,6 +149,22 @@ pub(crate) enum TreeDrag {
     Dropped(Position),
 }
 
+/// What happens to the quick switcher while it shows.
+#[derive(Debug, Clone)]
+pub(crate) enum SwitcherEvent {
+    /// The user typed in the switcher.
+    Query(String),
+    /// The user pressed Enter: go to the selected choice.
+    Submit,
+    /// The user clicked the choice at this place.
+    Pick(usize),
+    /// A press landed inside the switcher (D48).
+    PressedInside,
+    /// A mouse button or a touch went down anywhere in the window; one the
+    /// switcher did not report as its own closes it (D48).
+    Pressed,
+}
+
 /// Everything that changes Pothi's state.
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -186,13 +203,8 @@ pub(crate) enum Message {
     ShowContext(bool),
     /// Show the quick switcher.
     OpenSwitcher,
-    /// The user typed in the quick switcher.
-    SwitcherQuery(String),
-    /// The user pressed Enter in the quick switcher: go to the selected
-    /// choice.
-    SwitcherSubmit,
-    /// The user clicked the quick switcher's choice at this place.
-    SwitcherPick(usize),
+    /// Something happened to the quick switcher while it shows.
+    Switcher(SwitcherEvent),
     /// Ask for a new note, in the folder the user is working in.
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
@@ -419,6 +431,11 @@ impl cosmic::Application for Pothi {
             .session
             .is_dirty()
             .then(|| cosmic::iced::time::every(AUTOSAVE_TICK).map(|_| Message::AutosaveTick));
+        // Presses are watched only while the switcher shows, to close it on
+        // one outside it (D48).
+        let presses = self
+            .shows_switcher()
+            .then(|| event::listen_with(pointer_press));
         // The pointer is followed only while a note in the tree is pressed.
         let pointer = self
             .link_drag
@@ -433,6 +450,7 @@ impl cosmic::Application for Pothi {
             .into_iter()
             .chain(watch)
             .chain(autosave)
+            .chain(presses)
             .chain(pointer),
         )
     }
@@ -484,14 +502,7 @@ impl cosmic::Application for Pothi {
             Message::Key(event) => return self.key_pressed(&event),
             Message::FolderChosen(None) | Message::ShownInFolder(Ok(())) => None,
             Message::OpenSwitcher => return self.open_switcher(),
-            Message::SwitcherQuery(query) => {
-                if let Some(switcher) = &mut self.switcher {
-                    switcher.set_query(query);
-                }
-                None
-            }
-            Message::SwitcherSubmit => return self.switcher_pick(None),
-            Message::SwitcherPick(index) => return self.switcher_pick(Some(index)),
+            Message::Switcher(event) => return self.follow_switcher(event),
             Message::NewNote => {
                 let folder = self.explorer.working_folder(self.session.note());
                 return self.open_form(FileForm::new_note(folder));
@@ -1108,6 +1119,32 @@ impl Pothi {
 
     /// Shows the quick switcher with its field focused, over no other
     /// dialog. Without a vault there are no notes to find.
+    /// Applies what happened to the quick switcher. Events for a switcher
+    /// already closed change nothing.
+    fn follow_switcher(&mut self, event: SwitcherEvent) -> Task<Message> {
+        let Some(switcher) = &mut self.switcher else {
+            return Task::none();
+        };
+        match event {
+            SwitcherEvent::Query(query) => switcher.set_query(query),
+            SwitcherEvent::Submit => return self.switcher_pick(None),
+            SwitcherEvent::Pick(index) => return self.switcher_pick(Some(index)),
+            SwitcherEvent::PressedInside => switcher.pressed_inside(),
+            SwitcherEvent::Pressed => {
+                if switcher.press_landed_outside() {
+                    self.switcher = None;
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Whether the quick switcher is the dialog showing: a question or the
+    /// file dialog shows over it.
+    fn shows_switcher(&self) -> bool {
+        self.switcher.is_some() && self.session.prompt().is_none() && self.form.is_none()
+    }
+
     fn open_switcher(&mut self) -> Task<Message> {
         if self.vault.is_none() || self.dialog().is_some() {
             return Task::none();
@@ -1159,8 +1196,8 @@ impl Pothi {
         let selected = switcher.selected(choices.len());
         let field = text_input(fl!("switcher-placeholder"), switcher.query())
             .id(switcher_field())
-            .on_input(Message::SwitcherQuery)
-            .on_submit(|_| Message::SwitcherSubmit);
+            .on_input(|query| Message::Switcher(SwitcherEvent::Query(query)))
+            .on_submit(|_| Message::Switcher(SwitcherEvent::Submit));
         let list: Element<'a, Message> = if choices.is_empty() {
             text::body(fl!("switcher-none")).into()
         } else {
@@ -1182,14 +1219,14 @@ impl Pothi {
                 list = list.add(
                     list::button(cosmic::iced::widget::Column::with_children(lines).spacing(2))
                         .selected(Some(index) == selected)
-                        .on_press(Message::SwitcherPick(index)),
+                        .on_press(Message::Switcher(SwitcherEvent::Pick(index))),
                 );
             }
             list.into()
         };
-        widget::dialog()
-            .control(cosmic::iced::widget::column![field, list].spacing(12))
-            .into()
+        let dialog =
+            widget::dialog().control(cosmic::iced::widget::column![field, list].spacing(12));
+        press_sensor(dialog, Message::Switcher(SwitcherEvent::PressedInside)).into()
     }
 
     /// Lists and indexes the vault again in the background, as two jobs so
@@ -1459,6 +1496,20 @@ fn mouse_navigation(event: Event, _: event::Status, _: window::Id) -> Option<Mes
         }
         _ => None,
     }
+}
+
+/// Reports a press of any mouse button, or a touch, anywhere in the window.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "event::listen_with takes a fn that receives the event by value"
+)]
+fn pointer_press(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(cosmic::iced::touch::Event::FingerPressed { .. })
+    )
+    .then_some(Message::Switcher(SwitcherEvent::Pressed))
 }
 
 /// The file dialog's name field, named so it can take the focus.
