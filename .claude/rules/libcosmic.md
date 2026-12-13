@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-13 (the context drawer).
+> - **Last updated:** 2026-12-13 (overlays, simulator typing).
 
 ## Dependency
 
@@ -37,7 +37,7 @@ paths:
 
 - **`iced_test` works with libcosmic.** It is in the fork; take it as a dev-dependency from the libcosmic git URL (`iced_test = { git = "https://github.com/pop-os/libcosmic.git" }`) so it resolves to the same commit and shares iced's types. `cosmic::Theme` and `cosmic::Renderer` meet its bounds.
 - Build with `Simulator::with_size(cosmic::iced::Settings::default(), size, element)`; `iced_test::simulator::Settings` is private. It renders with tiny-skia; `ICED_TEST_BACKEND` picks another backend.
-- Its helpers send key events without modifiers; build `keyboard::Event::KeyPressed` by hand for Ctrl or Shift. Its clipboard is null: copy writes nowhere, paste reads nothing.
+- Its helpers send key events without modifiers; build `keyboard::Event::KeyPressed` by hand for Ctrl or Shift. A hand-built press with `text: None` types nothing (the key map inserts the event's text), so type with `ui.typewrite(..)`. One `Simulator` keeps its widget state across `simulate` calls while its element stays the same. Its clipboard is null: copy writes nowhere, paste reads nothing.
 - `snapshot(&theme)` renders at 2x scale; `matches_image(path)` writes the PNG (named with the renderer, such as `-tiny-skia.png`) when the file is missing, otherwise compares.
 - **The active theme is a crate-private global** (`cosmic::theme::active()`), set only by the app runtime. Headless code always sees the default dark theme and cannot switch it.
 - `cosmic::Core::default()` builds an app without a window, so `Application::init`, `update` and `view` are testable.
@@ -74,6 +74,7 @@ paths:
 
 ## Widgets
 
+- **Overlays** (a list over other content, such as the editor's suggestions): `Widget::overlay(&mut self, tree, layout, renderer, viewport, translation)` returns `Some(overlay::Element::new(Box::new(..)))` of a type implementing `overlay::Overlay<Message, cosmic::Theme, cosmic::Renderer>`. Its `layout(renderer, bounds)` gets the whole window's size and places its node with `layout::Node::new(size).move_to(point)`, in window coordinates: add `translation` to the widget's own positions. Its `update` sees events before the widgets under it; `shell.capture_event()` keeps a click on it from reaching them. Text is drawn with `renderer.fill_text(text::Text { .., ellipsize: text::Ellipsize::End(text::EllipsizeHeightLimit::Lines(1)) }, point, color, clip)`, where `point` is the corner the alignments name (`align_x: Right` puts the text's right edge at `point.x`). Theme colours for a popup: `bg_component_color()`, `on_bg_component_color()`, `bg_divider()`. Checked 2026-12-13 in `runtime/src/user_interface.rs` and the renderers' `text.rs`.
 - `Widget::layout` gets `&mut Tree`, so shaping and caches belong there; `draw` gets `&Tree` only. `update` can mutate state but layout reruns only after a message or `shell.invalidate_layout()`.
 - IME: answer `Event::Window(RedrawRequested)` with `shell.request_input_method(InputMethod::Enabled { cursor, purpose, preedit })`; the toolkit draws the preedit itself. Handle `input_method::Event::{Opened, Preedit, Commit, Closed}`.
 - `cosmic::Element<'a, Message>` is `iced::Element<'a, Message, cosmic::Theme, cosmic::Renderer>`; implement `Widget<Message, cosmic::Theme, cosmic::Renderer>`.

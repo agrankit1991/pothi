@@ -1204,3 +1204,80 @@ fn with_no_choices_the_switcher_says_so_and_stays_open() {
     assert!(pothi.switcher.is_some());
     assert_eq!(open_note(&pothi), Some("plan.md"));
 }
+
+/// The labels of the notes offered while a link is typed.
+fn offered(pothi: &Pothi) -> Vec<String> {
+    pothi
+        .links
+        .items(pothi.session.document())
+        .iter()
+        .map(|item| item.label.clone())
+        .collect()
+}
+
+/// Types `text` one character at a time, as the editor sends it.
+fn type_each(pothi: &mut Pothi, text: &str) {
+    for character in text.chars() {
+        type_text(pothi, &character.to_string());
+    }
+}
+
+#[test]
+fn typing_a_link_offers_notes_and_a_pick_writes_the_shortest_link() {
+    let folder = notes();
+    fs::write(folder.path().join("plan.md"), "").unwrap();
+    fs::write(folder.path().join("projects/plan.md"), "").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    type_each(&mut pothi, "See [[");
+    // Nothing typed yet: every note but the open one, by path.
+    assert_eq!(offered(&pothi), ["plan", "plan"]);
+    type_each(&mut pothi, "pla");
+    // projects/plan.md sits beside the open note, so its name alone reaches
+    // it; the vault's top plan.md takes a path from the top's folder.
+    let at_top = pothi.links.note(0).cloned();
+    assert_eq!(at_top, Some(VaultPath::new("plan.md").unwrap()));
+    send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(0)));
+    assert_eq!(pothi.session.document().text(), "See [[../plan]]old");
+    assert_eq!(offered(&pothi), Vec::<String>::new());
+}
+
+#[test]
+fn a_pick_of_a_uniquely_named_note_writes_its_name_alone() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    type_each(&mut pothi, "[[ol");
+    assert_eq!(offered(&pothi), ["old"]);
+    send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(0)));
+    assert_eq!(pothi.session.document().text(), "[[old]]plan");
+}
+
+#[test]
+fn dismissed_suggestions_stay_away_and_another_note_shows_none() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    type_each(&mut pothi, "[[o");
+    assert_eq!(offered(&pothi), ["old"]);
+    send(&mut pothi, Message::Suggestion(SuggestionEvent::Dismissed));
+    type_each(&mut pothi, "l");
+    assert_eq!(offered(&pothi), Vec::<String>::new());
+    send(&mut pothi, Message::Edit(Action::Insert("]] [[o".into())));
+    assert_eq!(offered(&pothi), ["old"]);
+    // Opening another note leaves the suggestions behind with the old text.
+    send(&mut pothi, Message::Save);
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    assert_eq!(offered(&pothi), Vec::<String>::new());
+}
+
+#[test]
+fn a_pick_with_nothing_offered_there_changes_nothing() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(3)));
+    assert_eq!(pothi.session.document().text(), "plan");
+}

@@ -11,6 +11,7 @@ use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::note_lookup::Scope;
 use crate::note_status::NoteStatus;
 use crate::quick_switcher::QuickSwitcher;
@@ -25,7 +26,7 @@ use cosmic::widget::{
     self, ContextDrawer, button, context_drawer, icon, list, menu, nav_bar, text, text_input,
     tooltip,
 };
-use pothi_editor::{Action, Position, live_preview};
+use pothi_editor::{Action, Position, SuggestionEvent, live_preview};
 use pothi_index::Index;
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
@@ -75,6 +76,8 @@ pub(crate) struct Pothi {
     index: Arc<Index>,
     /// The quick switcher, while it shows.
     switcher: Option<QuickSwitcher>,
+    /// The notes offered while a link is typed in the open note.
+    links: LinkSuggestions,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -104,6 +107,8 @@ impl menu::Action for EntryAction {
 pub(crate) enum Message {
     /// An edit the editor requested.
     Edit(Action),
+    /// The user picked or dismissed a note offered while typing a link.
+    Suggestion(SuggestionEvent),
     /// Save the open note.
     Save,
     /// The user answered the current prompt.
@@ -192,6 +197,7 @@ impl cosmic::Application for Pothi {
             menu_entry: None,
             index: Arc::default(),
             switcher: None,
+            links: LinkSuggestions::default(),
         };
         let work = flags
             .path
@@ -380,6 +386,10 @@ impl cosmic::Application for Pothi {
         let editor = live_preview(self.session.document())
             .on_action(Message::Edit)
             .on_follow(Message::Follow)
+            .suggestions(
+                self.links.items(self.session.document()),
+                Message::Suggestion,
+            )
             .covered(self.dialog().is_some());
         match self.session.error() {
             Some(error) => cosmic::iced::widget::column![
@@ -394,7 +404,11 @@ impl cosmic::Application for Pothi {
     fn update(&mut self, message: Message) -> Task<Message> {
         let effect = match message {
             Message::Edit(action) => {
-                self.session.edit(action);
+                self.edit(action);
+                None
+            }
+            Message::Suggestion(event) => {
+                self.suggestion(event);
                 None
             }
             Message::Save => self.session.save(),
@@ -430,19 +444,7 @@ impl cosmic::Application for Pothi {
                 }
                 None
             }
-            Message::FormSubmit => {
-                let change = self
-                    .form
-                    .as_ref()
-                    .and_then(|form| form.change(self.explorer.tree()));
-                match change {
-                    Some(change) => {
-                        self.form = None;
-                        self.session.change_files(change)
-                    }
-                    None => None,
-                }
-            }
+            Message::FormSubmit => self.submit_form(),
             Message::FormCancel => {
                 self.form = None;
                 None
@@ -772,6 +774,52 @@ impl Pothi {
             );
         }
         notes.into()
+    }
+
+    /// Submits the file dialog: closes it and makes the change it describes,
+    /// or keeps it open while its name or folder can't be used (it says why).
+    fn submit_form(&mut self) -> Option<Effect> {
+        let change = self
+            .form
+            .as_ref()
+            .and_then(|form| form.change(self.explorer.tree()))?;
+        self.form = None;
+        self.session.change_files(change)
+    }
+
+    /// Applies an edit from the editor, then brings the link suggestions up
+    /// to date: typing in a link offers notes for it (D38).
+    fn edit(&mut self, action: Action) {
+        let revision = self.session.document().revision();
+        self.session.edit(action);
+        let typed = self.session.document().revision() != revision;
+        let scope = Scope {
+            tree: self.explorer.tree(),
+            recent: self.session.recent_notes(),
+            open: self.session.note(),
+        };
+        self.links.update(self.session.document(), typed, scope);
+    }
+
+    /// Carries out the user's answer to the link suggestions: a pick writes
+    /// the shortest link that names only that note from the open one
+    /// (`Index::link_target`, D38); a dismissal hides them for this link.
+    fn suggestion(&mut self, event: SuggestionEvent) {
+        match event {
+            SuggestionEvent::Dismissed => self.links.dismiss(self.session.document()),
+            SuggestionEvent::Picked(index) => {
+                let target = self
+                    .session
+                    .note()
+                    .zip(self.links.note(index))
+                    .map(|(from, note)| self.index.link_target(note, from));
+                let actions =
+                    target.and_then(|target| completion(self.session.document(), &target));
+                for action in actions.into_iter().flatten() {
+                    self.edit(action);
+                }
+            }
+        }
     }
 
     /// Follows the link at `position` in the open note: opens its note, or
