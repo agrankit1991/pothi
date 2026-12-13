@@ -37,6 +37,17 @@ use pothi_vault::{Note, Vault, VaultError, VaultPath, Version};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+/// How the open note stands against the disk, for the status bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveState {
+    /// The note on disk holds the text shown.
+    Saved,
+    /// The text shown has changes the note on disk lacks.
+    Unsaved,
+    /// A save of the open note is on its way to disk.
+    Saving,
+}
+
 /// Something the user asked for that replaces the text in the editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Intent {
@@ -387,6 +398,25 @@ impl Session {
     /// The open note, if the text belongs to one.
     pub(crate) fn note(&self) -> Option<&VaultPath> {
         self.note.as_ref().map(|note| &note.path)
+    }
+
+    /// How the open note stands against the disk; `None` with no note open.
+    /// A save on its way shows as saving even when the text changed after
+    /// it started, since that save is what the user waits for.
+    pub(crate) fn save_state(&self) -> Option<SaveState> {
+        self.note.as_ref()?;
+        Some(
+            if self
+                .writing
+                .is_some_and(|write| write.is_save && write.applies)
+            {
+                SaveState::Saving
+            } else if self.has_unsaved_text() {
+                SaveState::Unsaved
+            } else {
+                SaveState::Saved
+            },
+        )
     }
 
     /// Whether the open note has changes that are not on disk. Undoing

@@ -11,13 +11,14 @@ use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::note_status::NoteStatus;
 use crate::quick_switcher::{QuickSwitcher, Sources};
-use crate::session::{Answer, Effect, Intent, Outcome, Prompt, Session, Ticket};
+use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
-use cosmic::iced::{Subscription, stream, window};
+use cosmic::iced::{Alignment, Length, Subscription, stream, window};
 use cosmic::prelude::*;
 use cosmic::widget::{
     self, ContextDrawer, button, context_drawer, icon, list, menu, nav_bar, text, text_input,
@@ -121,10 +122,11 @@ pub(crate) enum Message {
     Indexed(ScanTicket, Option<Arc<Index>>),
     /// The user followed the link at this position in the open note.
     Follow(Position),
-    /// The user picked a note in a list (the backlinks panel) to open.
+    /// The user picked a note in a list (the Context panel's backlinks) to
+    /// open.
     OpenNote(VaultPath),
-    /// Show (`true`) or hide the backlinks panel.
-    ShowBacklinks(bool),
+    /// Show (`true`) or hide the Context panel.
+    ShowContext(bool),
     /// Show the quick switcher.
     OpenSwitcher,
     /// The user typed in the quick switcher.
@@ -175,8 +177,8 @@ impl cosmic::Application for Pothi {
     }
 
     fn init(mut core: Core, flags: Flags) -> (Self, Task<Message>) {
-        // The backlinks panel docks beside the note (D35), so reading a
-        // note and its backlinks side by side never hides text.
+        // The Context panel docks beside the note (D35), so reading a note
+        // and its backlinks side by side never hides text.
         core.window.context_is_overlay = false;
         let mut pothi = Self {
             core,
@@ -216,25 +218,54 @@ impl cosmic::Application for Pothi {
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
-        let shown = self.core.show_context();
-        let backlinks = button::icon(icon::from_name("insert-link-symbolic"))
-            .selected(shown)
-            .on_press_maybe(
-                self.vault
-                    .is_some()
-                    .then_some(Message::ShowBacklinks(!shown)),
-            );
         let save = button::icon(icon::from_name("document-save-symbolic"))
             .on_press_maybe(self.session.is_dirty().then_some(Message::Save));
-        vec![
-            with_tooltip(backlinks, fl!("backlinks")),
-            with_tooltip(save, fl!("save")),
-        ]
+        vec![with_tooltip(save, fl!("save"))]
     }
 
     fn context_drawer(&self) -> ContextDrawer<'_, Message> {
-        context_drawer(self.backlinks_panel(), Message::ShowBacklinks(false))
-            .title(fl!("backlinks"))
+        context_drawer(self.context_panel(), Message::ShowContext(false))
+            .title(fl!("context-panel"))
+    }
+
+    /// The status bar (D37): the open note's save state on the left; the
+    /// caret's place, the word count and the Context panel's button, which
+    /// shows how many notes link to the open one, on the right.
+    fn footer(&self) -> Option<Element<'_, Message>> {
+        let status = NoteStatus::of(&self.session);
+        let save = status.save.map_or_else(String::new, |save| match save {
+            SaveState::Saved => fl!("saved"),
+            SaveState::Unsaved => fl!("unsaved"),
+            SaveState::Saving => fl!("saving"),
+        });
+        let words = if status.counts_selection {
+            fl!("selected-words", count = status.words)
+        } else {
+            fl!("word-count", count = status.words)
+        };
+        let caret = fl!("caret-place", line = status.line, column = status.column);
+        let mut bar = cosmic::iced::widget::row![
+            text::caption(save),
+            cosmic::iced::widget::space().width(Length::Fill),
+            text::caption(caret),
+            text::caption(words),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center);
+        if self.vault.is_some() {
+            let label = self.session.note().map_or_else(
+                || fl!("context-panel"),
+                |note| fl!("backlink-count", count = self.linking_notes(note)),
+            );
+            let shown = self.core.show_context();
+            bar = bar.push(
+                button::icon(icon::from_name("insert-link-symbolic"))
+                    .label(label)
+                    .selected(shown)
+                    .on_press(Message::ShowContext(!shown)),
+            );
+        }
+        Some(bar.into())
     }
 
     fn nav_model(&self) -> Option<&nav_bar::Model> {
@@ -439,7 +470,7 @@ impl cosmic::Application for Pothi {
             }
             Message::Follow(position) => return self.follow(position),
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
-            Message::ShowBacklinks(show) => {
+            Message::ShowContext(show) => {
                 self.core.set_show_context(show);
                 None
             }
@@ -691,11 +722,27 @@ impl Pothi {
         Task::batch([scan, self.finish(effect)])
     }
 
-    /// The backlinks panel's content: each note that links to the open
-    /// note, with the line every such link sits on, as a button that opens
-    /// it. The index is read in the background, so a note's newest links
-    /// show once the reading that follows a change lands.
-    fn backlinks_panel(&self) -> Element<'_, Message> {
+    /// The Context panel's content: what Pothi knows around the open note,
+    /// in sections. Its one section is the note's backlinks.
+    fn context_panel(&self) -> Element<'_, Message> {
+        cosmic::iced::widget::column![text::heading(fl!("backlinks")), self.backlinks_section()]
+            .spacing(12)
+            .into()
+    }
+
+    /// How many notes link to `note`, for the status bar.
+    fn linking_notes(&self, note: &VaultPath) -> usize {
+        self.index
+            .backlinks(note)
+            .chunk_by(|one, other| one.from == other.from)
+            .count()
+    }
+
+    /// The backlinks section: each note that links to the open note, with
+    /// the line every such link sits on, as a button that opens it. The
+    /// index is read in the background, so a note's newest links show once
+    /// the reading that follows a change lands.
+    fn backlinks_section(&self) -> Element<'_, Message> {
         let Some(note) = self.session.note() else {
             return text::body(fl!("backlinks-no-note")).into();
         };

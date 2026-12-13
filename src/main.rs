@@ -13,6 +13,7 @@ mod file_change;
 mod file_form;
 mod fuzzy_match;
 mod i18n;
+mod note_status;
 mod quick_switcher;
 mod recent_notes;
 mod session;

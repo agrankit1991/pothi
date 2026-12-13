@@ -358,10 +358,10 @@ fn the_header_buttons_open_a_folder_and_save() {
         matches!(messages.as_slice(), [Message::NewFolder]),
         "{messages:?}"
     );
-    // Save, after the backlinks button, is disabled while the note is clean.
-    assert!(click_button(pothi.header_end(), 1).is_empty());
+    // Save is disabled while the note is clean.
+    assert!(click_button(pothi.header_end(), 0).is_empty());
     type_text(&mut pothi, "x");
-    let messages = click_button(pothi.header_end(), 1);
+    let messages = click_button(pothi.header_end(), 0);
     assert!(
         matches!(messages.as_slice(), [Message::Save]),
         "{messages:?}"
@@ -926,28 +926,86 @@ fn following_with_no_note_open_does_nothing() {
 }
 
 #[test]
-fn the_backlinks_panel_docks_and_the_header_toggles_it() {
+fn the_context_panel_docks_and_the_status_bar_toggles_it() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
     assert!(!pothi.core.window.context_is_overlay);
     assert!(pothi.context_drawer().is_enabled());
     assert!(!pothi.core.show_context());
     for shown in [true, false] {
-        let messages = click_button(pothi.header_end(), 0);
+        let messages = click_in_footer(&pothi, "Context");
         assert!(
-            matches!(messages.as_slice(), [Message::ShowBacklinks(show)] if *show == shown),
+            matches!(messages.as_slice(), [Message::ShowContext(show)] if *show == shown),
             "{messages:?}"
         );
-        send(&mut pothi, Message::ShowBacklinks(shown));
+        send(&mut pothi, Message::ShowContext(shown));
         assert_eq!(pothi.core.show_context(), shown);
     }
 }
 
+/// Clicks `label` in the status bar and returns what it published.
+fn click_in_footer(pothi: &Pothi, label: &str) -> Vec<Message> {
+    let mut ui = simulator(pothi.footer().expect("the status bar shows"));
+    let bounds = text_at(&mut ui, label).unwrap_or_else(|| panic!("{label} is shown"));
+    press_at(&mut ui, bounds.center());
+    ui.into_messages().collect()
+}
+
+/// Whether the status bar holds `wanted` as plain text.
+fn footer_shows(pothi: &Pothi, wanted: &str) -> bool {
+    text_at(
+        &mut simulator(pothi.footer().expect("the status bar shows")),
+        wanted,
+    )
+    .is_some()
+}
+
 #[test]
-fn without_a_vault_backlinks_are_off_and_the_panel_asks_for_a_note() {
+fn the_status_bar_tells_the_save_state_caret_words_and_backlinks() {
+    let folder = notes();
+    fs::write(folder.path().join("top.md"), "See [[plan]].").unwrap();
+    fs::write(folder.path().join("plan.md"), "One two\nthree").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    for shown in [
+        "Saved",
+        "Ln \u{2068}1\u{2069}, Col \u{2068}1\u{2069}",
+        "\u{2068}3\u{2069} words",
+        "\u{2068}1\u{2069} backlink",
+    ] {
+        assert!(footer_shows(&pothi, shown), "{shown} is shown");
+    }
+    type_text(&mut pothi, "x");
+    send(
+        &mut pothi,
+        Message::Edit(Action::Move {
+            motion: pothi_editor::Motion::LineEnd,
+            select: true,
+        }),
+    );
+    for shown in [
+        "Unsaved changes",
+        "Ln \u{2068}1\u{2069}, Col \u{2068}9\u{2069}",
+        "\u{2068}2\u{2069} words selected",
+    ] {
+        assert!(footer_shows(&pothi, shown), "{shown} is shown");
+    }
+    let messages = click_in_footer(&pothi, "\u{2068}1\u{2069} backlink");
+    assert!(
+        matches!(messages.as_slice(), [Message::ShowContext(true)]),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn without_a_vault_the_context_panel_is_off_and_asks_for_a_note() {
     let pothi = start(None);
-    assert!(click_button(pothi.header_end(), 0).is_empty());
-    let mut ui = simulator(pothi.backlinks_panel());
+    assert!(!footer_shows(&pothi, "Context"));
+    assert!(footer_shows(
+        &pothi,
+        "Ln \u{2068}1\u{2069}, Col \u{2068}1\u{2069}"
+    ));
+    let mut ui = simulator(pothi.context_panel());
     assert!(text_at(&mut ui, "Open a note to see which notes link to it.").is_some());
 }
 
@@ -956,7 +1014,7 @@ fn a_note_nothing_links_to_says_so() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
     select(&mut pothi, "plan");
-    let mut ui = simulator(pothi.backlinks_panel());
+    let mut ui = simulator(pothi.context_panel());
     assert!(text_at(&mut ui, "No other note links here.").is_some());
 }
 
@@ -971,7 +1029,7 @@ fn the_backlinks_panel_lists_each_linking_note_and_a_click_opens_it() {
     fs::write(folder.path().join("top.md"), "[[plan]]").unwrap();
     let mut pothi = start(Some(folder.path().to_path_buf()));
     select(&mut pothi, "plan");
-    let mut ui = simulator(pothi.backlinks_panel());
+    let mut ui = simulator(pothi.context_panel());
     for line in [
         "old",
         "projects",

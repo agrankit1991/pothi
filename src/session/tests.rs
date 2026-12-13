@@ -1209,3 +1209,17 @@ fn opening_a_vault_starts_the_recent_notes_over() {
     assert!(session.vault_opened(ticket, Ok(())));
     assert_eq!(recent(&session), [] as [&str; 0]);
 }
+
+#[test]
+fn the_save_state_follows_edits_and_saves() {
+    let (_folder, vault) = vault();
+    assert_eq!(Session::new("welcome").save_state(), None);
+    let mut session = with_plan(&vault);
+    assert_eq!(session.save_state(), Some(SaveState::Saved));
+    type_text(&mut session, "!");
+    assert_eq!(session.save_state(), Some(SaveState::Unsaved));
+    let save = session.save();
+    assert_eq!(session.save_state(), Some(SaveState::Saving));
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(session.save_state(), Some(SaveState::Saved));
+}

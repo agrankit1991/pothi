@@ -60,3 +60,20 @@ find-note = Find a note
 switcher-placeholder = Type a few letters of a note's name
 switcher-create = Create { $name }
 switcher-none = No note matches.
+context-panel = Context
+saved = Saved
+unsaved = Unsaved changes
+saving = Saving
+caret-place = Ln { $line }, Col { $column }
+word-count = { $count ->
+    [one] { $count } word
+   *[other] { $count } words
+}
+selected-words = { $count ->
+    [one] { $count } word selected
+   *[other] { $count } words selected
+}
+backlink-count = { $count ->
+    [one] { $count } backlink
+   *[other] { $count } backlinks
+}
