@@ -65,6 +65,9 @@ pub enum VaultError {
     /// The note's bytes are not UTF-8 text.
     #[error("{0} is not UTF-8 text")]
     NotText(String),
+    /// The image is larger than Pothi reads (`MAX_IMAGE_BYTES`).
+    #[error("{0} is too large to show")]
+    TooLarge(String),
     /// The operating system refused to watch the vault for changes.
     #[error("changes made outside Pothi won't show: {0}")]
     Watch(String),

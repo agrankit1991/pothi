@@ -82,9 +82,79 @@ fn scanning_lists_folders_and_notes_and_leaves_out_the_rest() {
             ("projects", EntryKind::Folder),
             ("projects/archive", EntryKind::Folder),
             ("projects/archive/old.md", EntryKind::Note),
+            ("projects/image.png", EntryKind::Image),
             ("plan.md", EntryKind::Note),
         ]
     );
+}
+
+#[test]
+fn images_are_listed_with_notes_and_other_files_are_left_out() {
+    let (_folder, vault) = vault();
+    for name in [
+        "b.PNG", "a.jpg", "c.jpeg", "d.webp", "e.bmp", "f.svg", "g.gif", "h.txt", "i.pdf",
+    ] {
+        put(&vault, name, "");
+    }
+    put(&vault, "note.md", "");
+    let tree = vault.scan().unwrap();
+    let listed: Vec<(&str, EntryKind)> = tree
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.kind))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("a.jpg", EntryKind::Image),
+            ("b.PNG", EntryKind::Image),
+            ("c.jpeg", EntryKind::Image),
+            ("d.webp", EntryKind::Image),
+            ("e.bmp", EntryKind::Image),
+            ("note.md", EntryKind::Note),
+        ]
+    );
+}
+
+#[test]
+fn an_image_is_read_whole_inside_the_vault_and_within_its_size() {
+    let (outside, other) = vault();
+    put(&other, "secret.png", "secret");
+    let (_folder, vault) = vault();
+    fs::create_dir(vault.root().join("pics")).unwrap();
+    fs::write(
+        vault.root().join("pics/a.png"),
+        [0x89, b'P', b'N', b'G', 0xff],
+    )
+    .unwrap();
+    assert_eq!(
+        vault.read_image(&path("pics/a.png")).unwrap(),
+        [0x89, b'P', b'N', b'G', 0xff]
+    );
+    assert!(matches!(
+        vault.read_image(&path("missing.png")),
+        Err(VaultError::Io { .. })
+    ));
+    assert!(matches!(
+        vault.read_image(&path("pics")),
+        Err(VaultError::NotAFile(_))
+    ));
+    symlink(
+        outside.path().join("secret.png"),
+        vault.root().join("escape.png"),
+    )
+    .unwrap();
+    assert!(matches!(
+        vault.read_image(&path("escape.png")),
+        Err(VaultError::OutsideVault(_))
+    ));
+
+    // A sparse file: its length passes the limit without using the disk.
+    let huge = File::create(vault.root().join("huge.png")).unwrap();
+    huge.set_len(MAX_IMAGE_BYTES + 1).unwrap();
+    let too_large = vault.read_image(&path("huge.png")).unwrap_err();
+    assert!(matches!(too_large, VaultError::TooLarge(_)), "{too_large}");
+    assert_eq!(too_large.to_string(), "huge.png is too large to show");
 }
 
 #[test]
@@ -307,6 +377,14 @@ fn a_pipe_named_like_a_note_is_refused_rather_than_read_forever() {
     ));
     assert!(matches!(
         vault.overwrite(&path("pipe.md"), "x"),
+        Err(VaultError::NotAFile(_))
+    ));
+    let made = std::process::Command::new("mkfifo")
+        .arg(vault.root().join("pipe.png"))
+        .status();
+    assert!(made.is_ok_and(|status| status.success()));
+    assert!(matches!(
+        vault.read_image(&path("pipe.png")),
         Err(VaultError::NotAFile(_))
     ));
 }

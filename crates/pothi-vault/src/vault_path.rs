@@ -7,6 +7,10 @@ use crate::PathError;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// The file extensions of the images Pothi lists and shows (D55), compared
+/// ignoring letter case: the formats its image decoder reads.
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "bmp"];
+
 /// A file or folder inside a vault, relative to the vault folder, such as
 /// `projects/plan.md`.
 ///
@@ -79,9 +83,27 @@ impl VaultPath {
     /// letter case).
     #[must_use]
     pub fn is_note(&self) -> bool {
+        self.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    }
+
+    /// Whether the entry is an image Pothi shows (D55), by its extension
+    /// (one of [`IMAGE_EXTENSIONS`], any letter case).
+    #[must_use]
+    pub fn is_image(&self) -> bool {
+        self.extension().is_some_and(|extension| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|image| extension.eq_ignore_ascii_case(image))
+        })
+    }
+
+    /// The file name's extension, after its last `.`; `None` without one.
+    #[must_use]
+    pub fn extension(&self) -> Option<&str> {
         Path::new(self.name())
             .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+            .and_then(|extension| extension.to_str())
     }
 
     /// The entry named `name` inside this folder.

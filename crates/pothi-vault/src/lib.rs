@@ -28,6 +28,6 @@ mod watch;
 
 pub use error::{PathError, VaultError};
 pub use tree::{Entry, EntryKind, Tree};
-pub use vault::{Fingerprint, Note, NoteVersion, Vault};
-pub use vault_path::VaultPath;
+pub use vault::{Fingerprint, MAX_IMAGE_BYTES, Note, NoteVersion, Vault};
+pub use vault_path::{IMAGE_EXTENSIONS, VaultPath};
 pub use watch::VaultWatch;

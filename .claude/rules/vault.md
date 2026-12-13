@@ -15,11 +15,12 @@ paths:
 - Every path into the vault is a `VaultPath`: components separated by `/`, none empty, `.` or `..`, none holding NUL. It is checked once, in `VaultPath::new` and `join`; no other code builds vault paths from strings.
 - Reads canonicalize the note and check it lies under the canonical root; writes canonicalize the note's folder (the vault folder itself for a top-level note) on every write and check the same, so a folder replaced by a link to elsewhere is caught. A symbolic link that leads outside is refused, never followed.
 - Only regular files are read or replaced (`NotAFile` otherwise): reading a pipe would block forever.
+- **Images are read as notes are, within a size** (D55): `read_image` keeps to the vault and to regular files, and reads at most `MAX_IMAGE_BYTES` (64 MiB) plus one byte, so a file that grows after the check still costs a bounded read (`TooLarge`).
 
 ## Listing
 
-- `scan` never follows symbolic links, and leaves out hidden entries (`.git`, `.obsidian`, Pothi's own temporary files), names that are not UTF-8, and files other than `.md`. A subfolder that can't be read is left out; only the root failing is an error. Folders wait as paths and are read one at a time, never held open together, so a vault with thousands of folders stays under the open-file limit.
-- `Tree` order: each folder followed by its contents; within a folder, folders before notes, each by name ignoring case.
+- `scan` never follows symbolic links, and leaves out hidden entries (`.git`, `.obsidian`, Pothi's own temporary files), names that are not UTF-8, and files other than notes (`.md`) and the images Pothi shows (`IMAGE_EXTENSIONS`: png, jpg, jpeg, webp, bmp; D55). A subfolder that can't be read is left out; only the root failing is an error. Folders wait as paths and are read one at a time, never held open together, so a vault with thousands of folders stays under the open-file limit.
+- `Tree` order: each folder followed by its contents; within a folder, folders before files (notes and images), each by name ignoring case.
 
 ## Writing
 

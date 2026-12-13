@@ -47,6 +47,20 @@ fn a_path_knows_its_name_parent_depth_and_kind() {
     assert_eq!(top.depth(), 0);
     assert!(!top.is_note());
     assert!(!path("notes.md.txt").is_note());
+    assert_eq!(top.extension(), None);
+    assert_eq!(note.extension(), Some("MD"));
+}
+
+#[test]
+fn an_image_is_known_by_its_extension_in_any_case() {
+    for name in ["a.png", "b.JPG", "c.jpeg", "d.WebP", "e.bmp", "pics/f.png"] {
+        assert!(path(name).is_image(), "{name}");
+        assert!(!path(name).is_note(), "{name}");
+    }
+    for name in ["a.svg", "b.gif", "c.md", "png", "d.png.txt", ".png"] {
+        assert!(!path(name).is_image(), "{name}");
+    }
+    assert_eq!(path("pics/f.png").stem(), "f.png");
 }
 
 #[test]

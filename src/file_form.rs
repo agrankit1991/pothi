@@ -44,7 +44,8 @@ pub(crate) enum Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileForm {
     purpose: Purpose,
-    /// The name as typed; a note's is without `.md`.
+    /// The name as typed, without the extension the form keeps
+    /// ([`FileForm::kept_extension`]).
     name: String,
     /// The folder the entry goes in; `None` is the vault's top level.
     folder: Option<VaultPath>,
@@ -72,20 +73,29 @@ impl FileForm {
     /// A form for renaming or moving `entry`, starting from its own name and
     /// folder.
     pub(crate) fn rename(entry: Entry) -> Self {
-        Self {
-            name: entry.path.stem().to_owned(),
-            folder: entry.path.parent(),
-            purpose: Purpose::Rename(entry),
-        }
+        let (name, folder) = (entry.path.name().to_owned(), entry.path.parent());
+        Self::about(name, folder, Purpose::Rename(entry))
     }
 
     /// A form that asks the user to confirm moving `entry` to the trash.
     pub(crate) fn trash(entry: Entry) -> Self {
-        Self {
-            name: entry.path.stem().to_owned(),
-            folder: entry.path.parent(),
-            purpose: Purpose::Trash(entry),
-        }
+        let (name, folder) = (entry.path.name().to_owned(), entry.path.parent());
+        Self::about(name, folder, Purpose::Trash(entry))
+    }
+
+    /// A form about an existing entry named `name` in `folder`, starting
+    /// from the name without the extension the form keeps.
+    fn about(name: String, folder: Option<VaultPath>, purpose: Purpose) -> Self {
+        let mut form = Self {
+            name: String::new(),
+            folder,
+            purpose,
+        };
+        form.name = match form.kept_extension() {
+            Some(extension) => without_extension(&name, &extension).to_owned(),
+            None => name,
+        };
+        form
     }
 
     /// What the form is for.
@@ -120,13 +130,18 @@ impl FileForm {
             .position(|folder| folder.as_ref() == self.folder.as_ref())
     }
 
-    /// Whether the form is about a note, which decides the `.md` extension
-    /// and the wording.
-    pub(crate) fn is_about_a_note(&self) -> bool {
+    /// The extension the entry's name keeps whatever is typed: `md` for a
+    /// note, an image's own (D55), none for a folder. A typed name that
+    /// already ends with it does not get it twice.
+    pub(crate) fn kept_extension(&self) -> Option<String> {
         match &self.purpose {
-            Purpose::NewNote => true,
-            Purpose::NewFolder => false,
-            Purpose::Rename(entry) | Purpose::Trash(entry) => entry.kind == EntryKind::Note,
+            Purpose::NewNote => Some("md".to_owned()),
+            Purpose::NewFolder => None,
+            Purpose::Rename(entry) | Purpose::Trash(entry) => match entry.kind {
+                EntryKind::Note => Some("md".to_owned()),
+                EntryKind::Image => entry.path.extension().map(str::to_owned),
+                EntryKind::Folder => None,
+            },
         }
     }
 
@@ -178,8 +193,8 @@ impl FileForm {
             .collect()
     }
 
-    /// The path the entry would have, or why the name can't be used. A
-    /// note's name gets `.md`, once: a typed `plan.md` stays `plan.md`.
+    /// The path the entry would have, or why the name can't be used. The
+    /// kept extension is added once: a typed `plan.md` stays `plan.md`.
     fn target(&self) -> Result<VaultPath, Problem> {
         if let Purpose::Trash(entry) = &self.purpose {
             return Ok(entry.path.clone());
@@ -199,10 +214,9 @@ impl FileForm {
         if let Some(problem) = problem {
             return Err(problem);
         }
-        let file_name = if self.is_about_a_note() {
-            format!("{}.md", without_md(name))
-        } else {
-            name.to_owned()
+        let file_name = match self.kept_extension() {
+            Some(extension) => format!("{}.{extension}", without_extension(name, &extension)),
+            None => name.to_owned(),
         };
         // The checks above leave nothing `VaultPath` refuses: no `/`, no NUL
         // (a control character), and no `.` or `..` (a leading dot).
@@ -215,20 +229,24 @@ impl FileForm {
 }
 
 /// The folder a new note or folder made from `entry`'s menu goes in: the
-/// folder itself, or the folder holding the note.
+/// folder itself, or the folder holding the note or image.
 pub(crate) fn folder_for_new(entry: &Entry) -> Option<VaultPath> {
     match entry.kind {
         EntryKind::Folder => Some(entry.path.clone()),
-        EntryKind::Note => entry.path.parent(),
+        EntryKind::Note | EntryKind::Image => entry.path.parent(),
     }
 }
 
-/// `name` without a trailing `.md` in any letter case, so a typed extension
-/// is not doubled.
-fn without_md(name: &str) -> &str {
-    let split = name.len().saturating_sub(3);
+/// `name` without a trailing `.` and `extension` in any letter case, so a
+/// typed extension is not doubled.
+fn without_extension<'a>(name: &'a str, extension: &str) -> &'a str {
+    let split = name.len().saturating_sub(extension.len() + 1);
     match name.split_at_checked(split) {
-        Some((stem, extension)) if !stem.is_empty() && extension.eq_ignore_ascii_case(".md") => {
+        Some((stem, end))
+            if !stem.is_empty()
+                && end.starts_with('.')
+                && end[1..].eq_ignore_ascii_case(extension) =>
+        {
             stem
         }
         _ => name,

@@ -57,7 +57,7 @@ fn a_new_note_gets_md_once_in_the_chosen_folder() {
 #[test]
 fn a_new_folder_is_named_as_typed() {
     let mut form = named(FileForm::new_folder(None), "journal");
-    assert!(!form.is_about_a_note());
+    assert_eq!(form.kept_extension(), None);
     assert_eq!(
         form.change(&tree()),
         Some(FileChange::CreateFolder(path("journal")))
@@ -96,7 +96,7 @@ fn renaming_starts_from_the_entry_and_needs_a_difference() {
     let mut form = FileForm::rename(entry("projects/old.md", EntryKind::Note));
     assert_eq!(form.name(), "old");
     assert_eq!(form.folder_index(&tree()), Some(1));
-    assert!(form.is_about_a_note());
+    assert_eq!(form.kept_extension().as_deref(), Some("md"));
     assert_eq!(form.problem(&tree()), Some(Problem::Unchanged));
 
     form.set_name("older".into());
@@ -112,6 +112,36 @@ fn renaming_starts_from_the_entry_and_needs_a_difference() {
     assert_eq!(form.problem(&tree()), None);
     form.set_name("plan".into());
     assert_eq!(form.problem(&tree()), Some(Problem::Taken));
+}
+
+#[test]
+fn an_image_keeps_its_own_extension_through_a_rename() {
+    let mut form = FileForm::rename(entry("projects/Shot.PNG", EntryKind::Image));
+    assert_eq!(form.name(), "Shot");
+    assert_eq!(form.kept_extension().as_deref(), Some("PNG"));
+    form.set_name("Screen".into());
+    assert_eq!(
+        form.change(&tree()),
+        Some(FileChange::Rename {
+            from: path("projects/Shot.PNG"),
+            to: path("projects/Screen.PNG"),
+        })
+    );
+    // A typed extension in another letter case is not doubled.
+    form.set_name("Screen.png".into());
+    assert_eq!(
+        form.change(&tree()),
+        Some(FileChange::Rename {
+            from: path("projects/Shot.PNG"),
+            to: path("projects/Screen.PNG"),
+        })
+    );
+    let trash = FileForm::trash(entry("a.webp", EntryKind::Image));
+    assert_eq!(trash.name(), "a");
+    assert_eq!(
+        folder_for_new(&entry("pics/a.webp", EntryKind::Image)),
+        Some(path("pics"))
+    );
 }
 
 #[test]
@@ -132,7 +162,7 @@ fn a_folder_being_moved_is_not_offered_as_its_own_destination() {
 fn trashing_needs_only_confirmation() {
     let form = FileForm::trash(entry("projects", EntryKind::Folder));
     assert_eq!(form.name(), "projects");
-    assert!(!form.is_about_a_note());
+    assert_eq!(form.kept_extension(), None);
     assert_eq!(
         form.purpose(),
         &Purpose::Trash(entry("projects", EntryKind::Folder))
@@ -145,14 +175,16 @@ fn trashing_needs_only_confirmation() {
 }
 
 #[test]
-fn only_a_real_md_extension_is_dropped() {
-    assert_eq!(without_md("plan.md"), "plan");
-    assert_eq!(without_md("plan.Md"), "plan");
-    assert_eq!(without_md("plan"), "plan");
-    assert_eq!(without_md("md"), "md");
-    assert_eq!(without_md(".md"), ".md");
+fn only_a_real_extension_is_dropped() {
+    assert_eq!(without_extension("plan.md", "md"), "plan");
+    assert_eq!(without_extension("plan.Md", "md"), "plan");
+    assert_eq!(without_extension("plan", "md"), "plan");
+    assert_eq!(without_extension("md", "md"), "md");
+    assert_eq!(without_extension(".md", "md"), ".md");
+    assert_eq!(without_extension("planxmd", "md"), "planxmd");
+    assert_eq!(without_extension("shot.JPEG", "jpeg"), "shot");
     // A cut that would land inside a multi-byte character finds no extension.
-    assert_eq!(without_md("\u{e9}ab"), "\u{e9}ab");
+    assert_eq!(without_extension("\u{e9}ab", "md"), "\u{e9}ab");
 }
 
 #[test]

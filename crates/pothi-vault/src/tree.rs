@@ -13,6 +13,8 @@ pub enum EntryKind {
     Folder,
     /// A markdown note.
     Note,
+    /// An image Pothi shows in notes that embed it (D55).
+    Image,
 }
 
 /// One folder or note in a vault.
@@ -75,7 +77,8 @@ impl Tree {
 }
 
 /// Sorts depth-first: one `(rank, folded name, name)` triple per component,
-/// where only a note's own name ranks after folders.
+/// where only a file's own name (a note's or an image's) ranks after
+/// folders.
 fn sort_key(entry: &Entry) -> Vec<(u8, String, String)> {
     let parts: Vec<&str> = entry.path.as_str().split('/').collect();
     let last = parts.len() - 1;
@@ -83,7 +86,7 @@ fn sort_key(entry: &Entry) -> Vec<(u8, String, String)> {
         .iter()
         .enumerate()
         .map(|(index, part)| {
-            let rank = u8::from(index == last && entry.kind == EntryKind::Note);
+            let rank = u8::from(index == last && entry.kind != EntryKind::Folder);
             (rank, part.to_lowercase(), (*part).to_owned())
         })
         .collect()

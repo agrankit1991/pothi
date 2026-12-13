@@ -867,8 +867,10 @@ impl Pothi {
             .primary_action(primary.on_press_maybe(submit))
             .secondary_action(button::standard(fl!("cancel")).on_press(Message::FormCancel));
         match form.purpose() {
-            Purpose::Trash(_) if form.is_about_a_note() => dialog.body(fl!("trash-note-body")),
-            Purpose::Trash(_) => dialog.body(fl!("trash-folder-body")),
+            Purpose::Trash(entry) if entry.kind == EntryKind::Folder => {
+                dialog.body(fl!("trash-folder-body"))
+            }
+            Purpose::Trash(_) => dialog.body(fl!("trash-note-body")),
             _ => dialog.control(form_fields(form, tree)),
         }
         .into()
@@ -1262,6 +1264,9 @@ impl Pothi {
                 let effect = self.session.request(Intent::Open(entry.path));
                 self.finish(effect)
             }
+            // An image is shown where a note embeds it (D55); a click only
+            // selects it.
+            EntryKind::Image => Task::none(),
         }
     }
 
@@ -1305,6 +1310,7 @@ impl Pothi {
             EntryKind::Folder if self.explorer.is_expanded(&entry.path) => "folder-open-symbolic",
             EntryKind::Folder => "folder-symbolic",
             EntryKind::Note => "text-x-generic-symbolic",
+            EntryKind::Image => "image-x-generic-symbolic",
         };
         let depth = u16::try_from(entry.path.depth()).unwrap_or(u16::MAX);
         let label = cosmic::iced::widget::row![

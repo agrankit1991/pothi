@@ -10,9 +10,13 @@ use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// The largest image Pothi reads (D55), 64 MiB: far above a phone photo or a
+/// screenshot, while a stray huge file costs a bounded read.
+pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A folder of markdown notes that Pothi works in.
 ///
@@ -129,6 +133,11 @@ impl Vault {
                         path,
                         kind: EntryKind::Note,
                     });
+                } else if file_type.is_file() && path.is_image() {
+                    entries.push(Entry {
+                        path,
+                        kind: EntryKind::Image,
+                    });
                 }
             }
         }
@@ -155,6 +164,36 @@ impl Vault {
         let fingerprint = Fingerprint::of(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText(path.to_string()))?;
         Ok(Note { text, fingerprint })
+    }
+
+    /// Reads the image at `path` as bytes, for showing it in a note that
+    /// embeds it (D55): kept inside the vault and to regular files as notes
+    /// are, and to [`MAX_IMAGE_BYTES`], so a huge or growing file costs a
+    /// bounded read.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::OutsideVault`], [`VaultError::NotAFile`] and
+    /// [`VaultError::Io`] as for [`read`](Self::read), and
+    /// [`VaultError::TooLarge`] for a file over [`MAX_IMAGE_BYTES`].
+    pub fn read_image(&self, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
+        let file = fs::canonicalize(path.under(&self.root)).map_err(io_at(path))?;
+        if !file.starts_with(&self.root) {
+            return Err(VaultError::OutsideVault(path.to_string()));
+        }
+        if !fs::metadata(&file).map_err(io_at(path))?.is_file() {
+            return Err(VaultError::NotAFile(path.to_string()));
+        }
+        // Read one byte past the limit, so a file that grew after the
+        // check above is still caught without reading all of it.
+        let mut bytes = Vec::new();
+        File::open(&file)
+            .and_then(|opened| opened.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(io_at(path))?;
+        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return Err(VaultError::TooLarge(path.to_string()));
+        }
+        Ok(bytes)
     }
 
     /// Saves `text` as the note at `path`, provided the note on disk is still
