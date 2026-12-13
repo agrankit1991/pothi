@@ -161,3 +161,13 @@ features = [
     # Desktop portal dialogs, such as the folder picker.
     "xdg-portal",
 ]
+
+# Stretching a vault's password (D56) is heavy on purpose: scrypt at 2^20.
+# Unoptimised that takes over half a minute per unlock (9 s at 2^18,
+# measured 2026-12-13), so debug builds and tests compile the two crates
+# that do the work optimised.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3

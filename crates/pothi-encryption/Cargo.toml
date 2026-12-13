@@ -1,0 +1,29 @@
+[package]
+name = "pothi-encryption"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's vault encryption: a vault's key, locked by a password and a recovery key, and the files sealed under it"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The age file format (D56): post-quantum keys (ML-KEM-768 with X25519) and
+# a passphrase-locked key file, so `rage` reads what Pothi writes. Default
+# features off: no legacy decryption, no SSH keys (which would bring in rsa
+# and aes), no plugins. MIT OR Apache-2.0; it adds 53 crates, most from the
+# RustCrypto and dalek projects, all passing `cargo deny` (2026-12-13).
+age = { version = "0.13.0", default-features = false }
+thiserror = "2"
+# Wipes decrypted key material from memory when it is dropped. Already in
+# the build through age.
+zeroize = "1.9"
+
+[dev-dependencies]
+# The types in age's `Recipient` trait, for a test recipient that refuses,
+# which is the only way encrypting to memory fails. Already in the build
+# through age.
+age-core = "0.13.0"
