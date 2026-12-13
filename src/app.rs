@@ -326,7 +326,8 @@ impl cosmic::Application for Pothi {
     fn view(&self) -> Element<'_, Message> {
         let editor = live_preview(self.session.document())
             .on_action(Message::Edit)
-            .on_follow(Message::Follow);
+            .on_follow(Message::Follow)
+            .covered(self.dialog().is_some());
         match self.session.error() {
             Some(error) => cosmic::iced::widget::column![
                 widget::warning(error).on_close(Message::DismissError),

@@ -996,3 +996,34 @@ fn the_backlinks_panel_lists_each_linking_note_and_a_click_opens_it() {
     }
     assert_eq!(pothi.session.note(), Some(&old));
 }
+
+/// A press of `named` with no modifiers, as the window delivers it.
+fn named_key(named: key::Named) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(named),
+        modified_key: Key::Named(named),
+        physical_key: key::Physical::Code(key::Code::ArrowDown),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
+}
+
+#[test]
+fn keys_a_dialog_leaves_alone_never_reach_the_note_under_it() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    let mut ui = simulator(pothi.view());
+    ui.simulate([named_key(key::Named::ArrowDown)]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Message::Edit(_)]),
+        "with no dialog the note takes the key: {messages:?}"
+    );
+    send(&mut pothi, Message::NewNote);
+    let mut ui = simulator(pothi.view());
+    ui.simulate([named_key(key::Named::ArrowDown)]);
+    assert_eq!(ui.into_messages().count(), 0);
+}
