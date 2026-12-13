@@ -177,8 +177,10 @@ fn a_file_is_sealed_with_its_name_and_opened_whole() {
     let sealed = key.seal("projects/Plan.md", contents.as_bytes()).unwrap();
     assert!(sealed.starts_with(b"age-encryption.org/v1\n-> mlkem768x25519 "));
     let text = String::from_utf8_lossy(&sealed);
+    // Looked for whole: the header is base64 text, where a word as short
+    // as "Plan" turns up by chance.
     assert!(
-        !text.contains("Plan"),
+        !text.contains("Plan.md") && !text.contains("# Plan"),
         "neither the name nor the text shows"
     );
     let opened = key.open(&sealed).unwrap();

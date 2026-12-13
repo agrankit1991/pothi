@@ -115,13 +115,13 @@ fn notes_and_folders_work_as_in_any_vault_and_nothing_readable_is_on_disk() {
         "# Secret plan\n\nlaunch in May",
     );
     put(&vault, "Diary.md", "dear diary");
-    vault.create_folder(&path("projects/empty")).unwrap();
+    vault.create_folder(&path("projects/no notes")).unwrap();
 
     assert_eq!(
         listed(&vault),
         [
             "projects",
-            "projects/empty",
+            "projects/no notes",
             "projects/Secret plan.md",
             "Diary.md"
         ]
@@ -136,6 +136,16 @@ fn notes_and_folders_work_as_in_any_vault_and_nothing_readable_is_on_disk() {
     // On disk: random names and name files only, every file an age file
     // that shows no name and no text, readable by its owner alone. Folders
     // inside are made as in any vault; the vault folder keeps others out.
+    // Names and text are looked for as written and whole: an age file's
+    // header is base64 text, where a short word turns up by chance.
+    let secrets = [
+        "Secret plan",
+        "launch in May",
+        "projects",
+        "Diary.md",
+        "dear diary",
+        "no notes",
+    ];
     let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(vault.folder()), mode(vault.root())), (0o700, 0o700));
     let entries = on_disk(vault.folder());
@@ -150,14 +160,19 @@ fn notes_and_folders_work_as_in_any_vault_and_nothing_readable_is_on_disk() {
         assert_eq!(mode(&entry), 0o600, "{entry:?}");
         let bytes = fs::read(&entry).unwrap();
         assert!(bytes.starts_with(b"age-encryption.org/v1\n"), "{entry:?}");
-        let shown = String::from_utf8_lossy(&bytes).to_lowercase();
-        for secret in ["secret", "plan", "projects", "diary", "launch", "empty"] {
-            assert!(!shown.contains(secret), "{secret} shows in {entry:?}");
+        for secret in secrets {
+            let shows = bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes());
+            assert!(!shows, "{secret} shows in {entry:?}");
         }
     }
     for entry in entries {
-        let shown = entry.to_string_lossy().to_lowercase();
-        for secret in ["secret", "plan", "projects", "diary", "empty"] {
+        let shown = entry
+            .strip_prefix(vault.folder())
+            .unwrap()
+            .to_string_lossy();
+        for secret in secrets {
             assert!(!shown.contains(secret), "{secret} shows in {entry:?}");
         }
     }
@@ -287,8 +302,10 @@ fn versions_are_kept_sealed_and_follow_a_rename() {
     assert_eq!(listed(&vault), ["projects", "projects/Plan.md"]);
     for entry in on_disk(vault.root()) {
         if entry.is_file() {
-            let shown = String::from_utf8_lossy(&fs::read(&entry).unwrap()).to_lowercase();
-            assert!(!shown.contains("draft") && !shown.contains("versions"));
+            let shown = String::from_utf8_lossy(&fs::read(&entry).unwrap()).into_owned();
+            for secret in ["first draft", "second draft", "versions"] {
+                assert!(!shown.contains(secret), "{secret} shows in {entry:?}");
+            }
         }
         assert!(!entry.to_string_lossy().contains("pothi"), "{entry:?}");
     }

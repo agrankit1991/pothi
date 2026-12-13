@@ -65,7 +65,7 @@ fn a_file_sits_under_a_random_name_and_is_listed_by_its_own() {
     let stored = fs::read(&place).unwrap();
     assert!(stored.starts_with(b"age-encryption.org/v1\n"));
     let shown = String::from_utf8_lossy(&stored);
-    assert!(!shown.contains("Plan") && !shown.contains("the plan"));
+    assert!(!shown.contains("Plan.md") && !shown.contains("the plan"));
     assert_eq!(layout.contents(stored).unwrap(), b"the plan");
     assert!(layout.key().is_some());
     assert_eq!(format!("{layout:?}"), "Sealed", "no name is printed");
