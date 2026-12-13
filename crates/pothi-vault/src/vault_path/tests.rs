@@ -64,3 +64,29 @@ fn a_path_lands_inside_the_vault_folder() {
         PathBuf::from("/vault/projects/plan.md")
     );
 }
+
+#[test]
+fn an_entry_is_within_itself_and_the_folders_above_it_only() {
+    let note = path("projects/archive/old.md");
+    assert!(note.is_within(&path("projects")));
+    assert!(note.is_within(&path("projects/archive")));
+    assert!(note.is_within(&note));
+    assert!(
+        !note.is_within(&path("projects/arch")),
+        "a name prefix is not a folder"
+    );
+    assert!(!path("projects").is_within(&note));
+}
+
+#[test]
+fn rebasing_follows_a_move_of_the_entry_or_a_folder_above_it() {
+    let from = path("projects");
+    let to = path("archive/work");
+    assert_eq!(from.rebased(&from, &to), Some(to.clone()));
+    assert_eq!(
+        path("projects/plan.md").rebased(&from, &to),
+        Some(path("archive/work/plan.md"))
+    );
+    assert_eq!(path("projectsX/plan.md").rebased(&from, &to), None);
+    assert_eq!(path("plan.md").rebased(&from, &to), None);
+}

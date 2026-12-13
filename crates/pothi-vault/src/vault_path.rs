@@ -96,6 +96,26 @@ impl VaultPath {
         Self::new(&format!("{}/{name}", self.0))
     }
 
+    /// Whether this entry is `folder` or lies somewhere inside it, for
+    /// what a change to a folder takes along: its notes when it is renamed
+    /// or trashed.
+    #[must_use]
+    pub fn is_within(&self, folder: &Self) -> bool {
+        self.0
+            .strip_prefix(&folder.0)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
+    /// Where this entry is once `from` has moved to `to`: `to` itself, or
+    /// the same place inside `to` when `from` is a folder above it; `None`
+    /// when the move doesn't touch it. A note open while its folder is
+    /// renamed follows the folder this way.
+    #[must_use]
+    pub fn rebased(&self, from: &Self, to: &Self) -> Option<Self> {
+        let rest = self.0.strip_prefix(&from.0)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| Self(format!("{}{rest}", to.0)))
+    }
+
     /// The entry's location on disk inside the vault folder `root`.
     pub(crate) fn under(&self, root: &Path) -> PathBuf {
         self.0
