@@ -18,7 +18,9 @@ mod display;
 mod document;
 mod history;
 mod markdown;
+mod suggestions;
 mod widget;
 
 pub use document::{Action, Document, Motion, Position, TextId};
+pub use suggestions::{Suggestion, SuggestionEvent};
 pub use widget::{LivePreview, live_preview};

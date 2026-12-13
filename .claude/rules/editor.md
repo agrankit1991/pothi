@@ -18,6 +18,7 @@ paths:
 - `markdown` turns the whole text into one `TextStyle` per byte per line. Syntax bytes carry `markup = true`. It parses the whole document because markdown is not line-local.
 - `DisplayLine` is one line as shown, `Rendered` (syntax removed) or `Source` (syntax dimmed), with byte maps both ways. Hidden bytes map to the next shown byte.
 - `LivePreview` publishes `Action`s and changes no model state itself; the app applies them with `Document::perform`. With `on_follow` it also publishes followed links (D33): a single click on a link in a rendered line, or a Ctrl+click on any line. The pointer is tested against the link run's rectangles (`span_bounds`, one paragraph span per display run), and the published position is the start of the link's shown text, so it always lies inside the link.
+- **Suggestions are data from the app** (D38). `LivePreview::suggestions(items, on_event)` shows a list under the caret in an overlay (`suggestions.rs`): Down and Up move its selection (kept in the widget's state and started over when the items change), Enter, Tab or a click report `SuggestionEvent::Picked`, Escape reports `Dismissed`. Every other key, and any key held with Ctrl or Alt, edits the note as usual, so typing narrows the list through the app. The editor knows nothing of notes or links; the app decides what to suggest and what a pick inserts.
 
 ## Rules
 

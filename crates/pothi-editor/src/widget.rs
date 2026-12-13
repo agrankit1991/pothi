@@ -12,25 +12,27 @@
 use crate::display::{DisplayLine, LineView};
 use crate::document::{Action, Document, DocumentId, Motion, Position};
 use crate::markdown::TextStyle;
+use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use cosmic::iced::advanced::Shell;
 use cosmic::iced::advanced::clipboard::{self, Clipboard};
 use cosmic::iced::advanced::input_method::{self, InputMethod};
 use cosmic::iced::advanced::layout::{self, Layout};
 use cosmic::iced::advanced::mouse;
+use cosmic::iced::advanced::overlay;
 use cosmic::iced::advanced::renderer::{self, Renderer as _};
 use cosmic::iced::advanced::text::{self, Paragraph as _, Renderer as _};
 use cosmic::iced::advanced::widget::{Widget, tree};
 use cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion as KeyMotion, Status};
 use cosmic::iced::{
-    Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, alignment, font, keyboard,
-    window,
+    Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment, font,
+    keyboard, window,
 };
 
 /// The paragraph type of libcosmic's renderer.
 type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
 
 /// Line height as a multiple of the font size.
-const LINE_HEIGHT: f32 = 1.5;
+pub(crate) const LINE_HEIGHT: f32 = 1.5;
 /// Width of the caret in pixels.
 const CARET_WIDTH: f32 = 1.5;
 /// Lines kept laid out beyond the view, above and below, before being dropped.
@@ -70,6 +72,8 @@ pub struct LivePreview<'a, Message> {
     document: &'a Document,
     on_action: Option<Box<dyn Fn(Action) -> Message + 'a>>,
     on_follow: Option<Box<dyn Fn(Position) -> Message + 'a>>,
+    suggestions: &'a [Suggestion],
+    on_suggestion: Option<Box<dyn Fn(SuggestionEvent) -> Message + 'a>>,
     is_covered: bool,
     text_size: f32,
     padding: Padding,
@@ -84,6 +88,8 @@ impl<'a, Message> LivePreview<'a, Message> {
             document,
             on_action: None,
             on_follow: None,
+            suggestions: &[],
+            on_suggestion: None,
             is_covered: false,
             text_size: 16.0,
             padding: Padding::from(16.0),
@@ -123,7 +129,6 @@ impl<'a, Message> LivePreview<'a, Message> {
         self
     }
 
-    /// Publishes an action, if the editor is editable.
     /// Marks the editor as covered by something that holds the keyboard,
     /// such as a dialog. Mouse input never reaches a covered editor (the
     /// dialog layer blocks it), but keys a dialog's own widgets pass on
@@ -136,6 +141,32 @@ impl<'a, Message> LivePreview<'a, Message> {
         self
     }
 
+    /// Shows `items` in a list under the caret, such as notes to link while
+    /// a link is typed. While the list shows, Down and Up move its selection,
+    /// Enter, Tab or a click picks, and Escape dismisses, each reported
+    /// through `on_event`; every other key edits the note as usual, so the
+    /// app narrows the items as the user types. No items, or a covered or
+    /// unfocused editor, show no list.
+    #[must_use]
+    pub fn suggestions(
+        mut self,
+        items: &'a [Suggestion],
+        on_event: impl Fn(SuggestionEvent) -> Message + 'a,
+    ) -> Self {
+        self.suggestions = items;
+        self.on_suggestion = Some(Box::new(on_event));
+        self
+    }
+
+    /// Whether the suggestion list shows, and so takes its keys.
+    fn shows_suggestions(&self, state: &State) -> bool {
+        !self.suggestions.is_empty()
+            && self.on_suggestion.is_some()
+            && state.is_focused
+            && !self.is_covered
+    }
+
+    /// Publishes an action, if the editor is editable.
     fn publish(&self, shell: &mut Shell<'_, Message>, action: Action) {
         if let Some(on_action) = &self.on_action {
             shell.publish(on_action(action));
@@ -708,6 +739,27 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 text,
                 ..
             }) if state.is_focused && !self.is_covered => {
+                if self.shows_suggestions(state) {
+                    state.suggestions.sync(self.suggestions);
+                    match state
+                        .suggestions
+                        .press(key, *modifiers, self.suggestions.len())
+                    {
+                        Reaction::Ignored => {}
+                        Reaction::Moved => {
+                            shell.request_redraw();
+                            shell.capture_event();
+                            return;
+                        }
+                        Reaction::Report(event) => {
+                            if let Some(on_suggestion) = &self.on_suggestion {
+                                shell.publish(on_suggestion(event));
+                            }
+                            shell.capture_event();
+                            return;
+                        }
+                    }
+                }
                 let press = KeyPress {
                     key: key.clone(),
                     modified_key: modified_key.clone(),
@@ -841,6 +893,30 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         });
     }
 
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut tree::Tree,
+        layout: Layout<'b>,
+        _renderer: &cosmic::Renderer,
+        _viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, cosmic::Theme, cosmic::Renderer>> {
+        let state = tree.state.downcast_mut::<State>();
+        if !self.shows_suggestions(state) {
+            return None;
+        }
+        let on_event = self.on_suggestion.as_deref()?;
+        let caret = self.caret_rectangle(state, self.text_origin(layout.bounds()) + translation)?;
+        state.suggestions.sync(self.suggestions);
+        Some(overlay::Element::new(Box::new(Popup {
+            items: self.suggestions,
+            state: &mut state.suggestions,
+            on_event,
+            caret,
+            text_size: self.text_size,
+        })))
+    }
+
     fn mouse_interaction(
         &self,
         _tree: &tree::Tree,
@@ -889,6 +965,8 @@ struct State {
     modifiers: keyboard::Modifiers,
     /// Text the input method is composing, shown by the toolkit.
     preedit: Option<input_method::Preedit>,
+    /// The suggestion list's selection.
+    suggestions: ListState,
 }
 
 impl State {

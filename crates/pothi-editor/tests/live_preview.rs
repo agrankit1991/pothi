@@ -17,7 +17,7 @@ use cosmic::iced::{Event, Point, Size, mouse};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
-use pothi_editor::{Action, Document, Motion, Position, live_preview};
+use pothi_editor::{Action, Document, Motion, Position, Suggestion, SuggestionEvent, live_preview};
 
 type Editor<'a> = Simulator<'a, Action, cosmic::Theme, cosmic::Renderer>;
 
@@ -964,4 +964,154 @@ fn a_covered_editor_leaves_keys_and_the_input_method_and_keeps_its_focus() {
     window.is_covered = false;
     assert_eq!(window.events(Point::ORIGIN, down()).len(), 1);
     assert!(matches!(window.input_method(), InputMethod::Enabled { .. }));
+}
+
+/// What an editor showing suggestions publishes.
+#[derive(Debug, Clone, PartialEq)]
+enum Suggested {
+    Edit(Action),
+    Suggestion(SuggestionEvent),
+}
+
+/// Three suggestions, the last with a detail.
+fn three() -> Vec<Suggestion> {
+    ["Plan", "Roadmap", "Ideas"]
+        .into_iter()
+        .map(|label| Suggestion {
+            label: label.to_owned(),
+            detail: (label == "Ideas").then(|| "projects/Pothi".to_owned()),
+        })
+        .collect()
+}
+
+/// An editor over `document` showing `items` under its caret.
+fn suggesting<'a>(
+    document: &'a Document,
+    items: &'a [Suggestion],
+) -> Simulator<'a, Suggested, cosmic::Theme, cosmic::Renderer> {
+    let element: Element<'_, Suggested> = live_preview(document)
+        .on_action(Suggested::Edit)
+        .suggestions(items, Suggested::Suggestion)
+        .into();
+    Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+}
+
+#[test]
+fn suggestions_take_their_keys_and_leave_the_rest_to_the_note() {
+    let document = Document::new("x");
+    let items = three();
+    let mut ui = suggesting(&document, &items);
+    ui.simulate([
+        press(Named::ArrowDown, Modifiers::empty()),
+        press(Named::ArrowDown, Modifiers::empty()),
+        press(Named::Enter, Modifiers::empty()),
+        press(Named::ArrowUp, Modifiers::empty()),
+        press(Named::Tab, Modifiers::empty()),
+    ]);
+    ui.typewrite("y");
+    ui.simulate([press(Named::Escape, Modifiers::empty())]);
+    // Escape went to the list, so the editor keeps its focus and types.
+    ui.typewrite("z");
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [
+            Suggested::Suggestion(SuggestionEvent::Picked(2)),
+            Suggested::Suggestion(SuggestionEvent::Picked(1)),
+            Suggested::Edit(Action::Insert("y".to_owned())),
+            Suggested::Suggestion(SuggestionEvent::Dismissed),
+            Suggested::Edit(Action::Insert("z".to_owned())),
+        ]
+    );
+}
+
+#[test]
+fn shortcuts_and_other_keys_still_edit_while_suggestions_show() {
+    let document = Document::new("x");
+    let items = three();
+    let mut ui = suggesting(&document, &items);
+    ui.simulate([
+        press(letter("a"), Modifiers::CTRL),
+        press(Named::ArrowLeft, Modifiers::empty()),
+    ]);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [
+            Suggested::Edit(Action::SelectAll),
+            Suggested::Edit(moved(Motion::Left, false)),
+        ]
+    );
+}
+
+#[test]
+fn the_pointer_selects_a_suggestion_and_a_click_picks_it() {
+    // The caret's row is y = 16 to 40, so the list starts 4 px below it, at
+    // y = 44, with 4 px of padding and 32 px rows: row 1 spans y = 80 to 112.
+    let document = Document::new("x");
+    let items = three();
+    let mut ui = suggesting(&document, &items);
+    let over_second = Point::new(60.0, 96.0);
+    ui.point_at(over_second);
+    ui.simulate([
+        Event::Mouse(mouse::Event::CursorMoved {
+            position: over_second,
+        }),
+        press(Named::Enter, Modifiers::empty()),
+    ]);
+    ui.simulate(simulator::click());
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [
+            Suggested::Suggestion(SuggestionEvent::Picked(1)),
+            Suggested::Suggestion(SuggestionEvent::Picked(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_click_beside_the_list_reaches_the_note() {
+    let document = Document::new("x\nsecond");
+    let items = three();
+    let mut ui = suggesting(&document, &items);
+    ui.point_at(Point::new(600.0, row(1)));
+    ui.simulate(simulator::click());
+    assert!(matches!(
+        ui.into_messages().collect::<Vec<_>>()[..],
+        [Suggested::Edit(Action::MoveTo { .. })]
+    ));
+}
+
+#[test]
+fn no_suggestions_or_a_covered_editor_leave_every_key_to_the_note() {
+    let document = Document::new("x");
+    let mut ui = suggesting(&document, &[]);
+    ui.simulate([press(Named::Enter, Modifiers::empty())]);
+    assert!(matches!(
+        ui.into_messages().collect::<Vec<_>>()[..],
+        [Suggested::Edit(Action::Enter)]
+    ));
+    let items = three();
+    let element: Element<'_, Suggested> = live_preview(&document)
+        .on_action(Suggested::Edit)
+        .suggestions(&items, Suggested::Suggestion)
+        .covered(true)
+        .into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    ui.simulate([press(Named::Enter, Modifiers::empty())]);
+    assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn shown_suggestions_are_drawn_over_the_note() {
+    let document = Document::new("x");
+    let plain = render(&document, "without-suggestions");
+    let items = three();
+    let element: Element<'_, Suggested> = live_preview(&document)
+        .suggestions(&items, Suggested::Suggestion)
+        .into();
+    let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(&plain)
+        .expect("the snapshot is compared");
+    assert!(!matches, "the list shows over the note");
 }
