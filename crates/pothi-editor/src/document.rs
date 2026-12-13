@@ -4,7 +4,8 @@
 //! together so every edit sees one consistent state.
 
 use crate::history::{Edit, EditKind, History, end_of};
-use crate::markdown::{self, TextStyle};
+use crate::markdown::{self, CodeLine, Styling, TextStyle};
+use pothi_highlight::CodeHighlights;
 use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -138,7 +139,10 @@ pub struct Document {
     lines: Vec<String>,
     anchor: Position,
     head: Position,
-    styles: Vec<Vec<TextStyle>>,
+    styling: Styling,
+    /// What was read of the note's code blocks, kept so an edit re-reads
+    /// only the lines it changed (D50).
+    highlights: CodeHighlights,
     revision: u64,
     history: History,
     /// The line break the note was opened with, `\n` or `\r\n`, which
@@ -154,13 +158,15 @@ impl Document {
     #[must_use]
     pub fn new(text: &str) -> Self {
         let lines = lines_of_note(text);
-        let styles = markdown::style_lines(&lines);
+        let mut highlights = CodeHighlights::default();
+        let styling = markdown::style_lines(&lines, &mut highlights);
         Self {
             id: DocumentId(LAST_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed) + 1),
             lines,
             anchor: Position::default(),
             head: Position::default(),
-            styles,
+            styling,
+            highlights,
             revision: 0,
             history: History::default(),
             line_ending: line_ending_of(text),
@@ -205,7 +211,17 @@ impl Document {
     ///
     /// If `index >= line_count()`.
     pub(crate) fn line_styles(&self, index: usize) -> &[TextStyle] {
-        &self.styles[index]
+        &self.styling.bytes[index]
+    }
+
+    /// Where line `index` sits in a code block, if it is in one, so the
+    /// display can shade the block as one box.
+    ///
+    /// # Panics
+    ///
+    /// If `index >= line_count()`.
+    pub(crate) fn code_line(&self, index: usize) -> Option<CodeLine> {
+        self.styling.code_lines[index]
     }
 
     /// The caret, which is the moving end of the selection; edits and
@@ -578,7 +594,7 @@ impl Document {
 
     /// Re-derives the styling and bumps the revision after the text changed.
     fn after_text_change(&mut self) {
-        self.styles = markdown::style_lines(&self.lines);
+        self.styling = markdown::style_lines(&self.lines, &mut self.highlights);
         self.revision += 1;
     }
 }

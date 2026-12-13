@@ -4,11 +4,17 @@
 //! private items.
 
 use super::*;
+use pothi_highlight::CodeHighlights;
+
+/// The byte styles of `lines`, styled with no highlights kept from before.
+fn styled(lines: &[String]) -> Vec<Vec<TextStyle>> {
+    style_lines(lines, &mut pothi_highlight::CodeHighlights::default()).bytes
+}
 
 /// Styles a single line and returns, per byte, whether it is syntax,
 /// written as `^` for syntax and `.` for visible text.
 fn syntax_mask(line: &str) -> String {
-    let styles = style_lines(&[line.to_owned()]);
+    let styles = styled(&[line.to_owned()]);
     styles[0]
         .iter()
         .map(|s| if s.markup { '^' } else { '.' })
@@ -18,7 +24,7 @@ fn syntax_mask(line: &str) -> String {
 #[test]
 fn strong_hides_its_delimiters() {
     assert_eq!(syntax_mask("a **bold** b"), "..^^....^^..");
-    let styles = &style_lines(&["**bold**".to_owned()])[0];
+    let styles = &styled(&["**bold**".to_owned()])[0];
     assert!(styles[2..6].iter().all(|s| s.strong && !s.markup));
 }
 
@@ -30,7 +36,7 @@ fn nested_emphasis_hides_all_delimiters() {
 /// Per line, `^` for syntax and `.` for shown text.
 fn syntax_masks(lines: &[&str]) -> Vec<String> {
     let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
-    style_lines(&lines)
+    styled(&lines)
         .iter()
         .map(|line| {
             line.iter()
@@ -42,7 +48,7 @@ fn syntax_masks(lines: &[&str]) -> Vec<String> {
 
 #[test]
 fn nesting_styles_each_level_and_stops_where_it_ends() {
-    let styles = &style_lines(&["**a *b ~~c~~* d** e".to_owned()])[0];
+    let styles = &styled(&["**a *b ~~c~~* d** e".to_owned()])[0];
     let at = |byte: usize| styles[byte];
     assert!(at(2).strong && !at(2).emphasis);
     assert!(at(5).strong && at(5).emphasis && !at(5).strikethrough);
@@ -51,7 +57,7 @@ fn nesting_styles_each_level_and_stops_where_it_ends() {
     assert_eq!(at(18), TextStyle::default());
 
     let deep = "**a ".repeat(300) + &" a**".repeat(300);
-    let styles = &style_lines(std::slice::from_ref(&deep))[0];
+    let styles = &styled(std::slice::from_ref(&deep))[0];
     for (byte, character) in deep.char_indices() {
         if character == 'a' {
             assert!(styles[byte].strong && !styles[byte].markup, "byte {byte}");
@@ -68,7 +74,7 @@ fn a_quote_marker_shows_on_every_line_an_element_spans() {
 #[test]
 fn heading_hides_its_hashes() {
     assert_eq!(syntax_mask("## Title"), "^^^.....");
-    let styles = &style_lines(&["## Title".to_owned()])[0];
+    let styles = &styled(&["## Title".to_owned()])[0];
     assert!(styles.iter().all(|s| s.heading == 2));
 }
 
@@ -87,7 +93,7 @@ fn wikilink_shows_target_or_alias() {
 fn code_span_hides_backticks_and_is_code() {
     assert_eq!(syntax_mask("`x`"), "^.^");
     assert_eq!(syntax_mask("``a`b``"), "^^...^^");
-    let styles = &style_lines(&["`x`".to_owned()])[0];
+    let styles = &styled(&["`x`".to_owned()])[0];
     assert!(styles.iter().all(|s| s.code));
 }
 
@@ -99,7 +105,7 @@ fn strikethrough_hides_tildes() {
 #[test]
 fn code_block_lines_are_code_and_keep_their_text() {
     let lines: Vec<String> = ["```", "let **x** = 1;", "```"].map(String::from).into();
-    let styles = style_lines(&lines);
+    let styles = styled(&lines);
     assert!(
         styles[1]
             .iter()
@@ -110,7 +116,7 @@ fn code_block_lines_are_code_and_keep_their_text() {
 #[test]
 fn styles_split_back_per_line() {
     let lines: Vec<String> = ["# One", "", "*two*"].map(String::from).into();
-    let styles = style_lines(&lines);
+    let styles = styled(&lines);
     assert_eq!(styles.iter().map(Vec::len).collect::<Vec<_>>(), [5, 0, 5]);
     assert_eq!(styles[0][2].heading, 1);
     assert!(styles[2][1].emphasis);
@@ -119,7 +125,170 @@ fn styles_split_back_per_line() {
 #[test]
 fn devanagari_inside_strong_keeps_its_bytes_visible() {
     let line = "**नमस्ते**";
-    let styles = &style_lines(&[line.to_owned()])[0];
+    let styles = &styled(&[line.to_owned()])[0];
     let visible = styles.iter().filter(|s| !s.markup).count();
     assert_eq!(visible, "नमस्ते".len());
+}
+
+/// Styles `note` with no highlights kept from before, returning its lines
+/// and their styling.
+fn styling_of(note: &str) -> (Vec<String>, Styling) {
+    let lines: Vec<String> = note.split('\n').map(str::to_owned).collect();
+    let styling = style_lines(&lines, &mut CodeHighlights::default());
+    (lines, styling)
+}
+
+/// The bytes of line `line` whose style passes `test`, as text.
+fn bytes_where(
+    (lines, styling): &(Vec<String>, Styling),
+    line: usize,
+    test: impl Fn(&TextStyle) -> bool,
+) -> String {
+    lines[line]
+        .char_indices()
+        .filter(|(at, _)| test(&styling.bytes[line][*at]))
+        .map(|(_, character)| character)
+        .collect()
+}
+
+/// The pieces of line `line` that read as `kind`, separated by `|`.
+fn pieces_of(styled: &(Vec<String>, Styling), line: usize, kind: TokenKind) -> String {
+    let (lines, styling) = styled;
+    let mut pieces: Vec<String> = Vec::new();
+    let mut last_end = None;
+    for (at, character) in lines[line].char_indices() {
+        if styling.bytes[line][at].token != kind {
+            continue;
+        }
+        match pieces.last_mut() {
+            Some(piece) if last_end == Some(at) => piece.push(character),
+            _ => pieces.push(character.to_string()),
+        }
+        last_end = Some(at + character.len_utf8());
+    }
+    pieces.join("|")
+}
+
+fn code_line(is_first: bool, is_last: bool) -> CodeLine {
+    CodeLine { is_first, is_last }
+}
+
+#[test]
+fn a_fenced_block_hides_its_fences_and_labels_its_language() {
+    let styled = styling_of("before\n```rust\nlet x = 1; // one\n```\nafter");
+    assert_eq!(
+        styled.1.code_lines,
+        [
+            None,
+            Some(code_line(true, false)),
+            Some(code_line(false, false)),
+            Some(code_line(false, true)),
+            None
+        ]
+    );
+    assert_eq!(bytes_where(&styled, 1, |style| style.markup), "```");
+    assert_eq!(bytes_where(&styled, 1, |style| style.fence_info), "rust");
+    assert_eq!(bytes_where(&styled, 3, |style| style.markup), "```");
+    assert_eq!(bytes_where(&styled, 2, |style| style.markup), "");
+    assert!(styled.1.bytes[2].iter().all(|style| style.code_block));
+    assert_eq!(pieces_of(&styled, 2, TokenKind::Keyword), "let");
+    assert_eq!(pieces_of(&styled, 2, TokenKind::Number), "1");
+    assert_eq!(pieces_of(&styled, 2, TokenKind::Comment), "// one");
+    // Text outside the block is never highlighted.
+    assert_eq!(pieces_of(&styled, 4, TokenKind::Plain), "after");
+}
+
+#[test]
+fn an_unclosed_block_runs_to_the_end_with_its_last_line_as_code() {
+    let styled = styling_of("```py\nx = 'a'\nreturn x");
+    assert_eq!(
+        styled.1.code_lines,
+        [
+            Some(code_line(true, false)),
+            Some(code_line(false, false)),
+            Some(code_line(false, true))
+        ]
+    );
+    assert_eq!(bytes_where(&styled, 2, |style| style.markup), "");
+    assert_eq!(pieces_of(&styled, 2, TokenKind::Keyword), "return");
+    assert_eq!(pieces_of(&styled, 1, TokenKind::String), "'a'");
+}
+
+#[test]
+fn a_block_in_a_quote_highlights_its_code_and_leaves_the_quote_alone() {
+    let styled = styling_of("> ```py\n> x = 'a'\n>\n> ```");
+    assert_eq!(bytes_where(&styled, 0, |style| style.markup), "```");
+    assert_eq!(bytes_where(&styled, 0, |style| style.fence_info), "py");
+    assert_eq!(pieces_of(&styled, 1, TokenKind::String), "'a'");
+    assert_eq!(pieces_of(&styled, 1, TokenKind::Operator), "=");
+    assert!(!styled.1.bytes[1][0].markup);
+    assert_eq!(styled.1.bytes[1][0].token, TokenKind::Plain);
+    assert_eq!(bytes_where(&styled, 3, |style| style.markup), "```");
+}
+
+#[test]
+fn tilde_and_longer_fences_hide_whole() {
+    let styled = styling_of("~~~~ python extra\nx = 1\n~~~~");
+    assert_eq!(bytes_where(&styled, 0, |style| style.markup), "~~~~");
+    assert_eq!(
+        bytes_where(&styled, 0, |style| style.fence_info),
+        "python extra"
+    );
+    assert_eq!(bytes_where(&styled, 2, |style| style.markup), "~~~~");
+    assert_eq!(pieces_of(&styled, 1, TokenKind::Number), "1");
+    let indented = styling_of("  ```rust\n  let x\n  ```");
+    assert_eq!(bytes_where(&indented, 0, |style| style.markup), "```");
+    assert_eq!(bytes_where(&indented, 2, |style| style.markup), "```");
+    assert_eq!(pieces_of(&indented, 1, TokenKind::Keyword), "let");
+}
+
+#[test]
+fn an_indented_block_is_shaded_but_neither_fenced_nor_highlighted() {
+    let styled = styling_of("para\n\n    let x = 1;\n    let y = 2;");
+    assert_eq!(
+        styled.1.code_lines,
+        [
+            None,
+            None,
+            Some(code_line(true, false)),
+            Some(code_line(false, true))
+        ]
+    );
+    assert_eq!(bytes_where(&styled, 2, |style| style.markup), "");
+    assert_eq!(pieces_of(&styled, 2, TokenKind::Keyword), "");
+}
+
+#[test]
+fn empty_blocks_blank_lines_and_unknown_languages_hold_no_pieces() {
+    let empty = styling_of("```rust\n```");
+    assert_eq!(
+        empty.1.code_lines,
+        [Some(code_line(true, false)), Some(code_line(false, true))]
+    );
+    assert_eq!(bytes_where(&empty, 1, |style| style.markup), "```");
+    let blank = styling_of("```rust\nlet a = 1;\n\nlet b = 2;\n```");
+    assert_eq!(pieces_of(&blank, 1, TokenKind::Keyword), "let");
+    assert_eq!(pieces_of(&blank, 3, TokenKind::Keyword), "let");
+    let unknown = styling_of("```mermaid\ngraph TD;\n```");
+    assert_eq!(
+        bytes_where(&unknown, 0, |style| style.fence_info),
+        "mermaid"
+    );
+    assert_eq!(pieces_of(&unknown, 1, TokenKind::Plain), "graph TD;");
+    let bare = styling_of("```\nlet x\n```");
+    assert_eq!(bytes_where(&bare, 0, |style| style.fence_info), "");
+    assert_eq!(pieces_of(&bare, 1, TokenKind::Keyword), "");
+    let alone = styling_of("```rust");
+    assert_eq!(alone.1.code_lines, [Some(code_line(true, true))]);
+    assert_eq!(bytes_where(&alone, 0, |style| style.markup), "```");
+}
+
+#[test]
+fn each_fenced_block_is_highlighted_in_its_own_language() {
+    let styled = styling_of(
+        "```rust\nlet x\n```\n\n```py\nlet x\n```\n\n    indented\n\n```sh\necho hi\n```",
+    );
+    assert_eq!(pieces_of(&styled, 1, TokenKind::Keyword), "let");
+    assert_eq!(pieces_of(&styled, 5, TokenKind::Keyword), "");
+    assert_eq!(pieces_of(&styled, 11, TokenKind::Function), "echo");
 }

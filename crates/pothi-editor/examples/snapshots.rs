@@ -3,8 +3,9 @@
 //! Renders the editor headlessly to PNG files for visual review, with no
 //! window: `cargo run -p pothi-editor --example snapshots`. The images go to
 //! `target/snapshots/`, replacing the previous run's: the welcome note with
-//! the caret on its title, its formatting paragraph, its links and its Hindi
-//! line, so each kind of markup shows once rendered and once as source.
+//! the caret on its title, its formatting paragraph, its links, its Hindi
+//! line and its code block, so each kind of markup shows once rendered and
+//! once as source.
 
 use cosmic::Element;
 use cosmic::iced::{Settings, Size};
@@ -24,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("caret-on-formatting", 6),
         ("caret-on-links", 10),
         ("caret-on-hindi", 14),
+        ("caret-on-code", 22),
     ] {
         let mut document = Document::new(WELCOME);
         document.perform(Action::MoveTo {
@@ -31,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             select: false,
         });
         let element: Element<'_, Action> = live_preview(&document).into();
-        let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 760.0), element);
+        let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 1000.0), element);
         // Dark only: the widget takes its colours from libcosmic's active
         // theme, which only the app runtime can change.
         ui.snapshot(&cosmic::Theme::dark())?

@@ -14,6 +14,16 @@ Web links look like [the Rust site](https://www.rust-lang.org), and links betwee
 
 पोथी means a handwritten book. Hindi text such as **यह मेरा नोट है** shapes correctly, and the caret moves by whole characters.
 
+## Code
+
+Code between fences is coloured in over 200 languages. Name the language after the opening backticks:
+
+```rust
+fn main() {
+    println!("Hello from Pothi"); // a comment
+}
+```
+
 ### Try it
 
 Click anywhere and type. Select with Shift and the arrow keys, or drag with the mouse.

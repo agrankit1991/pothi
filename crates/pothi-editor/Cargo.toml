@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 libcosmic = { workspace = true }
+# Highlights fenced code blocks (D50).
+pothi-highlight = { workspace = true }
 # Pothi's markdown dialect, shared with the index so both read a note alike.
 pothi-markdown = { workspace = true }
 # Which chords run the editor's commands (D43).

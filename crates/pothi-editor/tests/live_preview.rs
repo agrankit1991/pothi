@@ -1438,3 +1438,22 @@ fn a_mark_shows_where_a_dragged_link_would_land() {
         .expect("the snapshot is compared");
     assert!(!matches, "the mark shows where the link would land");
 }
+
+#[test]
+fn a_code_block_is_shaded_labelled_and_coloured_by_its_language() {
+    let rust = Document::new("text\n```rust\nlet x = 1; // c\n```\nmore");
+    let rust_image = render(&rust, "code-rust");
+    for other in [
+        "text\n```\nlet x = 1; // c\n```\nmore",
+        "text\n\nlet x = 1; // c\n\nmore",
+    ] {
+        let document = Document::new(other);
+        let element: Element<'_, Action> = live_preview(&document).into();
+        let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(&rust_image)
+            .expect("the snapshot is compared");
+        assert!(!matches, "{other:?} looks the same as a Rust block");
+    }
+}

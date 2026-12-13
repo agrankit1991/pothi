@@ -1,0 +1,22 @@
+[package]
+name = "pothi-highlight"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's code highlighting: the languages it knows and the kind of each piece of a code block"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Reads code the way Sublime Text does, from .sublime-syntax definitions
+# (D50). MIT. Parsing only, with fancy-regex, so the whole stack is Rust:
+# no Oniguruma C library, no YAML or plist loaders, no HTML output, no
+# bundled themes (colours come from the desktop's theme).
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+# The 221 language definitions the bat tool ships, packed for syntect
+# (D50). MIT OR Apache-2.0; the definitions carry their own permissive
+# licenses (Sublime's, MIT, BSD), listed in its acknowledgements.
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }

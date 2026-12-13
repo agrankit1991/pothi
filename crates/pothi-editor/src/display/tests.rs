@@ -6,8 +6,13 @@
 use super::*;
 use crate::markdown::style_lines;
 
+/// The byte styles of `lines`, styled with no highlights kept from before.
+fn styled(lines: &[String]) -> Vec<Vec<TextStyle>> {
+    style_lines(lines, &mut pothi_highlight::CodeHighlights::default()).bytes
+}
+
 fn display(source: &str, view: LineView) -> DisplayLine {
-    let styles = style_lines(&[source.to_owned()]);
+    let styles = styled(&[source.to_owned()]);
     DisplayLine::new(source, &styles[0], view)
 }
 
@@ -139,7 +144,7 @@ fn check_line(source: &str, styles: &[TextStyle]) {
 fn pathological_notes_style_and_display_without_breaking() {
     for note in pathological_notes() {
         let lines: Vec<String> = note.split('\n').map(str::to_owned).collect();
-        let styles = crate::markdown::style_lines(&lines);
+        let styles = styled(&lines);
         assert_eq!(styles.len(), lines.len());
         for (line, styles) in lines.iter().zip(&styles) {
             check_line(line, styles);
@@ -152,13 +157,16 @@ fn pathological_notes_style_and_display_without_breaking() {
 /// note holds, styling and display keep their contracts.
 #[test]
 fn random_notes_keep_every_display_invariant() {
-    const TOKENS: [&str; 26] = [
+    const TOKENS: [&str; 29] = [
         "*",
         "**",
         "_",
         "~~",
         "`",
         "```",
+        "```rust\n",
+        "~~~py\n",
+        "let x = 'a'; // c\n",
         "[",
         "]",
         "(",
@@ -193,10 +201,25 @@ fn random_notes_keep_every_display_invariant() {
             .split('\n')
             .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
             .collect();
-        let styles = crate::markdown::style_lines(&lines);
+        let styles = styled(&lines);
         assert_eq!(styles.len(), lines.len(), "{note:?}");
         for (line, styles) in lines.iter().zip(&styles) {
             check_line(line, styles);
         }
     }
+}
+
+#[test]
+fn a_fence_shows_only_its_label_away_from_the_caret() {
+    let lines = ["```rust".to_owned(), "let x".to_owned(), "```".to_owned()];
+    let styles = styled(&lines);
+    let opening = DisplayLine::new(&lines[0], &styles[0], LineView::Rendered);
+    assert_eq!(opening.text(), "rust");
+    let closing = DisplayLine::new(&lines[2], &styles[2], LineView::Rendered);
+    assert_eq!(closing.text(), "");
+    let source = DisplayLine::new(&lines[0], &styles[0], LineView::Source);
+    assert_eq!(source.text(), "```rust");
+    // The label and the code are separate runs, each with its own style.
+    let code = DisplayLine::new(&lines[1], &styles[1], LineView::Rendered);
+    assert!(code.runs().len() >= 2);
 }

@@ -21,10 +21,10 @@ feature-depth = 1
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
-# Each ignore below is transitive, through libcosmic and its iced fork, and
-# none can be fixed by a compatible update (checked 2026-12-13, D22). Re-check
-# them all whenever libcosmic moves in Cargo.lock; drop any that no longer
-# apply.
+# Each ignore below is transitive and none can be fixed by a compatible update
+# (checked 2026-12-13, D22). All but the last come through libcosmic and its
+# iced fork: re-check them whenever libcosmic moves in Cargo.lock, and drop
+# any that no longer apply.
 ignore = [
     { id = "RUSTSEC-2026-0186", reason = "unsound memmap2 0.8 (range checks in advise_range and flush_range): xkbcommon 0.7 (iced_winit) requires 0.8, below the fixed 0.9.11, and only calls map_copy_read_only, so the flaw is unreachable (source checked 2026-12-13)" },
     { id = "RUSTSEC-2026-0253", reason = "unsound lru 0.16 (pop is not panic-safe when a key's Drop panics): cryoglyph requires 0.16, below the fixed 0.18.2; its keys are cosmic-text's CacheKey, a Copy type with no Drop, so the flaw is unreachable (source checked 2026-12-13)" },
@@ -35,6 +35,10 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "unmaintained zbus_names: D-Bus names under the AT-SPI accessibility bridge (atspi-common)" },
     { id = "RUSTSEC-2026-0372", reason = "unmaintained zvariant_derive: the derive macro of zvariant, above" },
     { id = "RUSTSEC-2026-0374", reason = "unmaintained basic-toml: i18n-config reads i18n.toml with it while the fl! macro compiles; build time only" },
+    # Through syntect, Pothi's code highlighter (D50), accepted by the user on
+    # 2026-12-13. Re-check whenever syntect moves in Cargo.lock: its issue
+    # #623 tracks replacing bincode.
+    { id = "RUSTSEC-2025-0141", reason = "unmaintained bincode 1.3: syntect reads its packed language definitions with it, data bundled in the binary at build time, never notes or plugin input; no vulnerability is known, and no syntect release replaces it (checked 2026-12-13)" },
 ]
 
 [licenses]

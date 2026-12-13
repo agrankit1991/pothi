@@ -11,7 +11,7 @@
 
 use crate::display::{DisplayLine, LineView};
 use crate::document::{Action, Document, DocumentId, Motion, Position};
-use crate::markdown::TextStyle;
+use crate::markdown::{CodeLine, TextStyle};
 use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use cosmic::iced::advanced::Shell;
@@ -28,6 +28,7 @@ use cosmic::iced::{
     Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment, font,
     keyboard, window,
 };
+use pothi_highlight::TokenKind;
 use pothi_keymap::Chord;
 
 /// The paragraph type of libcosmic's renderer.
@@ -196,6 +197,39 @@ impl<'a, Message> LivePreview<'a, Message> {
             && self.on_suggestion.is_some()
             && state.is_focused
             && !self.is_covered
+    }
+
+    /// Shades line `index`'s code, laid out as `laid` with its top-left
+    /// corner at `origin`: the box of the code block it belongs to, and the
+    /// background of its inline code.
+    fn draw_code_backgrounds(
+        &self,
+        renderer: &mut cosmic::Renderer,
+        look: &Look,
+        laid: &LaidOutLine,
+        index: usize,
+        text_area: Rectangle,
+        origin: Point,
+    ) {
+        if let Some(code_line) = self.document.code_line(index) {
+            fill_rounded(
+                renderer,
+                code_box(text_area, &self.padding, origin.y, laid.height),
+                look.code_background,
+                code_corners(code_line),
+            );
+        }
+        for (span, run) in laid.display.runs().iter().enumerate() {
+            if run.style.code && !run.style.markup {
+                for rect in laid.paragraph.span_bounds(span) {
+                    let at = Rectangle::new(
+                        Point::new(origin.x + rect.x, origin.y + rect.y),
+                        rect.size(),
+                    );
+                    fill(renderer, at, look.code_background);
+                }
+            }
+        }
     }
 
     /// Publishes an action, if the editor is editable.
@@ -969,14 +1003,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     )
                 };
                 let runs = laid.display.runs();
-
-                for (span, run) in runs.iter().enumerate() {
-                    if run.style.code && !run.style.markup {
-                        for rect in laid.paragraph.span_bounds(span) {
-                            fill(renderer, at(rect), look.code_background);
-                        }
-                    }
-                }
+                self.draw_code_backgrounds(renderer, &look, laid, index, text_area, origin);
 
                 if let Some((start, end)) = selection
                     && (start.line..=end.line).contains(&index)
@@ -1187,8 +1214,50 @@ struct Look {
     syntax: Color,
     link: Color,
     code_background: Color,
+    /// Colours for the kinds of highlighted code (D50).
+    code: CodeColours,
     selection: Color,
     caret: Color,
+}
+
+/// The colour of each kind of highlighted code, from the COSMIC palette's
+/// accent colours (D50): the dark theme's are light and the light theme's
+/// dark, so code reads in both and follows the user's theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CodeColours {
+    comment: Color,
+    string: Color,
+    escape: Color,
+    number: Color,
+    keyword: Color,
+    operator: Color,
+    type_name: Color,
+    function: Color,
+    macro_name: Color,
+    tag: Color,
+    inserted: Color,
+    deleted: Color,
+}
+
+impl CodeColours {
+    /// The colour for code of `kind`; `None` keeps the text colour.
+    fn of(&self, kind: TokenKind) -> Option<Color> {
+        Some(match kind {
+            TokenKind::Plain => return None,
+            TokenKind::Comment => self.comment,
+            TokenKind::String => self.string,
+            TokenKind::Escape => self.escape,
+            TokenKind::Operator => self.operator,
+            TokenKind::Number | TokenKind::Constant | TokenKind::Attribute => self.number,
+            TokenKind::Keyword => self.keyword,
+            TokenKind::Type => self.type_name,
+            TokenKind::Function | TokenKind::Heading => self.function,
+            TokenKind::Macro => self.macro_name,
+            TokenKind::Tag => self.tag,
+            TokenKind::Deleted => self.deleted,
+            TokenKind::Inserted => self.inserted,
+        })
+    }
 }
 
 impl Look {
@@ -1197,11 +1266,27 @@ impl Look {
         let palette = theme.cosmic();
         let text = Color::from(palette.on_bg_color());
         let accent = Color::from(palette.accent_color());
+        let colours = &palette.palette;
+        let syntax = Color { a: 0.45, ..text };
         Self {
             text_size,
-            syntax: Color { a: 0.45, ..text },
+            syntax,
             link: Color::from(palette.accent_text_color()),
             code_background: Color { a: 0.08, ..text },
+            code: CodeColours {
+                comment: Color { a: 0.6, ..text },
+                string: Color::from(colours.accent_green),
+                escape: Color::from(colours.accent_pink),
+                number: Color::from(colours.accent_orange),
+                keyword: Color::from(colours.accent_purple),
+                operator: Color::from(colours.accent_pink),
+                type_name: Color::from(colours.accent_yellow),
+                function: Color::from(colours.accent_blue),
+                macro_name: Color::from(colours.accent_indigo),
+                tag: Color::from(colours.accent_red),
+                inserted: Color::from(colours.accent_green),
+                deleted: Color::from(colours.accent_red),
+            },
             selection: Color { a: 0.3, ..accent },
             caret: text,
         }
@@ -1257,20 +1342,22 @@ fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, 
     } else {
         cosmic::font::default()
     };
-    if style.strong || style.heading > 0 {
+    if style.strong || style.heading > 0 || style.token == TokenKind::Heading {
         font.weight = font::Weight::Bold;
     }
-    if style.emphasis {
+    if style.emphasis || style.token == TokenKind::Comment {
         font.style = font::Style::Italic;
     }
     let mut span = text::Span::new(text).font(font);
     if style.heading > 0 {
         span = span.size(look.size_of(style));
     }
-    if style.markup {
+    if style.markup || style.fence_info {
         span = span.color(look.syntax);
     } else if style.link {
         span = span.color(look.link);
+    } else if let Some(colour) = look.code.of(style.token) {
+        span = span.color(colour);
     }
     span
 }
@@ -1353,6 +1440,58 @@ fn caret_in_line(laid: &LaidOutLine, byte: usize, look: &Look) -> (Point, f32) {
 }
 
 /// Fills a rectangle with a solid colour.
+/// How far a code block's shading reaches past the text on either side,
+/// into the editor's padding, so its code doesn't touch the box's edge.
+const CODE_BOX_REACH: f32 = 8.0;
+
+/// The corner radius of a code block's shaded box.
+const CODE_BOX_RADIUS: f32 = 6.0;
+
+/// The shaded box behind one line of a code block whose top is at `top`:
+/// the text area's width plus up to [`CODE_BOX_REACH`] of padding each
+/// side.
+fn code_box(text_area: Rectangle, padding: &Padding, top: f32, height: f32) -> Rectangle {
+    let left = padding.left.min(CODE_BOX_REACH);
+    let right = padding.right.min(CODE_BOX_REACH);
+    Rectangle::new(
+        Point::new(text_area.x - left, top),
+        Size::new(text_area.width + left + right, height),
+    )
+}
+
+/// Rounds a code block's box at its first line's top and its last line's
+/// bottom, so the lines draw as one box.
+fn code_corners(line: CodeLine) -> cosmic::iced::border::Radius {
+    let top = if line.is_first { CODE_BOX_RADIUS } else { 0.0 };
+    let bottom = if line.is_last { CODE_BOX_RADIUS } else { 0.0 };
+    cosmic::iced::border::Radius {
+        top_left: top,
+        top_right: top,
+        bottom_right: bottom,
+        bottom_left: bottom,
+    }
+}
+
+/// Fills `bounds` with `color`, its corners rounded by `radius`.
+fn fill_rounded(
+    renderer: &mut cosmic::Renderer,
+    bounds: Rectangle,
+    color: Color,
+    radius: cosmic::iced::border::Radius,
+) {
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds,
+            border: cosmic::iced::Border {
+                radius,
+                ..cosmic::iced::Border::default()
+            },
+            ..renderer::Quad::default()
+        },
+        color,
+    );
+}
+
 fn fill(renderer: &mut cosmic::Renderer, bounds: Rectangle, color: Color) {
     renderer.fill_quad(
         renderer::Quad {

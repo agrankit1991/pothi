@@ -579,3 +579,34 @@ fn deleting_by_word_takes_a_selection_alone_and_crosses_line_ends() {
     document.perform(Action::DeleteWordForward);
     assert_eq!(document.text(), "adef", "nothing after the end");
 }
+
+#[test]
+fn code_highlights_follow_edits_and_code_lines_follow_blocks() {
+    use pothi_highlight::TokenKind;
+    let mut document = Document::new("```rust\nlet x = 1;\n```\nafter");
+    assert_eq!(document.line_styles(1)[0].token, TokenKind::Keyword);
+    assert!(document.code_line(1).is_some());
+    assert_eq!(document.code_line(3), None);
+    // Opening a comment before the code turns the rest of the line into one.
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 0),
+        select: false,
+    });
+    document.perform(Action::Insert("/* ".to_owned()));
+    assert!(
+        document.line_styles(1)[3..]
+            .iter()
+            .all(|style| style.token == TokenKind::Comment)
+    );
+    // Removing the closing fence leaves the block running to the end.
+    document.perform(Action::MoveTo {
+        position: Position::new(2, 0),
+        select: false,
+    });
+    document.perform(Action::MoveTo {
+        position: Position::new(2, 3),
+        select: true,
+    });
+    document.perform(Action::Backspace);
+    assert!(document.code_line(3).is_some_and(|line| line.is_last));
+}
