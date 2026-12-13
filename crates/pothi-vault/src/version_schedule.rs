@@ -18,12 +18,17 @@ const EVERY_VERSION_FOR: Duration = Duration::from_hours(14 * 24);
 const DAILY_FOR: Duration = Duration::from_hours(90 * 24);
 
 /// Whether a save that replaces a note's text keeps that text, given when
-/// the note's `newest` version was kept: when it has none, when the newest
-/// is at least [`INTERVAL`] old, or when the clock went back past it.
+/// the note's `newest` version was kept: when it has none, or when the
+/// newest lies at least [`INTERVAL`] from `now` either way. A newest version
+/// slightly ahead of `now` is recent (versions kept in one millisecond are
+/// named a millisecond apart); one far ahead means the clock went back, and
+/// must not stop versions for as long.
 pub(crate) fn is_due(newest: Option<SystemTime>, now: SystemTime) -> bool {
     newest.is_none_or(|newest| {
-        now.duration_since(newest)
-            .map_or(true, |age| age >= INTERVAL)
+        let apart = now
+            .duration_since(newest)
+            .unwrap_or_else(|ahead| ahead.duration());
+        apart >= INTERVAL
     })
 }
 

@@ -20,8 +20,10 @@ fn a_save_keeps_a_version_at_most_once_per_interval() {
     assert!(is_due(None, now()));
     assert!(!is_due(Some(now() - Duration::from_mins(4)), now()));
     assert!(is_due(Some(now() - INTERVAL), now()));
-    // The clock went back past the newest version.
-    assert!(is_due(Some(now() + Duration::from_secs(60)), now()));
+    // A version named a moment ahead is recent; the clock set back by as
+    // much as the interval is not.
+    assert!(!is_due(Some(now() + Duration::from_millis(2)), now()));
+    assert!(is_due(Some(now() + INTERVAL), now()));
 }
 
 #[test]
