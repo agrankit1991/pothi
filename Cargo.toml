@@ -60,7 +60,7 @@ unused_dependencies = "deny"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 96.9
+total-floor = 97.1
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
@@ -104,6 +104,14 @@ dirs = "7"
 # switcher's press sensor, D48) passes its content's tree on to screen
 # readers. The same crate and commit libcosmic builds, from its repository.
 iced_accessibility = { git = "https://github.com/pop-os/libcosmic.git" }
+# Names when each version of a note was kept (D53) in the computer's time
+# zone. Already in the tree, with the system time zone, through libcosmic
+# and the trash crate.
+jiff = { version = "1.1", default-features = false, features = [
+    "std",
+    "tz-system",
+    "tzdb-zoneinfo",
+] }
 # Pothi's keymap (D43) and its config file (D44): which shortcut runs
 # which command, read from ~/.config/pothi/config.toml; and its state
 # file (D49), the vault and note to reopen, in ~/.local/state/pothi.

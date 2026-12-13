@@ -1123,6 +1123,84 @@ fn a_version_that_cant_be_kept_never_stops_a_reload() {
     assert_eq!(session.document().text(), "theirs");
 }
 
+/// The texts of `note`'s versions in `vault`, newest first.
+fn versions_of(vault: &Vault, note: &str) -> Vec<String> {
+    let note = path(note);
+    vault
+        .versions(&note)
+        .unwrap()
+        .iter()
+        .map(|version| vault.read_version(&note, version).unwrap())
+        .collect()
+}
+
+#[test]
+fn restoring_a_version_is_one_undoable_edit_saved_at_once() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let save = session.save();
+    settle(&mut session, &vault, save);
+    // The save just now kept "plan"; restoring keeps "plan!" too.
+    let restore = session.restore("old\r\ntext");
+    assert!(matches!(
+        &restore,
+        Some(Effect::Work(VaultWork::Save {
+            is_rewrite: true,
+            ..
+        }))
+    ));
+    assert_eq!(settle(&mut session, &vault, restore), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "old\ntext");
+    assert_eq!(versions_of(&vault, "plan.md"), ["plan!", "plan"]);
+    assert!(!session.is_dirty());
+    session.edit(Action::Undo);
+    assert_eq!(session.document().text(), "plan!");
+    // Later saves are the user's own again.
+    let save = session.save();
+    assert!(matches!(
+        save,
+        Some(Effect::Work(VaultWork::Save {
+            is_rewrite: false,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn a_restore_waiting_for_a_write_keeps_its_kind() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    let first = session.save();
+    assert_eq!(session.restore("old"), None);
+    let next = session.finish(work(first).run(&vault));
+    assert!(matches!(
+        next,
+        Some(Effect::Work(VaultWork::Save {
+            is_rewrite: true,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn restoring_the_text_shown_or_with_no_note_saves_nothing() {
+    let (_folder, vault) = vault();
+    let mut session = Session::new("welcome");
+    assert_eq!(session.restore("old"), None);
+    assert_eq!(session.document().text(), "welcome");
+    let mut session = with_plan(&vault);
+    assert_eq!(session.restore("plan"), None);
+    // A later edit saves as the user's own.
+    type_text(&mut session, "!");
+    assert!(matches!(
+        session.save(),
+        Some(Effect::Work(VaultWork::Save {
+            is_rewrite: false,
+            ..
+        }))
+    ));
+}
+
 #[test]
 fn an_unchanged_note_is_left_as_it_is() {
     let (_folder, vault) = vault();

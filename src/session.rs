@@ -105,6 +105,9 @@ pub(crate) enum VaultWork {
         /// Names the text written, to tell afterwards whether the editor
         /// still shows it.
         text_id: TextId,
+        /// Whether the text holds a change Pothi made itself (a restored
+        /// version), so the text it replaces is always kept as a version.
+        is_rewrite: bool,
         /// The request this answers.
         ticket: Ticket,
     },
@@ -157,11 +160,17 @@ impl VaultWork {
                 text,
                 expected,
                 text_id,
+                is_rewrite,
                 ticket,
             } => Outcome::Saved {
                 ticket,
                 text_id,
-                result: vault.write(&path, &text, expected).map_err(failure),
+                result: if is_rewrite {
+                    vault.rewrite(&path, &text, expected)
+                } else {
+                    vault.write(&path, &text, expected)
+                }
+                .map_err(failure),
             },
             Self::Overwrite {
                 path,
@@ -350,6 +359,9 @@ pub(crate) struct Session {
     writing: Option<Write>,
     /// Whether the user asked to save while a write was on its way.
     save_queued: bool,
+    /// Whether the next save writes a change Pothi made itself (a restored
+    /// version, D53), which always keeps the text it replaces.
+    next_save_is_rewrite: bool,
     /// The notes shown in this session, newest first.
     recent: RecentNotes,
     /// The notes to go back and forward to (D42).
@@ -389,6 +401,7 @@ impl Session {
             load_after_change: None,
             writing: None,
             save_queued: false,
+            next_save_is_rewrite: false,
             recent: RecentNotes::default(),
             navigation: NavigationHistory::default(),
             queued_changes: VecDeque::new(),
@@ -597,8 +610,23 @@ impl Session {
             text: self.document.file_text(),
             expected: note.fingerprint,
             text_id: self.document.text_id(),
+            is_rewrite: std::mem::take(&mut self.next_save_is_rewrite),
             ticket,
         }))
+    }
+
+    /// Replaces the open note's text with `text`, a version being restored
+    /// (D53), as one edit the user can undo, and saves it at once; that
+    /// save keeps the text it replaces as a version, so the restore can be
+    /// taken back after the note is closed too. Nothing happens with no
+    /// note open, while a question waits or other text is on its way in.
+    pub(crate) fn restore(&mut self, text: &str) -> Option<Effect> {
+        if self.note.is_none() || self.prompt.is_some() || self.is_replacing_text() {
+            return None;
+        }
+        self.document.perform(Action::ReplaceAll(text.to_owned()));
+        self.next_save_is_rewrite = self.is_dirty();
+        self.save()
     }
 
     /// Acts on the user's answer to the current prompt.

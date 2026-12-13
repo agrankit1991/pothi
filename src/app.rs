@@ -8,6 +8,7 @@
 //! made by other programs.
 
 use crate::app_command::{AppCommand, is_known};
+use crate::comparison::{Comparison, Row};
 use crate::config_file::Config;
 use crate::destination::{Destination, destination};
 use crate::explorer::{Explorer, ScanTicket};
@@ -22,6 +23,8 @@ use crate::press_sensor::press_sensor;
 use crate::quick_switcher::QuickSwitcher;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use crate::state_file::{self, LastPlace};
+use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
+use crate::version_time::{VersionDay, VersionTime};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
@@ -36,6 +39,7 @@ use cosmic::widget::{
     self, ContextDrawer, button, context_drawer, icon, list, menu, nav_bar, text, text_input,
     tooltip,
 };
+use jiff::tz::TimeZone;
 use pothi_editor::{Action, Position, Shortcuts, SuggestionEvent, live_preview};
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
@@ -43,7 +47,7 @@ use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How long a burst of changes on disk gathers before the tree and the open
 /// note follow it: long enough that a save or a sync lands as one update,
@@ -114,6 +118,11 @@ pub(crate) struct Pothi {
     state_file: Option<PathBuf>,
     /// The place last remembered there, or read from there at start.
     place_kept: Option<LastPlace>,
+    /// The open note's earlier versions, in the Context panel (D53).
+    history: VersionHistory,
+    /// The computer's time zone, read at start, in which versions are
+    /// dated.
+    time_zone: TimeZone,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -176,6 +185,19 @@ pub(crate) enum SwitcherEvent {
     Pressed,
 }
 
+/// What happens to the version history in the Context panel (D53).
+#[derive(Debug, Clone)]
+pub(crate) enum HistoryEvent {
+    /// Versions were listed or read in the background.
+    Done(HistoryOutcome),
+    /// The user opened the version at this place in the list, to compare.
+    Open(usize),
+    /// The user went back from the opened version to the list.
+    Close,
+    /// The user restored the opened version.
+    Restore,
+}
+
 /// Everything that changes Pothi's state.
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -212,6 +234,8 @@ pub(crate) enum Message {
     OpenNote(VaultPath),
     /// Show (`true`) or hide the Context panel.
     ShowContext(bool),
+    /// Something happened to the version history (D53).
+    History(HistoryEvent),
     /// Show the quick switcher.
     OpenSwitcher,
     /// Something happened to the quick switcher while it shows.
@@ -289,6 +313,8 @@ impl cosmic::Application for Pothi {
             shortcuts: Shortcuts::default(),
             state_file: flags.state_file,
             place_kept: flags.last_place.clone(),
+            history: VersionHistory::default(),
+            time_zone: TimeZone::system(),
         };
         pothi.apply_config(&flags.config, flags.config_problem);
         let work = match (flags.path, flags.last_place) {
@@ -582,8 +608,9 @@ impl cosmic::Application for Pothi {
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
             Message::ShowContext(show) => {
                 self.core.set_show_context(show);
-                None
+                return self.list_versions();
             }
+            Message::History(event) => return self.history_event(event),
             Message::FilesChanged => {
                 let scan = self.rescan();
                 let effect = self.session.files_changed();
@@ -723,6 +750,7 @@ impl Pothi {
                 self.index = Arc::default();
                 self.form = None;
                 self.menu_entry = None;
+                self.history.forget();
                 let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
                 return Task::batch([self.rescan(), self.finish(effect)]);
             }
@@ -863,15 +891,153 @@ impl Pothi {
         } else {
             Task::none()
         };
-        Task::batch([scan, self.finish(effect)])
+        Task::batch([scan, self.list_versions(), self.finish(effect)])
+    }
+
+    /// Lists the open note's versions again while the Context panel shows:
+    /// after a save, a load or a change on disk, any of which may add a
+    /// version or open another note.
+    fn list_versions(&mut self) -> Task<Message> {
+        if !self.core.show_context() {
+            return Task::none();
+        }
+        let work = self.history.list(self.session.note());
+        self.read_history(work)
+    }
+
+    /// Takes in what happened to the version history: background work done,
+    /// a version opened or closed, or the opened version restored.
+    fn history_event(&mut self, event: HistoryEvent) -> Task<Message> {
+        match event {
+            HistoryEvent::Done(outcome) => {
+                self.history.finish(outcome);
+                Task::none()
+            }
+            HistoryEvent::Open(index) => {
+                let work = self
+                    .history
+                    .open(index, self.session.document().file_text());
+                self.read_history(work)
+            }
+            HistoryEvent::Close => {
+                self.history.close();
+                Task::none()
+            }
+            HistoryEvent::Restore => {
+                let text = self.history.restorable().map(str::to_owned);
+                self.history.close();
+                let effect = text.and_then(|text| self.session.restore(&text));
+                self.finish(effect)
+            }
+        }
+    }
+
+    /// Runs `work` on the version history in the background.
+    fn read_history(&self, work: Option<HistoryWork>) -> Task<Message> {
+        match (work, self.vault.clone()) {
+            (Some(work), Some(vault)) => {
+                in_background(move || Message::History(HistoryEvent::Done(work.run(&vault))))
+            }
+            _ => Task::none(),
+        }
     }
 
     /// The Context panel's content: what Pothi knows around the open note,
-    /// in sections. Its one section is the note's backlinks.
+    /// in sections: the notes that link to it, and its earlier versions
+    /// (D53). A version opened to compare takes the panel's place.
     fn context_panel(&self) -> Element<'_, Message> {
-        cosmic::iced::widget::column![text::heading(fl!("backlinks")), self.backlinks_section()]
-            .spacing(12)
-            .into()
+        if let Some(opened) = self.history.opened() {
+            return self.version_view(opened);
+        }
+        let mut sections = cosmic::iced::widget::column![
+            text::heading(fl!("backlinks")),
+            self.backlinks_section()
+        ]
+        .spacing(12);
+        if self.session.note().is_some() {
+            sections = sections
+                .push(text::heading(fl!("versions")))
+                .push(self.versions_section());
+        }
+        sections.into()
+    }
+
+    /// The versions section: the open note's earlier versions, newest
+    /// first, each a button that opens it to compare.
+    fn versions_section(&self) -> Element<'_, Message> {
+        if let Some(failure) = self.history.failure() {
+            return text::body(fl!("versions-failed", reason = failure)).into();
+        }
+        let versions = self.history.versions();
+        if versions.is_empty() {
+            return text::body(if self.history.is_listing() {
+                fl!("versions-reading")
+            } else {
+                fl!("versions-none")
+            })
+            .into();
+        }
+        let now = SystemTime::now();
+        let mut rows = list::list_column();
+        for (index, version) in versions.iter().enumerate() {
+            rows = rows.add(
+                list::button(text::body(self.version_label(version.saved_at(), now)))
+                    .on_press(Message::History(HistoryEvent::Open(index))),
+            );
+        }
+        rows.into()
+    }
+
+    /// When a version was kept, as the version history names it.
+    fn version_label(&self, saved_at: SystemTime, now: SystemTime) -> String {
+        match VersionTime::of(saved_at, now, &self.time_zone) {
+            Some(VersionTime {
+                day: VersionDay::Today,
+                clock,
+            }) => fl!("version-today", time = clock),
+            Some(VersionTime {
+                day: VersionDay::Yesterday,
+                clock,
+            }) => fl!("version-yesterday", time = clock),
+            Some(VersionTime {
+                day: VersionDay::On(date),
+                clock,
+            }) => fl!("version-on", date = date, time = clock),
+            None => fl!("version-unknown-time"),
+        }
+    }
+
+    /// A version opened to compare: when it was kept, what restoring it
+    /// would change, and the button that restores it.
+    fn version_view<'a>(&'a self, opened: &'a OpenedVersion) -> Element<'a, Message> {
+        let back = button::icon(icon::from_name("go-previous-symbolic"))
+            .label(fl!("all-versions"))
+            .on_press(Message::History(HistoryEvent::Close));
+        let when = self.version_label(opened.version.saved_at(), SystemTime::now());
+        let view =
+            cosmic::iced::widget::column![back, text::heading(fl!("version-from", when = when))]
+                .spacing(12);
+        match &opened.reading {
+            Reading::Waiting(_) => view.push(text::body(fl!("versions-reading"))),
+            Reading::Failed(reason) => {
+                view.push(text::body(fl!("version-failed", reason = reason.as_str())))
+            }
+            Reading::Read { comparison, .. } if comparison.is_same() => {
+                view.push(text::body(fl!("version-same")))
+            }
+            Reading::Read { comparison, .. } => view
+                .push(text::body(fl!(
+                    "version-changes",
+                    added = comparison.added,
+                    removed = comparison.removed
+                )))
+                .push(
+                    button::suggested(fl!("restore-version"))
+                        .on_press(Message::History(HistoryEvent::Restore)),
+                )
+                .push(comparison_rows(comparison)),
+        }
+        .into()
     }
 
     /// What the Context panel's button says on hover: how many notes link
@@ -1435,6 +1601,61 @@ fn open_in_background(folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) ->
             .map_err(|error| error.to_string());
         Message::VaultOpened(ticket, opened)
     })
+}
+
+/// What restoring a version changes, line by line (D53): lines it removes
+/// marked `-` on the theme's destructive colour, lines it brings back
+/// marked `+` on its success colour, and unchanged runs as counts.
+fn comparison_rows(comparison: &Comparison) -> Element<'_, Message> {
+    let mut rows = cosmic::iced::widget::Column::new().spacing(2);
+    for row in &comparison.rows {
+        rows = rows.push(match row {
+            Row::Same(line) => diff_line("  ", line, None),
+            Row::Removed(line) => diff_line(
+                "- ",
+                line,
+                Some(cosmic::cosmic_theme::Theme::destructive_color),
+            ),
+            Row::Added(line) => {
+                diff_line("+ ", line, Some(cosmic::cosmic_theme::Theme::success_color))
+            }
+            Row::Unchanged(count) => {
+                let count = *count;
+                text::caption(fl!("unchanged-lines", count = count)).into()
+            }
+        });
+    }
+    if comparison.rows_left_out > 0 {
+        rows = rows.push(text::caption(fl!(
+            "rows-left-out",
+            count = comparison.rows_left_out
+        )));
+    }
+    rows.into()
+}
+
+/// One line of a comparison in the editor's monospace font, after its
+/// `mark`, on a faint ground of the `tint` colour when it changes.
+fn diff_line<'a>(
+    mark: &str,
+    line: &str,
+    tint: Option<fn(&cosmic::cosmic_theme::Theme) -> cosmic::cosmic_theme::palette::Srgba>,
+) -> Element<'a, Message> {
+    let content = text::monotext(format!("{mark}{line}"));
+    let Some(tint) = tint else {
+        return content.into();
+    };
+    widget::container(content)
+        .width(Length::Fill)
+        .class(cosmic::theme::Container::custom(move |theme| {
+            cosmic::iced::widget::container::Style {
+                background: Some(Background::Color(
+                    tint(theme.cosmic()).with_alpha(0.2).into(),
+                )),
+                ..Default::default()
+            }
+        }))
+        .into()
 }
 
 /// Runs blocking `work` on its own thread, so the disk never stalls the UI,

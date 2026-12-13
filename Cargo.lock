@@ -4000,6 +4000,7 @@ dependencies = [
  "i18n-embed-fl",
  "iced_accessibility",
  "iced_test",
+ "jiff 1.1.1",
  "libcosmic",
  "log",
  "pothi-editor",

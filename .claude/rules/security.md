@@ -28,6 +28,7 @@ paths:
 ## Untrusted input
 
 - **Notes are untrusted.** Markdown may come from shared vaults or downloads. Parsing and rendering never panic, never hang, and never recurse in proportion to input nesting without a bound.
+- **Versions are compared within a bound** (D53). The comparison matches shared lines at both ends, then compares the rest in full only up to 4,000,000 line pairs (8 MB) and shows the rest as replaced whole; the panel holds at most 400 rows. Versions are read and compared off the UI thread.
 - **Code in notes is untrusted too** (D50). Highlighting reads at most 64 KiB of code per note and no line over 4 KiB, and fancy-regex's backtracking limit turns a runaway pattern into no match, so a crafted code block costs a bounded pause and never a hang or a panic.
 - **Paths stay inside the vault.** Every path that comes from note content (wikilinks, embeds, attachments) is resolved, canonicalised and checked to lie under the vault root; `..` and symlinks that lead outside are refused.
 - **Check at the moment of use, on every path.** Containment is checked each time a file is opened, the vault folder itself included, never from a path resolved earlier; only regular files are read or written, since a pipe or device can block or misbehave. (A top-level note once skipped the check; D20.)

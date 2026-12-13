@@ -88,3 +88,33 @@ backlink-count = { $count ->
 
 # Reopening the last vault at start (D49)
 reopen-failed = { $folder } couldn't be reopened: { $reason }
+
+## Note versions (D53)
+versions = Versions
+versions-reading = Reading versions
+versions-none = No earlier versions yet. Pothi keeps one when you start editing after a pause.
+versions-failed = Versions couldn't be read: { $reason }
+version-today = Today, { $time }
+version-yesterday = Yesterday, { $time }
+version-on = { $date }, { $time }
+version-unknown-time = At an unknown time
+all-versions = All versions
+version-from = Version from { $when }
+version-failed = This version couldn't be read: { $reason }
+version-same = This version is the same as the note now.
+version-changes = Restoring it brings back { $added ->
+    [one] { $added } line
+   *[other] { $added } lines
+} and removes { $removed ->
+    [one] { $removed } line
+   *[other] { $removed } lines
+}.
+restore-version = Restore this version
+unchanged-lines = { $count ->
+    [one] { $count } unchanged line
+   *[other] { $count } unchanged lines
+}
+rows-left-out = { $count ->
+    [one] and { $count } more line
+   *[other] and { $count } more lines
+}

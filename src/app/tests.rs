@@ -2171,3 +2171,227 @@ fn the_runtime_reaches_the_apps_own_core() {
     assert!(pothi.core().show_context());
     assert!(pothi.core.show_context());
 }
+
+/// Puts a version of `plan.md` holding `text` into the vault at `folder`,
+/// kept at 10:05 UTC on 2024-10-04.
+fn plant_plan_version(folder: &TempDir, text: &str) {
+    let versions = folder.path().join(".pothi/versions/plan.md");
+    fs::create_dir_all(&versions).unwrap();
+    fs::write(versions.join("2024-10-04T10-05-00.000Z.md"), text).unwrap();
+}
+
+/// How the version planted by [`plant_plan_version`] is named in India's
+/// time zone; Fluent sets each argument apart with isolation marks.
+const PLANTED_LABEL: &str = "\u{2068}2024-10-04\u{2069}, \u{2068}15:35\u{2069}";
+
+/// Pothi on `folder` with `plan.md` open, the Context panel showing, and
+/// versions dated in India's time zone.
+fn with_versions_shown(folder: &TempDir) -> Pothi {
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    pothi.time_zone = TimeZone::fixed(jiff::tz::Offset::from_seconds(5 * 3600 + 1800).unwrap());
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::ShowContext(true));
+    pothi
+}
+
+/// Clicks the text `wanted` in the Context panel and sends what the click
+/// published.
+fn click_in_panel(pothi: &mut Pothi, wanted: &str) {
+    let mut ui = simulator(pothi.context_panel());
+    let place = text_at(&mut ui, wanted).unwrap_or_else(|| panic!("{wanted} is shown"));
+    press_at(&mut ui, place.center());
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.is_empty(), "a click on {wanted} does something");
+    for message in messages {
+        send(pothi, message);
+    }
+}
+
+#[test]
+fn the_context_panel_lists_versions_and_restores_one() {
+    let folder = notes();
+    plant_plan_version(&folder, "old plan\nkept");
+    let mut pothi = with_versions_shown(&folder);
+    click_in_panel(&mut pothi, PLANTED_LABEL);
+    let mut ui = simulator(pothi.context_panel());
+    let heading = format!("Version from \u{2068}{PLANTED_LABEL}\u{2069}");
+    for line in [
+        heading.as_str(),
+        "Restoring it brings back \u{2068}\u{2068}2\u{2069} lines\u{2069} and removes \u{2068}\u{2068}1\u{2069} line\u{2069}.",
+        "- plan",
+        "+ old plan",
+        "+ kept",
+        "Restore this version",
+    ] {
+        assert!(text_at(&mut ui, line).is_some(), "{line} is shown");
+    }
+    drop(ui);
+    click_in_panel(&mut pothi, "Restore this version");
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan.md")).unwrap(),
+        "old plan\nkept"
+    );
+    assert_eq!(pothi.session.document().text(), "old plan\nkept");
+    // The text the restore replaced is a version too, and the panel is back
+    // on the list.
+    assert_eq!(pothi.history.opened(), None);
+    assert_eq!(pothi.history.versions().len(), 2);
+}
+
+#[test]
+fn an_opened_version_goes_back_to_the_list_and_says_when_it_matches() {
+    let folder = notes();
+    plant_plan_version(&folder, "plan");
+    let mut pothi = with_versions_shown(&folder);
+    click_in_panel(&mut pothi, PLANTED_LABEL);
+    let mut ui = simulator(pothi.context_panel());
+    assert!(text_at(&mut ui, "This version is the same as the note now.").is_some());
+    assert!(text_at(&mut ui, "Restore this version").is_none());
+    drop(ui);
+    click_in_panel(&mut pothi, "All versions");
+    assert_eq!(pothi.history.opened(), None);
+    // Restoring with nothing restorable changes nothing.
+    send(&mut pothi, Message::History(HistoryEvent::Restore));
+    assert_eq!(pothi.session.document().text(), "plan");
+}
+
+#[test]
+fn the_versions_section_tells_when_there_are_none_or_they_cant_be_read() {
+    let folder = notes();
+    let mut pothi = with_versions_shown(&folder);
+    let mut ui = simulator(pothi.context_panel());
+    assert!(text_at(&mut ui, "Versions").is_some());
+    assert!(
+        text_at(
+            &mut ui,
+            "No earlier versions yet. Pothi keeps one when you start editing after a pause."
+        )
+        .is_some()
+    );
+    drop(ui);
+    fs::write(folder.path().join(".pothi"), "in the way").unwrap();
+    send(&mut pothi, Message::ShowContext(true));
+    assert!(pothi.history.failure().is_some());
+    let mut ui = simulator(pothi.context_panel());
+    let failed = ui.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text { content, .. } if content.starts_with("Versions couldn't be read") => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(failed.is_ok());
+}
+
+#[test]
+fn versions_follow_saves_while_the_panel_shows_and_rest_while_it_hides() {
+    let folder = notes();
+    let mut pothi = with_versions_shown(&folder);
+    type_text(&mut pothi, "!");
+    send(&mut pothi, ctrl_s());
+    assert_eq!(pothi.history.versions().len(), 1);
+    send(&mut pothi, Message::ShowContext(false));
+    pothi
+        .vault
+        .as_ref()
+        .unwrap()
+        .keep_version(&VaultPath::new("plan.md").unwrap(), "more")
+        .unwrap();
+    type_text(&mut pothi, "?");
+    send(&mut pothi, ctrl_s());
+    assert_eq!(pothi.history.versions().len(), 1);
+    send(&mut pothi, Message::ShowContext(true));
+    assert_eq!(pothi.history.versions().len(), 2);
+}
+
+#[test]
+fn a_version_that_cant_be_read_says_so() {
+    let folder = notes();
+    plant_plan_version(&folder, "old");
+    let mut pothi = with_versions_shown(&folder);
+    fs::remove_dir_all(folder.path().join(".pothi")).unwrap();
+    click_in_panel(&mut pothi, PLANTED_LABEL);
+    let mut ui = simulator(pothi.context_panel());
+    let failed = ui.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text { content, .. } if content.starts_with("This version couldn't be read") => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(failed.is_ok());
+}
+
+#[test]
+fn opening_another_vault_forgets_the_versions_shown() {
+    let folder = notes();
+    plant_plan_version(&folder, "old");
+    let mut pothi = with_versions_shown(&folder);
+    assert_eq!(pothi.history.versions().len(), 1);
+    let other = notes();
+    send(
+        &mut pothi,
+        Message::FolderChosen(Some(other.path().to_path_buf())),
+    );
+    assert_eq!(pothi.history.versions(), []);
+}
+
+#[test]
+fn comparisons_show_context_counts_and_tinted_changes() {
+    let now = "a\nb\nc\nd\ne\nf\ng\nh";
+    let version = "a\nb\nc\nd\nE\nf\ng\nh";
+    let comparison = Comparison::of(now, version);
+    let mut ui = simulator(comparison_rows(&comparison));
+    for line in [
+        "\u{2068}2\u{2069} unchanged lines",
+        "  c",
+        "- e",
+        "+ E",
+        "  g",
+        "\u{2068}1\u{2069} unchanged line",
+    ] {
+        assert!(text_at(&mut ui, line).is_some(), "{line} is shown");
+    }
+    // Drawing runs the tints' styles.
+    ui.snapshot(&cosmic::Theme::dark()).unwrap();
+
+    let long: Vec<String> = (0..500).map(|n| format!("line {n}")).collect();
+    let comparison = Comparison::of("", &long.join("\n"));
+    assert_eq!(comparison.rows_left_out, 100);
+    let mut ui = simulator(comparison_rows(&comparison));
+    // Far below the window, so searched by its text alone.
+    let more = ui.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text { content, .. } if content == "and \u{2068}100\u{2069} more lines" => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(more.is_ok());
+}
+
+#[test]
+fn versions_are_named_by_day_and_say_while_they_are_read() {
+    let folder = notes();
+    plant_plan_version(&folder, "old");
+    let mut pothi = with_versions_shown(&folder);
+    let now = SystemTime::now();
+    let day = Duration::from_hours(24);
+    assert!(pothi.version_label(now, now).starts_with("Today, "));
+    assert!(
+        pothi
+            .version_label(now - day, now)
+            .starts_with("Yesterday, ")
+    );
+    let far = SystemTime::UNIX_EPOCH + day * 365 * 9_000;
+    assert_eq!(pothi.version_label(far, now), "At an unknown time");
+
+    // A listing on its way, with nothing listed yet.
+    pothi.history.forget();
+    pothi.history.list(pothi.session.note());
+    let mut ui = simulator(pothi.context_panel());
+    assert!(text_at(&mut ui, "Reading versions").is_some());
+    drop(ui);
+    // A version opened and still being read.
+    send(&mut pothi, Message::ShowContext(true));
+    pothi.history.open(0, String::new());
+    let mut ui = simulator(pothi.context_panel());
+    assert!(text_at(&mut ui, "Reading versions").is_some());
+}

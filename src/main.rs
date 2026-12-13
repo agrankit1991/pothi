@@ -9,6 +9,7 @@
 
 mod app;
 mod app_command;
+mod comparison;
 mod config_file;
 mod destination;
 mod diagnostic_log;
@@ -27,6 +28,8 @@ mod quick_switcher;
 mod recent_notes;
 mod session;
 mod state_file;
+mod version_history;
+mod version_time;
 
 use cosmic::iced::{Limits, Size};
 use std::path::PathBuf;
