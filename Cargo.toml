@@ -17,6 +17,7 @@ members = ["crates/*", "xtask"]
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git" }
 pothi-editor = { path = "crates/pothi-editor" }
 pothi-index = { path = "crates/pothi-index" }
+pothi-keymap = { path = "crates/pothi-keymap" }
 pothi-markdown = { path = "crates/pothi-markdown" }
 pothi-vault = { path = "crates/pothi-vault" }
 

@@ -18,9 +18,11 @@ mod display;
 mod document;
 mod history;
 mod markdown;
+mod shortcuts;
 mod suggestions;
 mod widget;
 
 pub use document::{Action, Document, DocumentId, Motion, Position, TextId};
+pub use shortcuts::{EditorCommand, Shortcuts};
 pub use suggestions::{Suggestion, SuggestionEvent};
 pub use widget::{LivePreview, live_preview};

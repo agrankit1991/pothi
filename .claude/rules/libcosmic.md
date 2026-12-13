@@ -22,6 +22,8 @@ paths:
 
 - `mouse::Click` and `mouse::click::Kind` live in `cosmic::iced::advanced::mouse`, not `cosmic::iced::mouse`.
 - `Padding::x()` / `Padding::y()` return the total horizontal / vertical padding; `horizontal()` / `vertical()` are setters.
+- **Key presses:** `KeyPressed.key` is the key without modifiers (lowercase for letters), `text` is what the layout types with every modifier held (Ctrl+S gives a control character), and `Key::to_latin(physical)` gives the Latin letter on non-Latin layouts. There is no `key::Named::Space`: Space arrives as `Key::Character(" ")`. The stock key map (`Binding::from_key_press`) turns Alt+Left into a plain caret move and captures it, so an app shortcut on Alt+arrows never reaches the app through a stock text editor; Pothi's editor takes chords from its keymap first (D43). Checked 2026-12-13.
+- `event::listen_with(f)` takes a plain `fn(Event, event::Status, window::Id) -> Option<Message>`, the event by value; the mouse's side buttons arrive as `mouse::Button::Back` and `Forward`.
 - The stock key map is reusable: `cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion, Status}` and `Binding::from_key_press`, which returns `None` unless `status` is `Status::Focused`.
 - Theme colours: `cosmic::theme::active().cosmic()` gives `on_bg_color()`, `accent_color()`, `accent_text_color()`; `Color::from(..)` converts them. Fonts: `cosmic::font::default()` and `cosmic::font::mono()`.
 

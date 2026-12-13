@@ -1,0 +1,20 @@
+[package]
+name = "pothi-keymap"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's keymap: which shortcut runs which command, from a preset and the user's own bindings"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Key presses as the toolkit reports them, read into chords. From the same
+# libcosmic commit as the app, so the types are the app's own.
+iced_core = { git = "https://github.com/pop-os/libcosmic.git" }
+# Reads the [keymap] section of config.toml and the preset files.
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }

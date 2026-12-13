@@ -12,6 +12,7 @@
 use crate::display::{DisplayLine, LineView};
 use crate::document::{Action, Document, DocumentId, Motion, Position};
 use crate::markdown::TextStyle;
+use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use cosmic::iced::advanced::Shell;
 use cosmic::iced::advanced::clipboard::{self, Clipboard};
@@ -27,6 +28,7 @@ use cosmic::iced::{
     Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment, font,
     keyboard, window,
 };
+use pothi_keymap::Chord;
 
 /// The paragraph type of libcosmic's renderer.
 type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
@@ -74,6 +76,7 @@ pub struct LivePreview<'a, Message> {
     on_follow: Option<Box<dyn Fn(Position) -> Message + 'a>>,
     suggestions: &'a [Suggestion],
     on_suggestion: Option<Box<dyn Fn(SuggestionEvent) -> Message + 'a>>,
+    shortcuts: Option<&'a Shortcuts>,
     is_covered: bool,
     text_size: f32,
     padding: Padding,
@@ -90,6 +93,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             on_follow: None,
             suggestions: &[],
             on_suggestion: None,
+            shortcuts: None,
             is_covered: false,
             text_size: 16.0,
             padding: Padding::from(16.0),
@@ -138,6 +142,16 @@ impl<'a, Message> LivePreview<'a, Message> {
     #[must_use]
     pub fn covered(mut self, is_covered: bool) -> Self {
         self.is_covered = is_covered;
+        self
+    }
+
+    /// Takes shortcuts from `shortcuts` (D43): a chord bound to an editor
+    /// command runs it; a chord bound to another command is left to the
+    /// app. Without shortcuts the editor runs no commands from the
+    /// keyboard. Plain keys (typing, arrows, Enter) work either way.
+    #[must_use]
+    pub fn shortcuts(mut self, shortcuts: &'a Shortcuts) -> Self {
+        self.shortcuts = Some(shortcuts);
         self
     }
 
@@ -436,6 +450,45 @@ impl<'a, Message> LivePreview<'a, Message> {
         }
     }
 
+    /// Carries out an editor command a shortcut ran: edits and selections
+    /// as actions, the clipboard and caret motions as the key map's own
+    /// bindings would.
+    fn run(
+        &self,
+        command: EditorCommand,
+        state: &mut State,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let (motion, select) = match command {
+            EditorCommand::Undo => return self.publish(shell, Action::Undo),
+            EditorCommand::Redo => return self.publish(shell, Action::Redo),
+            EditorCommand::SelectAll => return self.publish(shell, Action::SelectAll),
+            EditorCommand::DeleteWordBackward => {
+                return self.publish(shell, Action::DeleteWordBackward);
+            }
+            EditorCommand::DeleteWordForward => {
+                return self.publish(shell, Action::DeleteWordForward);
+            }
+            EditorCommand::Cut => return self.apply_binding(Binding::Cut, state, clipboard, shell),
+            EditorCommand::Copy => {
+                return self.apply_binding(Binding::Copy, state, clipboard, shell);
+            }
+            EditorCommand::Paste => {
+                return self.apply_binding(Binding::Paste, state, clipboard, shell);
+            }
+            EditorCommand::WordLeft => (KeyMotion::WordLeft, false),
+            EditorCommand::WordRight => (KeyMotion::WordRight, false),
+            EditorCommand::SelectWordLeft => (KeyMotion::WordLeft, true),
+            EditorCommand::SelectWordRight => (KeyMotion::WordRight, true),
+            EditorCommand::DocumentStart => (KeyMotion::DocumentStart, false),
+            EditorCommand::DocumentEnd => (KeyMotion::DocumentEnd, false),
+            EditorCommand::SelectToDocumentStart => (KeyMotion::DocumentStart, true),
+            EditorCommand::SelectToDocumentEnd => (KeyMotion::DocumentEnd, true),
+        };
+        self.apply_motion(motion, select, state, shell);
+    }
+
     /// Turns a key-map motion into an action: text-only motions go to the
     /// document, vertical ones are resolved against the layout here.
     fn apply_motion(
@@ -576,8 +629,11 @@ impl<'a, Message> LivePreview<'a, Message> {
         link_under(state, index, local)
     }
 
-    /// Handles a key press: undo and redo first, then the standard text-editor
-    /// key map.
+    /// Handles a key press. A shortcut chord (Ctrl, Alt or Super held, or a
+    /// function key) runs the editor command it is bound to, is left to the
+    /// app when another command has it, and otherwise types its text where
+    /// the keyboard layout types with those keys held. Other presses go
+    /// through the standard text-editor key map.
     fn on_key_press(
         &self,
         state: &mut State,
@@ -590,9 +646,24 @@ impl<'a, Message> LivePreview<'a, Message> {
                 .filter(|character| !character.is_control())
                 .collect()
         });
-        if let Some(action) = history_shortcut(&press) {
-            self.publish(shell, action);
-            shell.capture_event();
+        if let Some(chord) = Chord::of_press(&press.key, press.physical_key, press.modifiers)
+            .filter(Chord::is_shortcut)
+        {
+            match self.shortcuts.and_then(|shortcuts| shortcuts.get(&chord)) {
+                Some(Shortcut::Editor(command)) => {
+                    self.run(command, state, clipboard, shell);
+                    shell.capture_event();
+                }
+                Some(Shortcut::Elsewhere) => {}
+                None => {
+                    if let Some(text) = typed.filter(|text| !text.is_empty())
+                        && types_with(press.modifiers)
+                    {
+                        self.publish(shell, Action::Insert(text));
+                        shell.capture_event();
+                    }
+                }
+            }
         } else if let Some(binding) = Binding::from_key_press(press) {
             match (binding, typed) {
                 // The key map keeps only the first character, but one press
@@ -1004,22 +1075,15 @@ impl State {
     }
 }
 
-/// The scroll position, anchored to the line at the top of the view.
-/// Undo and redo keys, which the standard key map leaves out: Ctrl+Z to
-/// undo, Ctrl+Shift+Z or Ctrl+Y to redo (Cmd on macOS). Matched by the key's
-/// Latin letter, so they work on other keyboard layouts too.
-fn history_shortcut(press: &KeyPress) -> Option<Action> {
-    if !press.modifiers.command() {
-        return None;
-    }
-    match press.key.to_latin(press.physical_key)?.to_ascii_lowercase() {
-        'z' if press.modifiers.shift() => Some(Action::Redo),
-        'z' => Some(Action::Undo),
-        'y' => Some(Action::Redo),
-        _ => None,
-    }
+/// Whether a press with `modifiers` held types its text when no shortcut
+/// has it: with Alt (Option on macOS types accented letters) and with
+/// Ctrl+Alt (as Windows reports the right Alt key on many layouts), never
+/// with Ctrl alone or Super.
+fn types_with(modifiers: keyboard::Modifiers) -> bool {
+    !modifiers.logo() && (!modifiers.control() || modifiers.alt())
 }
 
+/// The scroll position, anchored to the line at the top of the view.
 #[derive(Debug, Clone, Copy, Default)]
 struct ScrollTop {
     /// Index of the line at the top of the view.

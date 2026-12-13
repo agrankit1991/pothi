@@ -13,15 +13,22 @@ use cosmic::iced::advanced::clipboard;
 use cosmic::iced::advanced::input_method;
 use cosmic::iced::advanced::renderer::Headless;
 use cosmic::iced::keyboard::{self, Key, Modifiers, key::Named};
-use cosmic::iced::{Event, Point, Size, mouse};
+use cosmic::iced::{Event, Point, Size, event, mouse};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
-use pothi_editor::{Action, Document, Motion, Position, Suggestion, SuggestionEvent, live_preview};
+use pothi_editor::{
+    Action, Document, Motion, Position, Shortcuts, Suggestion, SuggestionEvent, live_preview,
+};
+use std::sync::LazyLock;
 
 type Editor<'a> = Simulator<'a, Action, cosmic::Theme, cosmic::Renderer>;
 
 const SIZE: Size = Size::new(800.0, 600.0);
+
+/// The editor's shortcuts from Pothi's default keymap, as the app gives them.
+static SHORTCUTS: LazyLock<Shortcuts> =
+    LazyLock::new(|| Shortcuts::new(&pothi_keymap::default_keymap()));
 
 /// The vertical middle of line `line` of plain text.
 fn row(line: u16) -> f32 {
@@ -30,7 +37,10 @@ fn row(line: u16) -> f32 {
 
 /// An editable editor over `document`.
 fn editor(document: &Document) -> Editor<'_> {
-    let element: Element<'_, Action> = live_preview(document).on_action(|action| action).into();
+    let element: Element<'_, Action> = live_preview(document)
+        .on_action(|action| action)
+        .shortcuts(&SHORTCUTS)
+        .into();
     Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
 }
 
@@ -112,6 +122,7 @@ impl Window {
         let events: Vec<Event> = events.into_iter().collect();
         let element: Element<'_, Action> = live_preview(&self.document)
             .on_action(|action| action)
+            .shortcuts(&SHORTCUTS)
             .covered(self.is_covered)
             .into();
         let mut ui = UserInterface::build(
@@ -140,6 +151,7 @@ impl Window {
         ))];
         let element: Element<'_, Action> = live_preview(&self.document)
             .on_action(|action| action)
+            .shortcuts(&SHORTCUTS)
             .covered(self.is_covered)
             .into();
         let mut ui = UserInterface::build(
@@ -995,6 +1007,7 @@ fn suggesting<'a>(
 ) -> Simulator<'a, Suggested, cosmic::Theme, cosmic::Renderer> {
     let element: Element<'_, Suggested> = live_preview(document)
         .on_action(Suggested::Edit)
+        .shortcuts(&SHORTCUTS)
         .suggestions(items, Suggested::Suggestion)
         .into();
     Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
@@ -1207,4 +1220,99 @@ fn an_editor_that_does_not_follow_links_keeps_the_text_pointer_on_them() {
             ..
         }
     ));
+}
+
+/// A key press carrying `text`, the text the keyboard layout types for it.
+fn press_typing(key: impl Into<Key>, modifiers: Modifiers, text: &str) -> Event {
+    let key = key.into();
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers,
+        repeat: false,
+        text: Some(text.into()),
+    })
+}
+
+#[test]
+fn a_chord_bound_to_an_app_command_reaches_the_app_untouched() {
+    let document = Document::new("text");
+    let mut ui = editor(&document);
+    let statuses = ui.simulate([
+        press(Key::Named(Named::ArrowLeft), Modifiers::ALT),
+        press(Key::Named(Named::ArrowLeft), Modifiers::empty()),
+    ]);
+    assert_eq!(statuses, [event::Status::Ignored, event::Status::Captured]);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [moved(Motion::Left, false)]
+    );
+}
+
+#[test]
+fn editing_chords_run_the_commands_the_keymap_binds() {
+    let document = Document::new("some text");
+    let ctrl = Modifiers::CTRL;
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    assert_eq!(
+        actions(
+            &document,
+            [
+                press(Key::Named(Named::Backspace), ctrl),
+                press(Key::Named(Named::Delete), ctrl),
+                press(Key::Named(Named::ArrowLeft), ctrl),
+                press(Key::Named(Named::ArrowRight), ctrl_shift),
+                press(Key::Named(Named::Home), ctrl),
+                press(Key::Named(Named::End), ctrl_shift),
+            ]
+        ),
+        [
+            Action::DeleteWordBackward,
+            Action::DeleteWordForward,
+            moved(Motion::WordLeft, false),
+            moved(Motion::WordRight, true),
+            moved(Motion::DocumentStart, false),
+            moved(Motion::DocumentEnd, true),
+        ]
+    );
+}
+
+#[test]
+fn an_unbound_chord_types_only_where_layouts_type_with_its_keys() {
+    let document = Document::new("");
+    assert_eq!(
+        actions(
+            &document,
+            [
+                // Option on macOS and AltGr reported as Ctrl+Alt on Windows.
+                press_typing(letter("e"), Modifiers::ALT, "\u{e9}"),
+                press_typing(letter("q"), Modifiers::CTRL | Modifiers::ALT, "@"),
+                // Ctrl alone and Super never type.
+                press_typing(letter("1"), Modifiers::CTRL, "1"),
+                press_typing(letter("a"), Modifiers::LOGO, "a"),
+                press_typing(letter("k"), Modifiers::CTRL, "\u{b}"),
+            ]
+        ),
+        [Action::Insert("\u{e9}".into()), Action::Insert("@".into())]
+    );
+}
+
+#[test]
+fn an_editor_without_shortcuts_runs_no_commands_from_the_keyboard() {
+    let document = Document::new("some text");
+    let element: Element<'_, Action> = live_preview(&document).on_action(|action| action).into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    ui.simulate([
+        press(letter("z"), Modifiers::CTRL),
+        press(Key::Named(Named::Backspace), Modifiers::CTRL),
+    ]);
+    ui.typewrite("x");
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Action::Insert("x".into())]
+    );
 }

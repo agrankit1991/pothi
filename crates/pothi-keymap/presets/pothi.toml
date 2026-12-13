@@ -1,0 +1,35 @@
+# Pothi's own shortcuts (D43): the preset a keymap starts from unless
+# ~/.config/pothi/config.toml names another (D44). Each command id lists
+# the chords that run it; an empty list means no shortcut, so the command
+# is there to bind. Chords are written Ctrl+Alt+Shift+Super+Key.
+
+[commands]
+# Notes, folders and the vault.
+"note.save" = ["Ctrl+S"]
+"note.new" = ["Ctrl+N"]
+"folder.new" = []
+"vault.open" = []
+"switcher.open" = ["Ctrl+O"]
+"context-panel.toggle" = []
+
+# Going back and forward between the notes shown (D42).
+"navigation.back" = ["Alt+Left"]
+"navigation.forward" = ["Alt+Right"]
+
+# Editing.
+"editor.undo" = ["Ctrl+Z"]
+"editor.redo" = ["Ctrl+Shift+Z", "Ctrl+Y"]
+"editor.cut" = ["Ctrl+X"]
+"editor.copy" = ["Ctrl+C", "Ctrl+Insert"]
+"editor.paste" = ["Ctrl+V"]
+"editor.select-all" = ["Ctrl+A"]
+"editor.word-left" = ["Ctrl+Left"]
+"editor.word-right" = ["Ctrl+Right"]
+"editor.select-word-left" = ["Ctrl+Shift+Left"]
+"editor.select-word-right" = ["Ctrl+Shift+Right"]
+"editor.document-start" = ["Ctrl+Home"]
+"editor.document-end" = ["Ctrl+End"]
+"editor.select-to-document-start" = ["Ctrl+Shift+Home"]
+"editor.select-to-document-end" = ["Ctrl+Shift+End"]
+"editor.delete-word-backward" = ["Ctrl+Backspace"]
+"editor.delete-word-forward" = ["Ctrl+Delete"]
