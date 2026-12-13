@@ -38,6 +38,7 @@ paths:
 
 - No network access without an explicit user action, and no telemetry. Remote images in notes are not fetched by default, because fetching reveals what is being read.
 - Note contents never go into logs or error messages.
+- **No copies of note contents on disk** beyond the notes themselves: no thumbnail, index or search caches written out. Encrypted vaults (D52) will hold plaintext only in Pothi's memory, and a cache written today would leak them later. A feature that needs a cache on disk asks first. The one exception is the user's: note versions in the vault's `.pothi/versions/` (D53), encrypted in an encrypted vault like its notes.
 - **The state file (D49)** names the vault and note last open, so it is private too: its folder 0700 and the file 0600 on unix, replaced whole by a rename.
 - **The diagnostic log (D41)** is private: its folder is created 0700 and the file 0600 on unix, since records name notes' paths. Pothi's own records never hold note contents; at `trace` level, records from other crates may include data they handle (not verified crate by crate), which is why the default keeps warnings and errors only.
 - **Pothi takes no drops from other apps** (D45): on Hyprland a drop never finishes and stalls every app the drag touched. When drops return, they accept Copy only (D40): a drag source that honours Move deletes its file once dropped, so a Move drop would remove the note the user dragged in.
