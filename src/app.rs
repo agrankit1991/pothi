@@ -233,12 +233,6 @@ impl cosmic::Application for Pothi {
         ]
     }
 
-    fn header_end(&self) -> Vec<Element<'_, Message>> {
-        let save = button::icon(icon::from_name("document-save-symbolic"))
-            .on_press_maybe(self.session.is_dirty().then_some(Message::Save));
-        vec![with_tooltip(save, fl!("save"))]
-    }
-
     fn context_drawer(&self) -> ContextDrawer<'_, Message> {
         context_drawer(self.context_panel(), Message::ShowContext(false))
             .title(fl!("context-panel"))
@@ -249,11 +243,15 @@ impl cosmic::Application for Pothi {
     /// shows how many notes link to the open one, on the right.
     fn footer(&self) -> Option<Element<'_, Message>> {
         let status = NoteStatus::of(&self.session);
-        let save = status.save.map_or_else(String::new, |save| match save {
+        let state = status.save.map_or_else(String::new, |save| match save {
             SaveState::Saved => fl!("saved"),
             SaveState::Unsaved => fl!("unsaved"),
             SaveState::Saving => fl!("saving"),
         });
+        // Save sits beside the state it changes, only while there is
+        // something to save (D40).
+        let save = (status.save == Some(SaveState::Unsaved))
+            .then(|| button::text(fl!("save")).on_press(Message::Save));
         let words = if status.counts_selection {
             fl!("selected-words", count = status.words)
         } else {
@@ -261,7 +259,8 @@ impl cosmic::Application for Pothi {
         };
         let caret = fl!("caret-place", line = status.line, column = status.column);
         let mut bar = cosmic::iced::widget::row![
-            text::caption(save),
+            text::caption(state),
+            cosmic::iced::widget::Row::new().push_maybe(save),
             cosmic::iced::widget::space().width(Length::Fill),
             text::caption(caret),
             text::caption(words),
@@ -269,17 +268,18 @@ impl cosmic::Application for Pothi {
         .spacing(16)
         .align_y(Alignment::Center);
         if self.vault.is_some() {
-            let label = self.session.note().map_or_else(
-                || fl!("context-panel"),
-                |note| fl!("backlink-count", count = self.linking_notes(note)),
-            );
             let shown = self.core.show_context();
-            bar = bar.push(
-                button::icon(icon::from_name("insert-link-symbolic"))
-                    .label(label)
-                    .selected(shown)
-                    .on_press(Message::ShowContext(!shown)),
-            );
+            let mut panel_icon = icon::from_svg_bytes(CONTEXT_PANEL_ICON);
+            panel_icon.symbolic = true;
+            let button = button::icon(panel_icon)
+                .label(fl!("context-panel"))
+                .selected(shown)
+                .on_press(Message::ShowContext(!shown));
+            bar = bar.push(widget::tooltip(
+                button,
+                widget::text(self.context_hint()),
+                tooltip::Position::Top,
+            ));
         }
         Some(bar.into())
     }
@@ -772,6 +772,15 @@ impl Pothi {
             .into()
     }
 
+    /// What the Context panel's button says on hover: how many notes link
+    /// to the open note, or the panel's name with no note open.
+    fn context_hint(&self) -> String {
+        self.session.note().map_or_else(
+            || fl!("context-panel"),
+            |note| fl!("backlink-count", count = self.linking_notes(note)),
+        )
+    }
+
     /// How many notes link to `note`, for the status bar.
     fn linking_notes(&self, note: &VaultPath) -> usize {
         self.index
@@ -1163,6 +1172,11 @@ fn with_tooltip<'a>(
 ) -> Element<'a, Message> {
     widget::tooltip(content, widget::text(label), tooltip::Position::Bottom).into()
 }
+
+/// The Context panel's icon (D40): a window with its right-hand panel
+/// filled. Pothi's own, since the COSMIC icon theme has no such icon;
+/// marked symbolic so it takes the theme's colours.
+const CONTEXT_PANEL_ICON: &[u8] = include_bytes!("../resources/icons/context-panel-symbolic.svg");
 
 /// Whether a key press is Ctrl (Cmd on macOS) with `letter`, a shortcut.
 fn is_command(key: &Key, modifiers: Modifiers, letter: &str) -> bool {

@@ -347,7 +347,7 @@ fn the_editor_and_a_failure_show_in_the_window() {
 #[test]
 fn the_header_buttons_open_a_folder_and_save() {
     let folder = notes();
-    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let pothi = start(Some(folder.path().join("plan.md")));
     let messages = click_button(pothi.header_start(), 0);
     assert!(
         matches!(messages.as_slice(), [Message::ChooseFolder]),
@@ -358,14 +358,8 @@ fn the_header_buttons_open_a_folder_and_save() {
         matches!(messages.as_slice(), [Message::NewFolder]),
         "{messages:?}"
     );
-    // Save is disabled while the note is clean.
-    assert!(click_button(pothi.header_end(), 0).is_empty());
-    type_text(&mut pothi, "x");
-    let messages = click_button(pothi.header_end(), 0);
-    assert!(
-        matches!(messages.as_slice(), [Message::Save]),
-        "{messages:?}"
-    );
+    // Save lives in the status bar (D40).
+    assert!(pothi.header_end().is_empty());
 }
 
 /// The dialog's buttons, clicked by their labels, answer the prompt.
@@ -971,10 +965,13 @@ fn the_status_bar_tells_the_save_state_caret_words_and_backlinks() {
         "Saved",
         "Ln \u{2068}1\u{2069}, Col \u{2068}1\u{2069}",
         "\u{2068}3\u{2069} words",
-        "\u{2068}1\u{2069} backlink",
+        "Context",
     ] {
         assert!(footer_shows(&pothi, shown), "{shown} is shown");
     }
+    assert_eq!(pothi.context_hint(), "\u{2068}1\u{2069} backlink");
+    // A clean note offers no Save.
+    assert!(!footer_shows(&pothi, "Save"));
     type_text(&mut pothi, "x");
     send(
         &mut pothi,
@@ -990,11 +987,23 @@ fn the_status_bar_tells_the_save_state_caret_words_and_backlinks() {
     ] {
         assert!(footer_shows(&pothi, shown), "{shown} is shown");
     }
-    let messages = click_in_footer(&pothi, "\u{2068}1\u{2069} backlink");
+    let messages = click_in_footer(&pothi, "Save");
+    assert!(
+        matches!(messages.as_slice(), [Message::Save]),
+        "{messages:?}"
+    );
+    let messages = click_in_footer(&pothi, "Context");
     assert!(
         matches!(messages.as_slice(), [Message::ShowContext(true)]),
         "{messages:?}"
     );
+}
+
+#[test]
+fn with_no_note_open_the_context_hint_names_the_panel() {
+    let folder = notes();
+    let pothi = start(Some(folder.path().to_path_buf()));
+    assert_eq!(pothi.context_hint(), "Context");
 }
 
 #[test]
