@@ -168,7 +168,7 @@ fn saving_writes_the_note_and_makes_it_clean() {
     assert_eq!(on_disk(&vault, "plan.md"), "plan!");
     assert!(!session.is_dirty());
 
-    // The next save expects the version just written, so it succeeds.
+    // The next save expects the fingerprint just written, so it succeeds.
     type_text(&mut session, "?");
     let save = session.save();
     assert_eq!(settle(&mut session, &vault, save), None);
@@ -218,7 +218,7 @@ fn a_save_asked_for_during_a_save_follows_it() {
     let mut session = edited(&vault);
     let first = work(session.save());
     type_text(&mut session, "?");
-    // A second save now would expect the old version and see a false
+    // A second save now would expect the old fingerprint and see a false
     // conflict, so it waits for the first.
     assert_eq!(session.save(), None);
     let next = session.finish(first.run(&vault));
@@ -1080,7 +1080,7 @@ fn a_clean_note_changed_elsewhere_reloads() {
     assert_eq!(settle(&mut session, &vault, check), None);
     assert_eq!(session.document().text(), "theirs");
     assert!(!session.is_dirty());
-    // Saving after more edits writes over the version just read.
+    // Saving after more edits writes over the text just read.
     type_text(&mut session, "!");
     let save = session.save();
     assert_eq!(settle(&mut session, &vault, save), None);

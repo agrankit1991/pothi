@@ -26,6 +26,6 @@ mod watch;
 
 pub use error::{PathError, VaultError};
 pub use tree::{Entry, EntryKind, Tree};
-pub use vault::{Note, Vault, Version};
+pub use vault::{Fingerprint, Note, Vault};
 pub use vault_path::VaultPath;
 pub use watch::VaultWatch;

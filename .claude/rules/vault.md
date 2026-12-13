@@ -25,7 +25,7 @@ paths:
 
 - **Atomic:** a temporary file (`.<random>.pothi-tmp`) in the note's own folder, written, synced, then renamed over the note; the folder is synced after. The temporary file is removed on any failure in the process; a crash mid-save can leave one behind, and it is never deleted automatically because it may hold the only copy of the newer text.
 - **Check last:** the slow part (writing and syncing the temporary file) comes first; the checks on the note on disk run just before the rename.
-- **Conflict-checked:** `write` takes the `Version` that was read and fails with `Changed` or `Deleted` when the note on disk differs, writing nothing. Only `overwrite`, which the user chooses explicitly, writes regardless.
+- **Conflict-checked:** `write` takes the `Fingerprint` of the note as read and fails with `Changed` or `Deleted` when the note on disk differs, writing nothing. Only `overwrite`, which the user chooses explicitly, writes regardless.
 - **No writing through links:** a note that is a symbolic link is refused (`Symlink`).
 - **Read-only notes stay read-only:** a note with no write permission is refused (`ReadOnly`), even though the rename would only need the folder's permission.
 - **Permissions:** a replaced note keeps its mode bits; a created one is `0600`. The rename makes a new file, so other hard links keep the old text, and owner, extended attributes and ACLs are a new file's (documented on `Vault::overwrite`).

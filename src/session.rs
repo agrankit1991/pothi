@@ -34,7 +34,7 @@ use crate::navigation_history::{Direction, NavigationHistory};
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_markdown::{Link, outline};
-use pothi_vault::{Note, Vault, VaultError, VaultPath, Version};
+use pothi_vault::{Fingerprint, Note, Vault, VaultError, VaultPath};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -94,14 +94,14 @@ pub(crate) enum VaultWork {
         /// The request this answers.
         ticket: Ticket,
     },
-    /// Write the note if it is still the `expected` version on disk.
+    /// Write the note if the note on disk still has the `expected` fingerprint.
     Save {
         /// The note to write.
         path: VaultPath,
         /// Its new text, with the note's own line breaks.
         text: String,
-        /// The version on disk when the note was read or last saved.
-        expected: Version,
+        /// The fingerprint on disk when the note was read or last saved.
+        expected: Fingerprint,
         /// Names the text written, to tell afterwards whether the editor
         /// still shows it.
         text_id: TextId,
@@ -195,7 +195,7 @@ pub(crate) enum Outcome {
         path: VaultPath,
         /// The request this answers.
         ticket: Ticket,
-        /// Its text and version, or the failure described for the user.
+        /// Its text and fingerprint, or the failure described for the user.
         result: Result<Note, String>,
     },
     /// A note was written, or why it could not be.
@@ -204,8 +204,8 @@ pub(crate) enum Outcome {
         ticket: Ticket,
         /// Names the text written.
         text_id: TextId,
-        /// The new version on disk, or the failure.
-        result: Result<Version, SaveFailure>,
+        /// The new fingerprint on disk, or the failure.
+        result: Result<Fingerprint, SaveFailure>,
     },
     /// The open note was read again: as it is on disk, `None` when it is
     /// gone, or why it could not be read.
@@ -279,8 +279,8 @@ impl From<&VaultError> for SaveFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenNote {
     path: VaultPath,
-    /// The version on disk, as last read or saved.
-    version: Version,
+    /// The fingerprint on disk, as last read or saved.
+    fingerprint: Fingerprint,
 }
 
 /// A fresh read of the open note on its way, and the note as it was when
@@ -576,7 +576,7 @@ impl Session {
         Some(Effect::Work(VaultWork::Save {
             path: note.path.clone(),
             text: self.document.file_text(),
-            expected: note.version,
+            expected: note.fingerprint,
             text_id: self.document.text_id(),
             ticket,
         }))
@@ -865,7 +865,7 @@ impl Session {
     }
 
     /// Takes in a fresh read of the open note, when nothing happened to the
-    /// note since the read began: the same note at the same version is
+    /// note since the read began: the same note at the same fingerprint is
     /// open, unedited, with no question waiting and no other text on its
     /// way. A changed note reloads and a deleted one closes; a note that
     /// could not be read stays, since saving it reports the failure.
@@ -881,7 +881,7 @@ impl Session {
             return;
         }
         match result {
-            Ok(Some(note)) if note.version != check.note.version => {
+            Ok(Some(note)) if note.fingerprint != check.note.fingerprint => {
                 self.show(check.note.path, &note);
             }
             Ok(None) => self.close_note(),
@@ -900,7 +900,7 @@ impl Session {
         self.navigation.shown(from, &path);
         self.note = Some(OpenNote {
             path,
-            version: note.version,
+            fingerprint: note.fingerprint,
         });
     }
 
@@ -908,7 +908,7 @@ impl Session {
         &mut self,
         ticket: Ticket,
         text_id: TextId,
-        result: Result<Version, SaveFailure>,
+        result: Result<Fingerprint, SaveFailure>,
     ) -> Option<Effect> {
         let write = self.writing.filter(|write| write.ticket == ticket)?;
         self.writing = None;
@@ -918,8 +918,8 @@ impl Session {
         let queued = std::mem::take(&mut self.save_queued);
         if write.applies {
             match result {
-                Ok(version) => {
-                    self.note.as_mut()?.version = version;
+                Ok(fingerprint) => {
+                    self.note.as_mut()?.fingerprint = fingerprint;
                     self.clean_text = text_id;
                 }
                 Err(SaveFailure::Changed) => {

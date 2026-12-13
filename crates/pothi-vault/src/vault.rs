@@ -29,12 +29,12 @@ pub struct Vault {
 ///
 /// Fingerprints compare only within one run of the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Version {
+pub struct Fingerprint {
     length: usize,
     hash: u64,
 }
 
-impl Version {
+impl Fingerprint {
     fn of(bytes: &[u8]) -> Self {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
@@ -45,13 +45,13 @@ impl Version {
     }
 }
 
-/// A note's text, with the version to hand back when saving it.
+/// A note's text, with the fingerprint to hand back when saving it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     /// The note's markdown.
     pub text: String,
     /// What the note on disk was when read.
-    pub version: Version,
+    pub fingerprint: Fingerprint,
 }
 
 impl Vault {
@@ -152,13 +152,13 @@ impl Vault {
             return Err(VaultError::NotAFile(path.to_string()));
         }
         let bytes = fs::read(&file).map_err(io_at(path))?;
-        let version = Version::of(&bytes);
+        let fingerprint = Fingerprint::of(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText(path.to_string()))?;
-        Ok(Note { text, version })
+        Ok(Note { text, fingerprint })
     }
 
     /// Saves `text` as the note at `path`, provided the note on disk is still
-    /// the `expected` version that was read. Returns the new version.
+    /// the `expected` fingerprint that was read. Returns the new fingerprint.
     ///
     /// # Errors
     ///
@@ -170,13 +170,13 @@ impl Vault {
         &self,
         path: &VaultPath,
         text: &str,
-        expected: Version,
-    ) -> Result<Version, VaultError> {
+        expected: Fingerprint,
+    ) -> Result<Fingerprint, VaultError> {
         self.save(path, text, Some(expected))
     }
 
     /// Saves `text` as the note at `path` whatever is on disk now, creating
-    /// the note when it is missing. Returns the new version.
+    /// the note when it is missing. Returns the new fingerprint.
     ///
     /// The write is atomic: the text goes to a temporary file in the note's
     /// folder, is synced to disk, and replaces the note in one rename, so a
@@ -196,7 +196,7 @@ impl Vault {
     /// folder, pipe or device; [`VaultError::ReadOnly`] when it has no write
     /// permission; and [`VaultError::Io`] when the folder is missing or a
     /// write fails.
-    pub fn overwrite(&self, path: &VaultPath, text: &str) -> Result<Version, VaultError> {
+    pub fn overwrite(&self, path: &VaultPath, text: &str) -> Result<Fingerprint, VaultError> {
         self.save(path, text, None)
     }
 
@@ -204,8 +204,8 @@ impl Vault {
         &self,
         path: &VaultPath,
         text: &str,
-        expected: Option<Version>,
-    ) -> Result<Version, VaultError> {
+        expected: Option<Fingerprint>,
+    ) -> Result<Fingerprint, VaultError> {
         let folder = self.folder_of(path)?;
         let target = folder.join(path.name());
         let existing = existing_note(path, &target)?;
@@ -232,7 +232,7 @@ impl Vault {
             if existing.is_none() {
                 return Err(VaultError::Deleted(path.to_string()));
             }
-            if Version::of(&fs::read(&target).map_err(io_at(path))?) != expected {
+            if Fingerprint::of(&fs::read(&target).map_err(io_at(path))?) != expected {
                 return Err(VaultError::Changed(path.to_string()));
             }
         }
@@ -240,11 +240,11 @@ impl Vault {
             .persist(&target)
             .map_err(|error| VaultError::io(path.as_str(), error.error))?;
         sync_folder(&folder);
-        Ok(Version::of(text.as_bytes()))
+        Ok(Fingerprint::of(text.as_bytes()))
     }
 
     /// Creates an empty note at `path` for the user to write in, and returns
-    /// its version. It never replaces anything: a note, folder or link
+    /// its fingerprint. It never replaces anything: a note, folder or link
     /// already at `path` fails the call. The note is readable and writable by
     /// its owner only, like a note created by saving.
     ///
@@ -254,7 +254,7 @@ impl Vault {
     /// [`VaultError::OutsideVault`] when its folder leads out of the vault;
     /// [`VaultError::Io`] when the folder is missing or the note can't be
     /// created.
-    pub fn create_note(&self, path: &VaultPath) -> Result<Version, VaultError> {
+    pub fn create_note(&self, path: &VaultPath) -> Result<Fingerprint, VaultError> {
         let folder = self.folder_of(path)?;
         let note = OpenOptions::new()
             .write(true)
@@ -264,7 +264,7 @@ impl Vault {
             .map_err(creation_error(path))?;
         note.sync_all().map_err(io_at(path))?;
         sync_folder(&folder);
-        Ok(Version::of(b""))
+        Ok(Fingerprint::of(b""))
     }
 
     /// Creates an empty folder at `path` to file notes in. It never replaces

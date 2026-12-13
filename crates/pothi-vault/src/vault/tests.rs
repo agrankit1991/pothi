@@ -120,7 +120,7 @@ fn reading_returns_the_text_and_refuses_what_is_not_a_note_inside() {
     put(&vault, "notes/plan.md", "# Plan\n");
     let note = vault.read(&path("notes/plan.md")).unwrap();
     assert_eq!(note.text, "# Plan\n");
-    assert_eq!(note.version, Version::of(b"# Plan\n"));
+    assert_eq!(note.fingerprint, Fingerprint::of(b"# Plan\n"));
 
     fs::write(vault.root().join("binary.md"), [0xff, 0xfe]).unwrap();
     assert!(matches!(
@@ -150,20 +150,23 @@ fn writing_replaces_the_note_and_keeps_its_permissions() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
 
     let read = vault.read(&path("plan.md")).unwrap();
-    let version = vault
-        .write(&path("plan.md"), "new text", read.version)
+    let fingerprint = vault
+        .write(&path("plan.md"), "new text", read.fingerprint)
         .unwrap();
 
     assert_eq!(on_disk(&vault, "plan.md"), "new text");
-    assert_eq!(vault.read(&path("plan.md")).unwrap().version, version);
+    assert_eq!(
+        vault.read(&path("plan.md")).unwrap().fingerprint,
+        fingerprint
+    );
     assert_eq!(
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o640
     );
     assert_eq!(leftovers(&vault), Vec::<String>::new());
 
-    // The returned version is what the next save expects.
-    vault.write(&path("plan.md"), "newer", version).unwrap();
+    // The returned fingerprint is what the next save expects.
+    vault.write(&path("plan.md"), "newer", fingerprint).unwrap();
     assert_eq!(on_disk(&vault, "plan.md"), "newer");
 }
 
@@ -175,14 +178,14 @@ fn a_note_changed_or_deleted_on_disk_is_not_overwritten_unasked() {
 
     put(&vault, "plan.md", "theirs");
     let changed = vault
-        .write(&path("plan.md"), "my edit", read.version)
+        .write(&path("plan.md"), "my edit", read.fingerprint)
         .unwrap_err();
     assert!(matches!(changed, VaultError::Changed(_)), "{changed}");
     assert_eq!(on_disk(&vault, "plan.md"), "theirs");
 
     fs::remove_file(vault.root().join("plan.md")).unwrap();
     let deleted = vault
-        .write(&path("plan.md"), "my edit", read.version)
+        .write(&path("plan.md"), "my edit", read.fingerprint)
         .unwrap_err();
     assert!(matches!(deleted, VaultError::Deleted(_)), "{deleted}");
     assert!(!vault.root().join("plan.md").exists());
@@ -244,7 +247,7 @@ fn an_unreadable_note_fails_the_change_check() {
     let file = vault.root().join("plan.md");
     // Writable but not readable: the change check can't read it.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o200)).unwrap();
-    let result = vault.write(&path("plan.md"), "y", read.version);
+    let result = vault.write(&path("plan.md"), "y", read.fingerprint);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     // Root reads anything, so the check passes there and the write lands.
     match result {
@@ -279,7 +282,7 @@ fn a_read_only_note_is_left_alone() {
     let file = vault.root().join("plan.md");
     fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
     let refused = vault
-        .write(&path("plan.md"), "new", read.version)
+        .write(&path("plan.md"), "new", read.fingerprint)
         .unwrap_err();
     assert!(matches!(refused, VaultError::ReadOnly(_)), "{refused}");
     assert_eq!(refused.to_string(), "plan.md is read-only");
@@ -364,9 +367,12 @@ fn locating_turns_a_file_inside_the_vault_into_its_vault_path() {
 fn a_created_note_is_empty_private_and_never_replaces_anything() {
     let (outside, _other) = vault();
     let (_folder, vault) = vault();
-    let version = vault.create_note(&path("new.md")).unwrap();
+    let fingerprint = vault.create_note(&path("new.md")).unwrap();
     assert_eq!(on_disk(&vault, "new.md"), "");
-    assert_eq!(vault.read(&path("new.md")).unwrap().version, version);
+    assert_eq!(
+        vault.read(&path("new.md")).unwrap().fingerprint,
+        fingerprint
+    );
     let mode = fs::metadata(vault.root().join("new.md"))
         .unwrap()
         .permissions()
@@ -641,7 +647,7 @@ fn a_folder_that_cannot_be_listed_still_takes_a_new_note() {
     fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o300)).unwrap();
     let created = vault.create_note(&path("drop/new.md"));
     fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(created.unwrap(), Version::of(b""));
+    assert_eq!(created.unwrap(), Fingerprint::of(b""));
     assert_eq!(on_disk(&vault, "drop/new.md"), "");
 }
 
