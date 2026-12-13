@@ -59,6 +59,10 @@ const WATCH_WINDOW: Duration = Duration::from_millis(250);
 /// so between half a second and a second after typing stops.
 const AUTOSAVE_TICK: Duration = Duration::from_millis(500);
 
+/// How many notes the warning about links a rename couldn't update names
+/// (D54); the rest are counted.
+const MISSED_NAMES_SHOWN: usize = 3;
+
 /// The note Pothi shows when no note is open.
 const WELCOME: &str = include_str!("../resources/welcome.md");
 
@@ -268,6 +272,8 @@ pub(crate) enum Message {
     CloseRequested,
     /// The user has read the reported failure.
     DismissError,
+    /// The user has read which notes' links a rename couldn't update.
+    DismissLinkReport,
     /// Another program changed files in the vault.
     FilesChanged,
     /// The desktop showed an entry in its folder, or why it could not.
@@ -381,14 +387,19 @@ impl cosmic::Application for Pothi {
             fl!("word-count", count = status.words)
         };
         let caret = fl!("caret-place", line = status.line, column = status.column);
-        let mut bar = cosmic::iced::widget::row![
-            text::caption(state),
-            cosmic::iced::widget::space().width(Length::Fill),
-            text::caption(caret),
-            text::caption(words),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
+        let mut bar = cosmic::iced::widget::row![text::caption(state)]
+            .spacing(16)
+            .align_y(Alignment::Center);
+        if let Some(report) = self.session.link_report()
+            && !report.updated.is_empty()
+        {
+            let count = report.updated.len();
+            bar = bar.push(text::caption(fl!("links-updated", count = count)));
+        }
+        bar = bar
+            .push(cosmic::iced::widget::space().width(Length::Fill))
+            .push(text::caption(caret))
+            .push(text::caption(words));
         if self.vault.is_some() {
             let shown = self.core.show_context();
             let mut panel_icon = icon::from_svg_bytes(CONTEXT_PANEL_ICON);
@@ -520,14 +531,26 @@ impl cosmic::Application for Pothi {
         } else {
             editor
         };
-        match self.session.error() {
-            Some(error) => cosmic::iced::widget::column![
-                widget::warning(error).on_close(Message::DismissError),
-                editor
-            ]
-            .into(),
-            None => editor.into(),
+        let mut view = cosmic::iced::widget::column![];
+        if let Some(error) = self.session.error() {
+            view = view.push(widget::warning(error).on_close(Message::DismissError));
         }
+        if let Some(report) = self.session.link_report()
+            && !report.missed.is_empty()
+        {
+            let (names, more) = report.missed_names(MISSED_NAMES_SHOWN);
+            let notes = if more == 0 {
+                names
+            } else {
+                fl!("names-and-more", names = names, count = more)
+            };
+            let count = report.missed.len();
+            view = view.push(
+                widget::warning(fl!("links-missed", count = count, notes = notes))
+                    .on_close(Message::DismissLinkReport),
+            );
+        }
+        view.push(editor).into()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -624,6 +647,10 @@ impl cosmic::Application for Pothi {
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
                 self.session.dismiss_error();
+                None
+            }
+            Message::DismissLinkReport => {
+                self.session.dismiss_link_report();
                 None
             }
         };

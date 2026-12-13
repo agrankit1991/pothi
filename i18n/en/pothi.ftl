@@ -118,3 +118,18 @@ rows-left-out = { $count ->
     [one] and { $count } more line
    *[other] and { $count } more lines
 }
+
+## Renames that keep links on their notes (D54)
+
+links-updated = { $count ->
+    [one] Links updated in { $count } note
+   *[other] Links updated in { $count } notes
+}
+links-missed = { $count ->
+    [one] Some links in { $notes } could not be updated. It changed on disk, can't be written, or holds links Pothi can't rewrite.
+   *[other] Some links in { $count } notes could not be updated: { $notes }. They changed on disk, can't be written, or hold links Pothi can't rewrite.
+}
+names-and-more = { $count ->
+    [one] { $names } and { $count } more
+   *[other] { $names } and { $count } more
+}

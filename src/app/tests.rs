@@ -2396,3 +2396,52 @@ fn versions_are_named_by_day_and_say_while_they_are_read() {
     let mut ui = simulator(pothi.context_panel());
     assert!(text_at(&mut ui, "Reading versions").is_some());
 }
+
+/// The main view's text that starts with `start`, if any.
+fn view_text_starting(pothi: &Pothi, start: &str) -> Option<String> {
+    let mut ui = simulator(pothi.view());
+    ui.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text { content, .. } if content.starts_with(start) => Some(content.to_owned()),
+        _ => None,
+    })
+    .ok()
+}
+
+#[test]
+fn a_rename_tells_which_links_it_updated_and_which_it_could_not() {
+    let folder = notes();
+    fs::write(folder.path().join("a.md"), "see [[plan]]").unwrap();
+    for note in ["b1", "b2", "b3", "b4"] {
+        fs::write(
+            folder.path().join(format!("{note}.md")),
+            "[r][x]\n\n[x]: plan.md\n",
+        )
+        .unwrap();
+    }
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    from_menu(&mut pothi, "plan", EntryAction::Rename);
+    send(&mut pothi, Message::FormName("goals".into()));
+    send(&mut pothi, Message::FormSubmit);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("a.md")).unwrap(),
+        "see [[goals]]"
+    );
+    assert!(footer_shows(
+        &pothi,
+        "Links updated in \u{2068}1\u{2069} note"
+    ));
+    assert_eq!(
+        view_text_starting(&pothi, "Some links in").as_deref(),
+        Some(
+            "Some links in \u{2068}4\u{2069} notes could not be updated: \
+             \u{2068}\u{2068}b1.md, b2.md, b3.md\u{2069} and \u{2068}1\u{2069} more\u{2069}. \
+             They changed on disk, can't be written, or hold links Pothi can't rewrite."
+        )
+    );
+    send(&mut pothi, Message::DismissLinkReport);
+    assert_eq!(view_text_starting(&pothi, "Some links in"), None);
+    assert!(!footer_shows(
+        &pothi,
+        "Links updated in \u{2068}1\u{2069} note"
+    ));
+}

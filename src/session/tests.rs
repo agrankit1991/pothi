@@ -622,13 +622,14 @@ fn vault_errors_map_to_what_the_session_does_about_them() {
 /// trash here would reach the desktop's trash. The test makes the change on
 /// disk itself where it matters.
 fn pretend_done(session: &mut Session, effect: Option<Effect>) -> Option<Effect> {
-    let Some(Effect::Work(VaultWork::Change { change, ticket })) = effect else {
+    let Some(Effect::Work(VaultWork::Change { change, ticket, .. })) = effect else {
         panic!("expected a change, got {effect:?}")
     };
     session.finish(Outcome::Changed {
         ticket,
         change,
         result: Ok(()),
+        links: None,
     })
 }
 
@@ -1475,4 +1476,65 @@ fn autosave_waits_while_a_question_shows() {
     assert_eq!(session.autosave(), None);
     assert_eq!(session.autosave(), None);
     assert_eq!(session.prompt(), Some(Prompt::SaveFailed));
+}
+
+#[test]
+fn a_rename_points_links_on_disk_and_in_the_open_notes_unsaved_text() {
+    let (folder, vault) = vault();
+    fs::write(folder.path().join("third.md"), "see [[other]]").unwrap();
+    let mut session = with_plan(&vault);
+    type_text(&mut session, " [[other]]");
+    let effect = session.change_files(rename("other.md", "Elsewhere.md"));
+    assert!(matches!(
+        &effect,
+        Some(Effect::Work(VaultWork::Change { open_note: Some(note), .. })) if *note == path("plan.md")
+    ));
+    assert_eq!(settle(&mut session, &vault, effect), None);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("third.md")).unwrap(),
+        "see [[Elsewhere]]"
+    );
+    // The open note's links change in the editor, unsaved, as one step.
+    assert_eq!(session.document().text(), "plan [[Elsewhere]]");
+    assert_eq!(session.save_state(), Some(SaveState::Unsaved));
+    assert_eq!(
+        session.link_report(),
+        Some(&LinkReport {
+            updated: vec![path("third.md"), path("plan.md")],
+            missed: Vec::new(),
+        })
+    );
+    session.edit(Action::Undo);
+    assert_eq!(session.document().text(), "plan [[other]]");
+
+    // Another note opening ends the news.
+    let effect = session.request(Intent::Open(path("third.md")));
+    settle(&mut session, &vault, effect);
+    assert_eq!(session.note(), Some(&path("third.md")));
+    assert_eq!(session.link_report(), None);
+}
+
+#[test]
+fn links_the_open_note_cant_rewrite_are_reported_and_quiet_renames_report_nothing() {
+    let (folder, vault) = vault();
+    fs::write(folder.path().join("plan.md"), "[r][x]\n\n[x]: other.md\n").unwrap();
+    let mut session = with_plan(&vault);
+    let effect = session.change_files(rename("other.md", "Elsewhere.md"));
+    assert_eq!(settle(&mut session, &vault, effect), None);
+    assert_eq!(
+        session.link_report(),
+        Some(&LinkReport {
+            updated: Vec::new(),
+            missed: vec![path("plan.md")],
+        })
+    );
+    session.dismiss_link_report();
+    assert_eq!(session.link_report(), None);
+
+    // A rename no link names reports nothing, and the next change clears
+    // any report.
+    let effect = session.change_files(rename("Elsewhere.md", "Further.md"));
+    assert_eq!(settle(&mut session, &vault, effect), None);
+    assert_eq!(session.link_report(), None);
+    assert_eq!(session.document().text(), "[r][x]\n\n[x]: other.md\n");
 }

@@ -42,6 +42,12 @@ impl FileChange {
         .map_err(|error| error.to_string())
     }
 
+    /// Whether the change moves notes, and so may turn links elsewhere
+    /// (D54): a rename.
+    pub(crate) fn moves_notes(&self) -> bool {
+        matches!(self, Self::Rename { .. })
+    }
+
     /// Where `path` is once the change is made, for whatever refers to it
     /// (the open note, an open folder): somewhere new after a rename of it or
     /// of a folder above it, `None` once it went to the trash, and the same

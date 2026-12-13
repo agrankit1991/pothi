@@ -30,9 +30,11 @@
 
 use crate::file_change::FileChange;
 use crate::fl;
+use crate::link_update::{LinkReport, LinkUpdate, notes_in, update_links};
 use crate::navigation_history::{Direction, NavigationHistory};
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
+use pothi_index::NoteMoves;
 use pothi_markdown::{Link, outline};
 use pothi_vault::{Fingerprint, Note, Vault, VaultError, VaultPath};
 use std::collections::VecDeque;
@@ -135,10 +137,15 @@ pub(crate) enum VaultWork {
         /// The request this answers.
         ticket: Ticket,
     },
-    /// Make a change to the vault's files.
+    /// Make a change to the vault's files. A rename also points every link
+    /// it would turn elsewhere back at its note (D54).
     Change {
         /// The change.
         change: FileChange,
+        /// The open note as the change starts, at its path then. Its links
+        /// are pointed in the editor, so it is left out of the notes
+        /// rewritten on disk.
+        open_note: Option<VaultPath>,
         /// The request this answers.
         ticket: Ticket,
     },
@@ -205,17 +212,35 @@ impl VaultWork {
                 }
                 Outcome::Checked { ticket, result }
             }
-            Self::Change { change, ticket } => Outcome::Changed {
-                result: change.run(vault),
+            Self::Change {
                 change,
+                open_note,
                 ticket,
-            },
+            } => {
+                let notes = change.moves_notes().then(|| notes_in(vault)).flatten();
+                let result = change.run(vault);
+                let links = match (&result, notes) {
+                    (Ok(()), Some(notes)) => {
+                        let moves = NoteMoves::new(notes.iter().cloned(), |note| {
+                            change.follow(note).unwrap_or_else(|| note.clone())
+                        });
+                        Some(update_links(vault, &notes, moves, open_note.as_ref()))
+                    }
+                    _ => None,
+                };
+                Outcome::Changed {
+                    ticket,
+                    change,
+                    result,
+                    links,
+                }
+            }
         }
     }
 }
 
 /// How a piece of [`VaultWork`] turned out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum Outcome {
     /// A note was read, or why it could not be.
     Loaded {
@@ -251,6 +276,8 @@ pub(crate) enum Outcome {
         change: FileChange,
         /// Nothing, or the failure described for the user.
         result: Result<(), String>,
+        /// How links were kept on their notes, after a rename made.
+        links: Option<LinkUpdate>,
     },
 }
 
@@ -345,6 +372,9 @@ pub(crate) struct Session {
     /// the way.
     pending: Option<Intent>,
     error: Option<String>,
+    /// What the last rename did to links (D54), until another change starts
+    /// or another note opens.
+    link_report: Option<LinkReport>,
     /// The load whose note will replace the document; edits wait meanwhile.
     loading: Option<Ticket>,
     /// The fresh read of the open note on its way, if any.
@@ -395,6 +425,7 @@ impl Session {
             prompt: None,
             pending: None,
             error: None,
+            link_report: None,
             loading: None,
             opening: None,
             checking: None,
@@ -525,6 +556,16 @@ impl Session {
     /// Clears the reported failure once the user has seen it.
     pub(crate) fn dismiss_error(&mut self) {
         self.error = None;
+    }
+
+    /// What the last rename did to links, while it is news.
+    pub(crate) fn link_report(&self) -> Option<&LinkReport> {
+        self.link_report.as_ref()
+    }
+
+    /// Clears the report on links once the user has seen it.
+    pub(crate) fn dismiss_link_report(&mut self) {
+        self.link_report = None;
     }
 
     /// The window title: the note's name, marked while it has unsaved
@@ -736,8 +777,9 @@ impl Session {
                 ticket,
                 change,
                 result,
+                links,
             } => {
-                let effect = self.changed(ticket, &change, result);
+                let effect = self.changed(ticket, &change, result, links);
                 self.next_change(effect)
             }
         }
@@ -817,7 +859,12 @@ impl Session {
             is_save: false,
             applies: true,
         });
-        Effect::Work(VaultWork::Change { change, ticket })
+        self.link_report = None;
+        Effect::Work(VaultWork::Change {
+            change,
+            open_note: self.note.as_ref().map(|note| note.path.clone()),
+            ticket,
+        })
     }
 
     /// Starts the next change waiting for its turn, when nothing is being
@@ -912,6 +959,7 @@ impl Session {
             Ok(note) => {
                 self.show(path, &note);
                 self.error = None;
+                self.link_report = None;
                 self.prompt = None;
                 self.pending = None;
             }
@@ -1004,6 +1052,7 @@ impl Session {
         ticket: Ticket,
         change: &FileChange,
         result: Result<(), String>,
+        links: Option<LinkUpdate>,
     ) -> Option<Effect> {
         let write = self.writing.filter(|write| write.ticket == ticket)?;
         self.writing = None;
@@ -1015,6 +1064,9 @@ impl Session {
             match result {
                 Ok(()) => {
                     self.made_change = Some(change.clone());
+                    if let Some(links) = links {
+                        self.keep_links(links);
+                    }
                     if let Some(effect) = self.follow(change) {
                         return Some(effect);
                     }
@@ -1037,6 +1089,37 @@ impl Session {
             self.save_then_go_ahead()
         } else {
             None
+        }
+    }
+
+    /// Points the open note's links at the notes they named before a move,
+    /// as one undoable edit that autosave then saves, and keeps what the
+    /// whole update did to tell the user. Runs before the open note follows
+    /// the move, while it is still at its path before it.
+    fn keep_links(&mut self, links: LinkUpdate) {
+        let LinkUpdate {
+            moves,
+            mut updated,
+            mut missed,
+        } = links;
+        if let Some(note) = &self.note {
+            let retargeted = moves.retarget(&self.document.text(), &note.path);
+            let path = moves.path_after(&note.path).clone();
+            if !retargeted.edits.is_empty() {
+                let edits = retargeted
+                    .edits
+                    .into_iter()
+                    .map(|edit| (edit.range, edit.text))
+                    .collect();
+                self.document.perform(Action::ReplaceRanges(edits));
+                updated.push(path.clone());
+            }
+            if retargeted.left > 0 {
+                missed.push(path);
+            }
+        }
+        if !updated.is_empty() || !missed.is_empty() {
+            self.link_report = Some(LinkReport { updated, missed });
         }
     }
 

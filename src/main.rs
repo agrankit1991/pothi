@@ -20,6 +20,7 @@ mod fuzzy_match;
 mod i18n;
 mod link_drag;
 mod link_suggestions;
+mod link_update;
 mod navigation_history;
 mod note_lookup;
 mod note_status;
