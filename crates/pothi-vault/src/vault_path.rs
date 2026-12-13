@@ -5,7 +5,7 @@
 
 use crate::PathError;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The file extensions of the images Pothi lists and shows (D55), compared
 /// ignoring letter case: the formats its image decoder reads.
@@ -136,13 +136,6 @@ impl VaultPath {
     pub fn rebased(&self, from: &Self, to: &Self) -> Option<Self> {
         let rest = self.0.strip_prefix(&from.0)?;
         (rest.is_empty() || rest.starts_with('/')).then(|| Self(format!("{}{rest}", to.0)))
-    }
-
-    /// The entry's location on disk inside the vault folder `root`.
-    pub(crate) fn under(&self, root: &Path) -> PathBuf {
-        self.0
-            .split('/')
-            .fold(root.to_path_buf(), |path, part| path.join(part))
     }
 }
 

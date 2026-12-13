@@ -13,7 +13,8 @@
 //! links, and version files are written like notes: a temporary file,
 //! synced, renamed into place (`0600`), never replacing another.
 
-use super::{Vault, rename_without_replacing, sync_folder};
+use super::{Vault, sync_folder, unreadable};
+use crate::layout::Layout;
 use crate::version_name::{file_name, time_of};
 use crate::version_schedule::{is_due, to_thin};
 use crate::{VaultError, VaultPath};
@@ -58,7 +59,7 @@ impl Vault {
         let Some(folder) = self.versions_folder(Some(note))? else {
             return Ok(Vec::new());
         };
-        let mut versions = listed(&folder, &shown(Some(note)))?;
+        let mut versions = self.listed(&folder, &shown(Some(note)))?;
         versions.sort_by_key(|version| Reverse(version.saved_at));
         Ok(versions)
     }
@@ -77,10 +78,13 @@ impl Vault {
         version: &NoteVersion,
     ) -> Result<String, VaultError> {
         let shown = format!("{}/{}", shown(Some(note)), version.file_name);
-        let file = self
+        let folder = self
             .versions_folder(Some(note))?
-            .ok_or_else(|| VaultError::io(&shown, io::ErrorKind::NotFound.into()))?
-            .join(&version.file_name);
+            .ok_or_else(|| VaultError::io(&shown, io::ErrorKind::NotFound.into()))?;
+        let file = self
+            .layout
+            .place(&folder, &version.file_name)
+            .map_err(|error| VaultError::io(&shown, error))?;
         let metadata =
             fs::symlink_metadata(&file).map_err(|error| VaultError::io(&shown, error))?;
         if metadata.file_type().is_symlink() {
@@ -89,7 +93,8 @@ impl Vault {
         if !metadata.is_file() {
             return Err(VaultError::NotAFile(shown));
         }
-        let bytes = fs::read(&file).map_err(|error| VaultError::io(&shown, error))?;
+        let stored = fs::read(&file).map_err(|error| VaultError::io(&shown, error))?;
+        let bytes = self.layout.contents(stored).map_err(unreadable(note))?;
         String::from_utf8(bytes).map_err(|_| VaultError::NotText(shown))
     }
 
@@ -123,7 +128,7 @@ impl Vault {
         if !always && !is_due(newest.as_ref().map(NoteVersion::saved_at), now) {
             return Ok(());
         }
-        let replaced = fs::read(file).map_err(|error| VaultError::io(note.as_str(), error))?;
+        let replaced = self.contents_of(file, note)?;
         if replaced == text.as_bytes() {
             return Ok(());
         }
@@ -137,10 +142,9 @@ impl Vault {
         let Some(source) = self.versions_folder(Some(from))? else {
             return Ok(());
         };
-        let target = self
-            .made_versions_folder(to.parent().as_ref())?
-            .join(to.name());
-        merge(&source, &target).map_err(|error| VaultError::io(shown(Some(to)), error))?;
+        let into = self.made_versions_folder(to.parent().as_ref())?;
+        merge(&*self.layout, &source, &into, to.name())
+            .map_err(|error| VaultError::io(shown(Some(to)), error))?;
         Ok(())
     }
 
@@ -159,35 +163,36 @@ impl Vault {
         let shown = shown(Some(note));
         let io_error = |error| VaultError::io(&shown, error);
         let folder = self.made_versions_folder(Some(note))?;
-        if newest.is_some_and(|newest| {
-            fs::read(folder.join(&newest.file_name)).is_ok_and(|kept| kept == bytes)
-        }) {
+        if newest.is_some_and(|newest| self.holds(&folder, &newest.file_name, bytes)) {
             return Ok(());
         }
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".")
-            .suffix(".pothi-tmp")
-            .tempfile_in(&folder)
-            .map_err(io_error)?;
-        temporary.write_all(bytes).map_err(io_error)?;
-        temporary.as_file().sync_all().map_err(io_error)?;
         let mut attempt = 0;
         loop {
-            let at = now + Duration::from_millis(attempt);
-            match temporary.persist_noclobber(folder.join(file_name(at))) {
+            // The name is part of what a sealing layout stores, so each
+            // name tried is written as its own temporary file.
+            let name = file_name(now + Duration::from_millis(attempt));
+            let target = self.layout.place(&folder, &name).map_err(io_error)?;
+            let stored = self.layout.stored(&name, bytes).map_err(unreadable(note))?;
+            let mut temporary = tempfile::Builder::new()
+                .prefix(".")
+                .suffix(".pothi-tmp")
+                .tempfile_in(&folder)
+                .map_err(io_error)?;
+            temporary.write_all(&stored).map_err(io_error)?;
+            temporary.as_file().sync_all().map_err(io_error)?;
+            match temporary.persist_noclobber(target) {
                 Ok(_) => break,
                 Err(error)
                     if error.error.kind() == io::ErrorKind::AlreadyExists
                         && attempt + 1 < NAME_ATTEMPTS =>
                 {
-                    temporary = error.file;
                     attempt += 1;
                 }
                 Err(error) => return Err(io_error(error.error)),
             }
         }
         sync_folder(&folder);
-        thin(&folder, &shown, now)
+        self.thin(&folder, &shown, now)
     }
 
     /// The folder holding the versions of `path` (a note or a folder of
@@ -198,7 +203,10 @@ impl Vault {
         let shown = shown(path);
         let mut folder = self.root_as_opened(&shown)?;
         for part in parts(path) {
-            folder.push(part);
+            folder = self
+                .layout
+                .place(&folder, part)
+                .map_err(|error| VaultError::io(&shown, error))?;
             if !is_folder(&folder, &shown)? {
                 return Ok(None);
             }
@@ -213,12 +221,62 @@ impl Vault {
         let shown = shown(path);
         let mut folder = self.root_as_opened(&shown)?;
         for part in parts(path) {
-            folder.push(part);
+            folder = self
+                .layout
+                .place(&folder, part)
+                .map_err(|error| VaultError::io(&shown, error))?;
             if !is_folder(&folder, &shown)? {
                 make_folder(&folder, &shown)?;
+                self.layout
+                    .name_folder(&folder, part)
+                    .map_err(|error| VaultError::io(&shown, error))?;
             }
         }
         Ok(folder)
+    }
+
+    /// The versions in `folder`: regular files named as versions. Anything
+    /// else there (a link, a temporary file, a file the user put there) is
+    /// left alone.
+    fn listed(&self, folder: &Path, shown: &str) -> Result<Vec<NoteVersion>, VaultError> {
+        let entries = self
+            .layout
+            .entries(folder)
+            .map_err(|error| VaultError::io(shown, error))?;
+        Ok(entries
+            .into_iter()
+            .filter(|item| item.kind.is_file())
+            .filter_map(|item| {
+                Some(NoteVersion {
+                    saved_at: time_of(&item.name)?,
+                    file_name: item.name,
+                })
+            })
+            .collect())
+    }
+
+    /// Removes the versions in `folder` the schedule no longer keeps at
+    /// `now`. A version that can't be removed stays, which loses nothing.
+    fn thin(&self, folder: &Path, shown: &str, now: SystemTime) -> Result<(), VaultError> {
+        let versions = self.listed(folder, shown)?;
+        let saved: Vec<SystemTime> = versions.iter().map(NoteVersion::saved_at).collect();
+        for index in to_thin(&saved, now) {
+            self.layout
+                .place(folder, &versions[index].file_name)
+                .and_then(fs::remove_file)
+                .ok();
+        }
+        Ok(())
+    }
+
+    /// Whether the version called `name` in `folder` holds exactly `bytes`.
+    fn holds(&self, folder: &Path, name: &str, bytes: &[u8]) -> bool {
+        self.layout
+            .place(folder, name)
+            .and_then(fs::read)
+            .ok()
+            .and_then(|stored| self.layout.contents(stored).ok())
+            .is_some_and(|kept| kept == bytes)
     }
 
     /// The vault folder, provided it still resolves to where it was opened,
@@ -275,65 +333,31 @@ fn is_folder(folder: &Path, shown: &str) -> Result<bool, VaultError> {
     }
 }
 
-/// The versions in `folder`: regular files named as versions. Anything
-/// else there (a link, a temporary file, a file the user put there) is
-/// left alone.
-fn listed(folder: &Path, shown: &str) -> Result<Vec<NoteVersion>, VaultError> {
-    let mut versions = Vec::new();
-    for item in fs::read_dir(folder).map_err(|error| VaultError::io(shown, error))? {
-        let item = item.map_err(|error| VaultError::io(shown, error))?;
-        let Some(name) = item.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if let Some(saved_at) = time_of(&name)
-            && item.file_type().is_ok_and(|kind| kind.is_file())
-        {
-            versions.push(NoteVersion {
-                saved_at,
-                file_name: name,
-            });
-        }
-    }
-    Ok(versions)
-}
-
-/// Removes the versions in `folder` the schedule no longer keeps at `now`.
-/// A version that can't be removed stays, which loses nothing.
-fn thin(folder: &Path, shown: &str, now: SystemTime) -> Result<(), VaultError> {
-    let versions = listed(folder, shown)?;
-    let saved: Vec<SystemTime> = versions.iter().map(NoteVersion::saved_at).collect();
-    for index in to_thin(&saved, now) {
-        fs::remove_file(folder.join(&versions[index].file_name)).ok();
-    }
-    Ok(())
-}
-
-/// Moves `source` to `target`; when something is at `target` already, moves
-/// each entry of `source` into it the same way, so two histories join.
-/// Entries that would replace another, and links, stay in `source`. Works
-/// through folders with a list, never by recursion, however deep they go.
-fn merge(source: &Path, target: &Path) -> io::Result<()> {
-    let mut pending = vec![(source.to_path_buf(), target.to_path_buf())];
+/// Moves the entry at `source` into the folder `into` under `name`; when
+/// that folder has an entry of the name already, moves each entry of
+/// `source` into it the same way, so two histories join. Entries that would
+/// replace another, and links, stay in `source`. Works through folders with
+/// a list, never by recursion, however deep they go.
+fn merge(layout: &dyn Layout, source: &Path, into: &Path, name: &str) -> io::Result<()> {
+    let mut pending = vec![(source.to_path_buf(), into.to_path_buf(), name.to_owned())];
     let mut emptied = Vec::new();
-    while let Some((source, target)) = pending.pop() {
-        match rename_without_replacing(&source, &target) {
+    while let Some((source, into, name)) = pending.pop() {
+        match layout.rename(&source, &into, &name) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             result => {
                 result?;
                 continue;
             }
         }
+        let target = layout.place(&into, &name)?;
         if !fs::symlink_metadata(&target)?.is_dir() || !fs::symlink_metadata(&source)?.is_dir() {
             continue;
         }
-        for item in fs::read_dir(&source)? {
-            let item = item?;
-            let kind = item.file_type()?;
-            let into = target.join(item.file_name());
-            if kind.is_dir() {
-                pending.push((item.path(), into));
-            } else if kind.is_file()
-                && let Err(error) = rename_without_replacing(&item.path(), &into)
+        for item in layout.entries(&source)? {
+            if item.kind.is_dir() {
+                pending.push((item.path, target.clone(), item.name));
+            } else if item.kind.is_file()
+                && let Err(error) = layout.rename(&item.path, &target, &item.name)
                 && error.kind() != io::ErrorKind::AlreadyExists
             {
                 return Err(error);
@@ -343,7 +367,7 @@ fn merge(source: &Path, target: &Path) -> io::Result<()> {
     }
     // Deepest first; a folder where something stayed behind is left.
     for folder in emptied.iter().rev() {
-        fs::remove_dir(folder).ok();
+        layout.remove_empty_folder(folder).ok();
     }
     Ok(())
 }

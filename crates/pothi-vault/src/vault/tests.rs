@@ -28,6 +28,190 @@ fn on_disk(vault: &Vault, relative: &str) -> String {
     fs::read_to_string(vault.root().join(relative)).unwrap()
 }
 
+/// What a [`Faulty`] layout does wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fault {
+    /// Fails to place an entry whose name starts with this.
+    Place(&'static str),
+    /// Fails to turn contents into the bytes to store.
+    Stored,
+    /// Fails to open stored bytes.
+    Contents,
+    /// Fails to name a new folder.
+    NameFolder,
+    /// Fails to list a folder whose path on disk ends with this.
+    Entries(&'static str),
+    /// Lists one more entry in every folder, whose name is no vault path.
+    OddName,
+}
+
+/// The plain layout with one fault, to reach the failures only a layout
+/// that seals names and bytes can give.
+#[derive(Debug)]
+struct Faulty(Fault);
+
+impl Layout for Faulty {
+    fn entries(&self, folder: &Path) -> io::Result<Vec<crate::layout::Listed>> {
+        if matches!(self.0, Fault::Entries(end) if folder.ends_with(end)) {
+            return Err(io::Error::other("the layout can't list this folder"));
+        }
+        let mut entries = Plain.entries(folder)?;
+        if self.0 == Fault::OddName {
+            entries.push(crate::layout::Listed {
+                name: "odd/name.md".to_owned(),
+                path: folder.join("odd"),
+                kind: fs::metadata(folder)?.file_type(),
+            });
+        }
+        Ok(entries)
+    }
+
+    fn place(&self, folder: &Path, name: &str) -> io::Result<PathBuf> {
+        if matches!(self.0, Fault::Place(start) if name.starts_with(start)) {
+            return Err(io::Error::other("the layout can't place this entry"));
+        }
+        Plain.place(folder, name)
+    }
+
+    fn stored<'a>(
+        &self,
+        name: &str,
+        contents: &'a [u8],
+    ) -> Result<std::borrow::Cow<'a, [u8]>, EncryptionError> {
+        if self.0 == Fault::Stored {
+            return Err(EncryptionError::Sealing);
+        }
+        Plain.stored(name, contents)
+    }
+
+    fn contents(&self, stored: Vec<u8>) -> Result<Vec<u8>, EncryptionError> {
+        if self.0 == Fault::Contents {
+            return Err(EncryptionError::Damaged);
+        }
+        Plain.contents(stored)
+    }
+
+    fn name_folder(&self, folder: &Path, name: &str) -> io::Result<()> {
+        if self.0 == Fault::NameFolder {
+            return Err(io::Error::other("the layout can't name this folder"));
+        }
+        Plain.name_folder(folder, name)
+    }
+
+    fn rename(&self, source: &Path, folder: &Path, name: &str) -> io::Result<()> {
+        Plain.rename(source, folder, name)
+    }
+
+    fn remove_empty_folder(&self, folder: &Path) -> io::Result<()> {
+        Plain.remove_empty_folder(folder)
+    }
+}
+
+/// `vault`'s folder through a layout with `fault`.
+pub(super) fn faulty(vault: &Vault, fault: Fault) -> Vault {
+    Vault {
+        root: vault.root.clone(),
+        layout: Arc::new(Faulty(fault)),
+    }
+}
+
+/// Whether `result` is an I/O failure.
+fn failed<T>(result: &Result<T, VaultError>) -> bool {
+    matches!(result, Err(VaultError::Io { .. }))
+}
+
+/// Whether `result` is a failure to seal or open a file.
+fn unreadable_file<T>(result: &Result<T, VaultError>) -> bool {
+    matches!(result, Err(VaultError::Encryption { .. }))
+}
+
+#[test]
+fn vaults_on_the_same_folder_are_equal_and_hash_alike() {
+    let (folder, vault) = vault();
+    let (_other_folder, other) = self::vault();
+    let again = Vault::open(folder.path()).unwrap();
+    assert_eq!(vault, again);
+    assert_ne!(vault, other);
+    let hash = |vault: &Vault| {
+        let mut hasher = DefaultHasher::new();
+        vault.hash(&mut hasher);
+        hasher.finish()
+    };
+    assert_eq!(hash(&vault), hash(&again));
+    assert_ne!(hash(&vault), hash(&other));
+}
+
+#[test]
+fn an_entry_the_layout_cannot_place_fails_and_changes_nothing() {
+    let (_folder, vault) = vault();
+    put(&vault, "Plan.md", "plan");
+    put(&vault, "projects/Old.md", "old");
+    let lost = faulty(&vault, Fault::Place("Plan"));
+    let plan = path("Plan.md");
+    assert!(failed(&lost.read(&plan)));
+    assert!(failed(&lost.read_image(&plan)));
+    assert!(failed(&lost.overwrite(&plan, "new")));
+    assert!(failed(&lost.create_note(&plan)));
+    assert!(failed(&lost.create_folder(&path("Planning"))));
+    assert!(failed(&lost.rename(&plan, &path("Other.md"))));
+    assert!(failed(&lost.move_to_trash(&plan)));
+    // A folder that can't be placed fails everything under it.
+    let lost = faulty(&vault, Fault::Place("projects"));
+    assert!(failed(&lost.read(&path("projects/Old.md"))));
+    assert!(failed(&lost.overwrite(&path("projects/Old.md"), "new")));
+    assert_eq!(on_disk(&vault, "Plan.md"), "plan");
+    assert_eq!(on_disk(&vault, "projects/Old.md"), "old");
+    assert_eq!(vault.scan().unwrap().entries().len(), 3);
+}
+
+#[test]
+fn a_file_the_layout_cannot_seal_or_open_is_reported_and_left_alone() {
+    let (_folder, vault) = vault();
+    put(&vault, "Plan.md", "plan");
+    put(&vault, "shot.png", "pixels");
+    let plan = path("Plan.md");
+    let fingerprint = vault.read(&plan).unwrap().fingerprint;
+
+    let sealing = faulty(&vault, Fault::Stored);
+    assert!(unreadable_file(&sealing.write(&plan, "new", fingerprint)));
+    assert!(unreadable_file(&sealing.create_note(&path("New.md"))));
+    assert!(!vault.root().join("New.md").exists());
+
+    let opening = faulty(&vault, Fault::Contents);
+    assert!(unreadable_file(&opening.read(&plan)));
+    assert!(unreadable_file(&opening.read_image(&path("shot.png"))));
+    // The check before a save reads the note on disk, so it fails too.
+    assert!(unreadable_file(&opening.write(&plan, "new", fingerprint)));
+    let shown = opening.read(&plan).unwrap_err().to_string();
+    assert!(shown.contains("Plan.md"), "{shown}");
+
+    assert_eq!(on_disk(&vault, "Plan.md"), "plan");
+    assert_eq!(leftovers(&vault), [""; 0]);
+}
+
+#[test]
+fn a_folder_the_layout_cannot_name_is_not_left_behind() {
+    let (_folder, vault) = vault();
+    let nameless = faulty(&vault, Fault::NameFolder);
+    assert!(failed(&nameless.create_folder(&path("projects"))));
+    assert!(!vault.root().join("projects").exists());
+}
+
+#[test]
+fn a_listed_name_that_is_no_vault_path_stays_out_of_the_tree() {
+    let (_folder, vault) = vault();
+    put(&vault, "projects/Plan.md", "plan");
+    let odd = faulty(&vault, Fault::OddName);
+    let listed: Vec<String> = odd
+        .scan()
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|entry| entry.path.to_string())
+        .collect();
+    assert_eq!(listed, ["projects", "projects/Plan.md"]);
+}
+
 /// Files whose names mark them as Pothi's temporary files.
 fn leftovers(vault: &Vault) -> Vec<String> {
     fs::read_dir(vault.root())
@@ -155,6 +339,10 @@ fn an_image_is_read_whole_inside_the_vault_and_within_its_size() {
     let too_large = vault.read_image(&path("huge.png")).unwrap_err();
     assert!(matches!(too_large, VaultError::TooLarge(_)), "{too_large}");
     assert_eq!(too_large.to_string(), "huge.png is too large to show");
+    // Past what any layout stores for an image, the read itself stops.
+    huge.set_len(MAX_STORED_BYTES + 1).unwrap();
+    let too_large = vault.read_image(&path("huge.png")).unwrap_err();
+    assert!(matches!(too_large, VaultError::TooLarge(_)), "{too_large}");
 }
 
 #[test]
@@ -564,39 +752,6 @@ fn renaming_refuses_a_folder_into_itself_a_missing_entry_and_the_outside() {
     ));
     assert_eq!(on_disk(&vault, "projects/sub/old.md"), "old");
     assert!(!outside.path().join("old.md").exists());
-}
-
-/// The rename for file systems without `RENAME_NOREPLACE` refuses to
-/// replace too, and fails rather than guesses when it can't look.
-#[test]
-fn renaming_after_checking_never_replaces_either() {
-    let (_folder, vault) = vault();
-    put(&vault, "a.md", "a");
-    put(&vault, "b.md", "b");
-    let root = vault.root();
-    let taken = rename_after_checking(&root.join("a.md"), &root.join("b.md")).unwrap_err();
-    assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
-    rename_after_checking(&root.join("a.md"), &root.join("c.md")).unwrap();
-    assert_eq!(on_disk(&vault, "c.md"), "a");
-    // Under a file, the target can't be looked up: no rename happens.
-    let unchecked =
-        rename_after_checking(&root.join("b.md"), &root.join("c.md/inside.md")).unwrap_err();
-    assert_ne!(unchecked.kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(on_disk(&vault, "b.md"), "b");
-}
-
-/// `renameat2` answers a folder moved into itself with `EINVAL`, as a file
-/// system without `RENAME_NOREPLACE` answers the flag, so this takes the
-/// fallback, which fails the same way.
-#[test]
-fn a_rename_refused_as_invalid_falls_back_and_still_fails() {
-    let (_folder, vault) = vault();
-    put(&vault, "projects/old.md", "old");
-    let root = vault.root();
-    let refused =
-        rename_without_replacing(&root.join("projects"), &root.join("projects/inner")).unwrap_err();
-    assert_eq!(refused.raw_os_error(), Some(Errno::INVAL.raw_os_error()));
-    assert_eq!(on_disk(&vault, "projects/old.md"), "old");
 }
 
 #[test]

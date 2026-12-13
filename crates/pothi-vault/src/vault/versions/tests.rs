@@ -3,6 +3,7 @@
 //! Unit tests for `vault/versions.rs`, on real files in temporary folders.
 //! As its child module they reach its private items.
 
+use super::super::tests::{Fault, faulty};
 use super::*;
 use crate::version_name::file_name;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -424,4 +425,54 @@ fn a_history_that_cant_join_stays_under_the_old_path() {
     renamed.unwrap();
     assert_eq!(texts(&vault, "c.md"), ["c"]);
     assert_eq!(texts(&vault, "d.md"), ["d"]);
+}
+
+#[test]
+fn a_layout_that_fails_on_the_way_to_a_version_is_reported() {
+    let (_folder, vault) = vault();
+    put(&vault, "Plan.md", "plan");
+    let note = path("Plan.md");
+    plant(
+        &vault,
+        "Plan.md",
+        UNIX_EPOCH + Duration::from_hours(500_000),
+        "old",
+    );
+    let version = vault.versions(&note).unwrap().remove(0);
+    let io_failed = |result: Result<(), VaultError>| matches!(result, Err(VaultError::Io { .. }));
+
+    // The versions folder can't be placed.
+    let lost = faulty(&vault, Fault::Place(".pothi"));
+    assert!(io_failed(lost.versions(&note).map(drop)));
+    assert!(io_failed(lost.keep_version(&note, "newer")));
+    // The version's own file can't be placed (its name starts with the year).
+    let lost = faulty(&vault, Fault::Place("20"));
+    assert!(io_failed(lost.read_version(&note, &version).map(drop)));
+    // The note's folder of versions can't be listed.
+    let unlisted = faulty(&vault, Fault::Entries("Plan.md"));
+    assert!(io_failed(unlisted.versions(&note).map(drop)));
+    // A version that can't be opened or sealed.
+    let opening = faulty(&vault, Fault::Contents);
+    assert!(matches!(
+        opening.read_version(&note, &version),
+        Err(VaultError::Encryption { .. })
+    ));
+    let sealing = faulty(&vault, Fault::Stored);
+    assert!(matches!(
+        sealing.keep_version(&note, "newer"),
+        Err(VaultError::Encryption { .. })
+    ));
+    assert_eq!(texts(&vault, "Plan.md"), ["old"]);
+}
+
+#[test]
+fn a_versions_folder_the_layout_cannot_name_fails_the_version() {
+    let (_folder, vault) = vault();
+    put(&vault, "Plan.md", "plan");
+    let nameless = faulty(&vault, Fault::NameFolder);
+    assert!(matches!(
+        nameless.keep_version(&path("Plan.md"), "older"),
+        Err(VaultError::Io { .. })
+    ));
+    assert_eq!(texts(&vault, "Plan.md"), [""; 0]);
 }

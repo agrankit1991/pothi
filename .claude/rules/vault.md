@@ -8,14 +8,21 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-13 (encrypted vault folders, D61).
+> - **Last updated:** 2026-12-13 (the layout seam, D62).
+
+## Layout (D62)
+
+- **The vault's rules are written once, over disk paths; a `Layout` is the only thing that differs between kinds of vault** (`layout.rs`, a Strategy): under which name an entry sits in its folder (`place`, `entries`, `rename`, `name_folder`, `remove_empty_folder`) and which bytes its file holds (`stored`, `contents`). `Plain` keeps both as they are.
+- No vault code joins a name onto a folder or reads a note's bytes itself: a name becomes a disk path through `layout.place` (`Vault::on_disk` for a whole `VaultPath`), a listing comes from `layout.entries`, and bytes pass through `layout.stored` on the way to disk and `layout.contents` on the way back.
+- `place` gives where an entry is or, when the name is free, where a new one goes, so reads find nothing at a free name and creates that refuse to replace (`create_new`, `persist_noclobber`, `create_dir`) fail at a taken one. The checks on disk paths (canonical, inside the vault, never through a link) stay the vault's and apply to every layout.
+- A fingerprint is of what a file holds (`contents`), never of the bytes a layout stores, so it means the same in every kind of vault.
 
 ## Paths
 
 - Every path into the vault is a `VaultPath`: components separated by `/`, none empty, `.` or `..`, none holding NUL. It is checked once, in `VaultPath::new` and `join`; no other code builds vault paths from strings.
 - Reads canonicalize the note and check it lies under the canonical root; writes canonicalize the note's folder (the vault folder itself for a top-level note) on every write and check the same, so a folder replaced by a link to elsewhere is caught. A symbolic link that leads outside is refused, never followed.
 - Only regular files are read or replaced (`NotAFile` otherwise): reading a pipe would block forever.
-- **Images are read as notes are, within a size** (D55): `read_image` keeps to the vault and to regular files, and reads at most `MAX_IMAGE_BYTES` (64 MiB) plus one byte, so a file that grows after the check still costs a bounded read (`TooLarge`).
+- **Images are read as notes are, within a size** (D55): `read_image` keeps to the vault and to regular files, and reads at most `MAX_STORED_BYTES` (the 64 MiB of `MAX_IMAGE_BYTES` and 1 MiB for what a sealing layout adds) plus one byte, so a file that grows after the check still costs a bounded read (`TooLarge`, also for an image over `MAX_IMAGE_BYTES`).
 
 ## Listing
 

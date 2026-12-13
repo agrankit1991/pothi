@@ -22,6 +22,7 @@
 //! what Pothi shows can follow them.
 
 mod error;
+mod layout;
 mod sealed_folder;
 mod tree;
 mod vault;

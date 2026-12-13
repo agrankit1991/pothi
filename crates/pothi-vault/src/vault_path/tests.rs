@@ -72,14 +72,6 @@ fn joining_takes_exactly_one_valid_component() {
 }
 
 #[test]
-fn a_path_lands_inside_the_vault_folder() {
-    assert_eq!(
-        path("projects/plan.md").under(Path::new("/vault")),
-        PathBuf::from("/vault/projects/plan.md")
-    );
-}
-
-#[test]
 fn an_entry_is_within_itself_and_the_folders_above_it_only() {
     let note = path("projects/archive/old.md");
     assert!(note.is_within(&path("projects")));

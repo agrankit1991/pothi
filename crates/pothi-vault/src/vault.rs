@@ -5,27 +5,50 @@
 //! unasked, and creating, renaming and trashing notes and folders without
 //! ever replacing or destroying one.
 
+use crate::layout::{Layout, Plain};
 use crate::{Entry, EntryKind, Tree, VaultError, VaultPath};
-use rustix::fs::{CWD, RenameFlags};
-use rustix::io::Errno;
+use pothi_encryption::EncryptionError;
 use std::fs::{self, File, OpenOptions};
-use std::hash::{DefaultHasher, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The largest image Pothi reads (D55), 64 MiB: far above a phone photo or a
 /// screenshot, while a stray huge file costs a bounded read.
 pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The largest file read from disk for an image: the image, and room for
+/// what a layout that seals files adds around it.
+pub(crate) const MAX_STORED_BYTES: u64 = MAX_IMAGE_BYTES + 1024 * 1024;
+
 /// A folder of markdown notes that Pothi works in.
 ///
 /// Every path it takes is a [`VaultPath`], and every file it reads or writes
 /// is checked to lie inside the folder after symbolic links are resolved.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Two vaults are equal when they are the same folder.
+#[derive(Debug, Clone)]
 pub struct Vault {
-    /// The vault folder, canonical: absolute, with links resolved.
+    /// The folder the vault's entries are in, canonical: absolute, with
+    /// links resolved.
     root: PathBuf,
+    /// How entries are named and stored in that folder.
+    layout: Arc<dyn Layout>,
+}
+
+impl PartialEq for Vault {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+}
+
+impl Eq for Vault {}
+
+impl Hash for Vault {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.root.hash(state);
+    }
 }
 
 /// A fingerprint of a note's bytes as read or written, to tell later whether
@@ -70,7 +93,10 @@ impl Vault {
         let shown = folder.display().to_string();
         let root = fs::canonicalize(folder).map_err(|source| VaultError::io(&shown, source))?;
         if root.is_dir() {
-            Ok(Self { root })
+            Ok(Self {
+                root,
+                layout: Arc::new(Plain),
+            })
         } else {
             Err(VaultError::NotAFolder(shown))
         }
@@ -109,32 +135,40 @@ impl Vault {
         // runs into the limit on open files.
         let mut pending = vec![(self.root.clone(), None::<VaultPath>)];
         while let Some((directory, folder)) = pending.pop() {
-            let listing = match fs::read_dir(&directory) {
+            let listing = match self.layout.entries(&directory) {
                 Ok(listing) => listing,
                 Err(source) if folder.is_none() => {
                     return Err(VaultError::io(self.root.display().to_string(), source));
                 }
                 Err(_) => continue,
             };
-            for item in listing.flatten() {
-                let Some(path) = entry_path(&item, folder.as_ref()) else {
+            for item in listing {
+                // Hidden entries and links stay out of the tree.
+                if item.name.starts_with('.') || item.kind.is_symlink() {
+                    continue;
+                }
+                // A name is one part of a path, whatever the layout lists.
+                let named = match &folder {
+                    Some(folder) => folder.join(&item.name).ok(),
+                    None => VaultPath::new(&item.name)
+                        .ok()
+                        .filter(|path| path.parent().is_none()),
+                };
+                let Some(path) = named else {
                     continue;
                 };
-                let Ok(file_type) = item.file_type() else {
-                    continue;
-                };
-                if file_type.is_dir() {
-                    pending.push((item.path(), Some(path.clone())));
+                if item.kind.is_dir() {
+                    pending.push((item.path, Some(path.clone())));
                     entries.push(Entry {
                         path,
                         kind: EntryKind::Folder,
                     });
-                } else if file_type.is_file() && path.is_note() {
+                } else if item.kind.is_file() && path.is_note() {
                     entries.push(Entry {
                         path,
                         kind: EntryKind::Note,
                     });
-                } else if file_type.is_file() && path.is_image() {
+                } else if item.kind.is_file() && path.is_image() {
                     entries.push(Entry {
                         path,
                         kind: EntryKind::Image,
@@ -154,14 +188,8 @@ impl Vault {
     /// a pipe would wait forever), [`VaultError::NotText`] when the bytes are
     /// not UTF-8, and [`VaultError::Io`] when the file can't be read.
     pub fn read(&self, path: &VaultPath) -> Result<Note, VaultError> {
-        let file = fs::canonicalize(path.under(&self.root)).map_err(io_at(path))?;
-        if !file.starts_with(&self.root) {
-            return Err(VaultError::OutsideVault(path.to_string()));
-        }
-        if !fs::metadata(&file).map_err(io_at(path))?.is_file() {
-            return Err(VaultError::NotAFile(path.to_string()));
-        }
-        let bytes = fs::read(&file).map_err(io_at(path))?;
+        let file = self.file_at(path)?;
+        let bytes = self.contents_of(&file, path)?;
         let fingerprint = Fingerprint::of(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText(path.to_string()))?;
         Ok(Note { text, fingerprint })
@@ -178,19 +206,17 @@ impl Vault {
     /// [`VaultError::Io`] as for [`read`](Self::read), and
     /// [`VaultError::TooLarge`] for a file over [`MAX_IMAGE_BYTES`].
     pub fn read_image(&self, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
-        let file = fs::canonicalize(path.under(&self.root)).map_err(io_at(path))?;
-        if !file.starts_with(&self.root) {
-            return Err(VaultError::OutsideVault(path.to_string()));
-        }
-        if !fs::metadata(&file).map_err(io_at(path))?.is_file() {
-            return Err(VaultError::NotAFile(path.to_string()));
-        }
+        let file = self.file_at(path)?;
         // Read one byte past the limit, so a file that grew after the
-        // check above is still caught without reading all of it.
-        let mut bytes = Vec::new();
+        // check is still caught without reading all of it.
+        let mut stored = Vec::new();
         File::open(&file)
-            .and_then(|opened| opened.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes))
+            .and_then(|opened| opened.take(MAX_STORED_BYTES + 1).read_to_end(&mut stored))
             .map_err(io_at(path))?;
+        if stored.len() as u64 > MAX_STORED_BYTES {
+            return Err(VaultError::TooLarge(path.to_string()));
+        }
+        let bytes = self.layout.contents(stored).map_err(unreadable(path))?;
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
             return Err(VaultError::TooLarge(path.to_string()));
         }
@@ -274,7 +300,14 @@ impl Vault {
         keep: Keep,
     ) -> Result<Fingerprint, VaultError> {
         let folder = self.folder_of(path)?;
-        let target = folder.join(path.name());
+        let target = self
+            .layout
+            .place(&folder, path.name())
+            .map_err(io_at(path))?;
+        let stored = self
+            .layout
+            .stored(path.name(), text.as_bytes())
+            .map_err(unreadable(path))?;
         let existing = existing_note(path, &target)?;
         // Kept before the slow write, so the checks below still run just
         // before the rename. A version that can't be kept never stops the
@@ -293,7 +326,7 @@ impl Vault {
             .suffix(".pothi-tmp")
             .tempfile_in(&folder)
             .map_err(io_at(path))?;
-        temporary.write_all(text.as_bytes()).map_err(io_at(path))?;
+        temporary.write_all(&stored).map_err(io_at(path))?;
         if let Some(metadata) = &existing {
             let permissions = metadata.permissions();
             temporary
@@ -310,7 +343,7 @@ impl Vault {
             if existing.is_none() {
                 return Err(VaultError::Deleted(path.to_string()));
             }
-            if Fingerprint::of(&fs::read(&target).map_err(io_at(path))?) != expected {
+            if Fingerprint::of(&self.contents_of(&target, path)?) != expected {
                 return Err(VaultError::Changed(path.to_string()));
             }
         }
@@ -334,12 +367,21 @@ impl Vault {
     /// created.
     pub fn create_note(&self, path: &VaultPath) -> Result<Fingerprint, VaultError> {
         let folder = self.folder_of(path)?;
-        let note = OpenOptions::new()
+        let target = self
+            .layout
+            .place(&folder, path.name())
+            .map_err(io_at(path))?;
+        let stored = self
+            .layout
+            .stored(path.name(), b"")
+            .map_err(unreadable(path))?;
+        let mut note = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(folder.join(path.name()))
+            .open(target)
             .map_err(creation_error(path))?;
+        note.write_all(&stored).map_err(io_at(path))?;
         note.sync_all().map_err(io_at(path))?;
         sync_folder(&folder);
         Ok(Fingerprint::of(b""))
@@ -353,7 +395,16 @@ impl Vault {
     /// As for [`create_note`](Self::create_note).
     pub fn create_folder(&self, path: &VaultPath) -> Result<(), VaultError> {
         let folder = self.folder_of(path)?;
-        fs::create_dir(folder.join(path.name())).map_err(creation_error(path))?;
+        let target = self
+            .layout
+            .place(&folder, path.name())
+            .map_err(io_at(path))?;
+        fs::create_dir(&target).map_err(creation_error(path))?;
+        if let Err(error) = self.layout.name_folder(&target, path.name()) {
+            // A folder with no name would be lost to every listing.
+            fs::remove_dir(&target).ok();
+            return Err(VaultError::io(path.as_str(), error));
+        }
         sync_folder(&folder);
         Ok(())
     }
@@ -373,19 +424,24 @@ impl Vault {
     /// the rename fails.
     pub fn rename(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError> {
         let source_folder = self.folder_of(from)?;
-        let source = source_folder.join(from.name());
+        let source = self
+            .layout
+            .place(&source_folder, from.name())
+            .map_err(io_at(from))?;
         let target_folder = self.folder_of(to)?;
         if target_folder.starts_with(&source) {
             return Err(VaultError::IntoItself(from.to_string()));
         }
         fs::symlink_metadata(&source).map_err(io_at(from))?;
-        rename_without_replacing(&source, &target_folder.join(to.name())).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                VaultError::Exists(to.to_string())
-            } else {
-                VaultError::io(from.as_str(), error)
-            }
-        })?;
+        self.layout
+            .rename(&source, &target_folder, to.name())
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    VaultError::Exists(to.to_string())
+                } else {
+                    VaultError::io(from.as_str(), error)
+                }
+            })?;
         sync_folder(&source_folder);
         sync_folder(&target_folder);
         if let Err(error) = self.move_versions(from, to) {
@@ -408,7 +464,11 @@ impl Vault {
     /// [`VaultError::Io`] when nothing is at `path`; [`VaultError::Trash`]
     /// when the trash can't take it.
     pub fn move_to_trash(&self, path: &VaultPath) -> Result<(), VaultError> {
-        let entry = self.folder_of(path)?.join(path.name());
+        let folder = self.folder_of(path)?;
+        let entry = self
+            .layout
+            .place(&folder, path.name())
+            .map_err(io_at(path))?;
         fs::symlink_metadata(&entry).map_err(io_at(path))?;
         trash::delete(&entry).map_err(|error| VaultError::Trash {
             path: path.to_string(),
@@ -419,15 +479,46 @@ impl Vault {
     /// The folder that holds the note at `path`, resolved now, so a folder
     /// (or the vault itself) replaced by a link to elsewhere is caught.
     fn folder_of(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
-        let folder = path
-            .parent()
-            .map_or_else(|| self.root.clone(), |parent| parent.under(&self.root));
+        let folder = match path.parent() {
+            Some(parent) => self.on_disk(&parent).map_err(io_at(path))?,
+            None => self.root.clone(),
+        };
         let folder = fs::canonicalize(folder).map_err(io_at(path))?;
         if folder.starts_with(&self.root) {
             Ok(folder)
         } else {
             Err(VaultError::OutsideVault(path.to_string()))
         }
+    }
+
+    /// Where the entry at `path` is on disk, or would be, as the layout
+    /// places each of its parts; links are not resolved.
+    fn on_disk(&self, path: &VaultPath) -> io::Result<PathBuf> {
+        path.as_str()
+            .split('/')
+            .try_fold(self.root.clone(), |folder, part| {
+                self.layout.place(&folder, part)
+            })
+    }
+
+    /// The regular file at `path` on disk, with links resolved and checked
+    /// to lie inside the vault.
+    fn file_at(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
+        let placed = self.on_disk(path).map_err(io_at(path))?;
+        let file = fs::canonicalize(placed).map_err(io_at(path))?;
+        if !file.starts_with(&self.root) {
+            return Err(VaultError::OutsideVault(path.to_string()));
+        }
+        if !fs::metadata(&file).map_err(io_at(path))?.is_file() {
+            return Err(VaultError::NotAFile(path.to_string()));
+        }
+        Ok(file)
+    }
+
+    /// What the file at `file` on disk holds, for the note at `path`.
+    pub(super) fn contents_of(&self, file: &Path, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
+        let stored = fs::read(file).map_err(io_at(path))?;
+        self.layout.contents(stored).map_err(unreadable(path))
     }
 }
 
@@ -460,31 +551,6 @@ fn creation_error(path: &VaultPath) -> impl FnOnce(io::Error) -> VaultError + '_
     }
 }
 
-/// Renames `source` to `target` unless something is at `target`, which
-/// fails with [`io::ErrorKind::AlreadyExists`]. The kernel checks and
-/// renames in one step; a file system that can't (`renameat2` refuses the
-/// flag with `EINVAL`) gets [`rename_after_checking`].
-fn rename_without_replacing(source: &Path, target: &Path) -> io::Result<()> {
-    match rustix::fs::renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(errno) if errno == Errno::INVAL || errno == Errno::NOSYS => {
-            rename_after_checking(source, target)
-        }
-        Err(errno) => Err(errno.into()),
-    }
-}
-
-/// An ordinary rename after checking that nothing is at `target`, for file
-/// systems that can't refuse to replace. Only a file another program
-/// creates at `target` between the check and the rename gets replaced.
-fn rename_after_checking(source: &Path, target: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(target) {
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(source, target),
-        Err(error) => Err(error),
-    }
-}
-
 /// What is at `target` now, provided Pothi may replace it: nothing, or a
 /// regular file with write permission.
 fn existing_note(path: &VaultPath, target: &Path) -> Result<Option<fs::Metadata>, VaultError> {
@@ -502,17 +568,11 @@ fn existing_note(path: &VaultPath, target: &Path) -> Result<Option<fs::Metadata>
     }
 }
 
-/// The vault path of a listed item, when it belongs in the tree: not hidden,
-/// not a link, and named in UTF-8.
-fn entry_path(item: &fs::DirEntry, folder: Option<&VaultPath>) -> Option<VaultPath> {
-    let name = item.file_name();
-    let name = name.to_str()?;
-    if name.starts_with('.') || item.file_type().ok()?.is_symlink() {
-        return None;
-    }
-    match folder {
-        Some(folder) => folder.join(name).ok(),
-        None => VaultPath::new(name).ok(),
+/// Wraps a failure to seal or open the file of the note at `path`.
+fn unreadable(path: &VaultPath) -> impl FnOnce(EncryptionError) -> VaultError + '_ {
+    move |source| VaultError::Encryption {
+        name: path.to_string(),
+        source,
     }
 }
 
