@@ -159,6 +159,7 @@ impl Vault {
 
     /// Saves `text` as the note at `path`, provided the note on disk is still
     /// the `expected` fingerprint that was read. Returns the new fingerprint.
+    /// The text it replaces is kept as a version when one is due (D53).
     ///
     /// # Errors
     ///
@@ -172,7 +173,24 @@ impl Vault {
         text: &str,
         expected: Fingerprint,
     ) -> Result<Fingerprint, VaultError> {
-        self.save(path, text, Some(expected))
+        self.save(path, text, Some(expected), Keep::WhenDue)
+    }
+
+    /// Saves `text` as the note at `path` as [`write`](Self::write) does,
+    /// for a change Pothi makes to a note on its own (a restored version,
+    /// links updated by a rename), so the text it replaces is always kept
+    /// as a version first and the change can be taken back.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write`](Self::write).
+    pub fn rewrite(
+        &self,
+        path: &VaultPath,
+        text: &str,
+        expected: Fingerprint,
+    ) -> Result<Fingerprint, VaultError> {
+        self.save(path, text, Some(expected), Keep::Always)
     }
 
     /// Saves `text` as the note at `path` whatever is on disk now, creating
@@ -202,14 +220,18 @@ impl Vault {
     /// permission; and [`VaultError::Io`] when the folder is missing or a
     /// write fails.
     pub fn overwrite(&self, path: &VaultPath, text: &str) -> Result<Fingerprint, VaultError> {
-        self.save(path, text, None)
+        self.save(path, text, None, Keep::Always)
     }
 
+    /// Writes `text` as the note at `path`, when the note on disk is still
+    /// `expected` (any note for `None`), keeping the text it replaces as
+    /// `keep` says.
     fn save(
         &self,
         path: &VaultPath,
         text: &str,
         expected: Option<Fingerprint>,
+        keep: Keep,
     ) -> Result<Fingerprint, VaultError> {
         let folder = self.folder_of(path)?;
         let target = folder.join(path.name());
@@ -218,7 +240,7 @@ impl Vault {
         // before the rename. A version that can't be kept never stops the
         // save: the note's own text matters more.
         if existing.is_some()
-            && let Err(error) = self.keep_replaced(path, &target, text, expected.is_none())
+            && let Err(error) = self.keep_replaced(path, &target, text, keep == Keep::Always)
         {
             tracing::warn!(
                 target: "pothi::vault",
@@ -367,6 +389,15 @@ impl Vault {
             Err(VaultError::OutsideVault(path.to_string()))
         }
     }
+}
+
+/// When a save keeps the text it replaces as a version (D53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// When the note's newest version is old enough: the user's own saves.
+    WhenDue,
+    /// Every time: changes Pothi makes on its own, and overwrites.
+    Always,
 }
 
 /// Makes a change to `folder`'s entries (a rename into it, a new file)

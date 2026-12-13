@@ -72,6 +72,26 @@ fn overwriting_always_keeps_the_text_it_replaces() {
 }
 
 #[test]
+fn a_rewrite_always_keeps_the_text_it_replaces_and_checks_for_conflicts() {
+    let (_folder, vault) = vault();
+    put(&vault, "plan.md", "one");
+    let read = vault.read(&path("plan.md")).unwrap();
+    let two = vault
+        .rewrite(&path("plan.md"), "two", read.fingerprint)
+        .unwrap();
+    vault.rewrite(&path("plan.md"), "three", two).unwrap();
+    assert_eq!(texts(&vault, "plan.md"), ["two", "one"]);
+    assert!(matches!(
+        vault.rewrite(&path("plan.md"), "four", two),
+        Err(VaultError::Changed(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(vault.root().join("plan.md")).unwrap(),
+        "three"
+    );
+}
+
+#[test]
 fn new_and_empty_notes_and_repeated_texts_keep_no_version() {
     let (_folder, vault) = vault();
     vault.overwrite(&path("new.md"), "first").unwrap();
