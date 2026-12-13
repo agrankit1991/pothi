@@ -359,10 +359,10 @@ fn the_header_buttons_open_a_folder_and_save() {
         matches!(messages.as_slice(), [Message::NewFolder]),
         "{messages:?}"
     );
-    // Save is disabled while the note is clean.
-    assert!(click_button(pothi.header_end(), 0).is_empty());
+    // Save, after the backlinks button, is disabled while the note is clean.
+    assert!(click_button(pothi.header_end(), 1).is_empty());
     type_text(&mut pothi, "x");
-    let messages = click_button(pothi.header_end(), 0);
+    let messages = click_button(pothi.header_end(), 1);
     assert!(
         matches!(messages.as_slice(), [Message::Save]),
         "{messages:?}"
@@ -924,4 +924,75 @@ fn following_with_no_note_open_does_nothing() {
     send(&mut pothi, Message::Follow(Position::new(0, 0)));
     assert!(pothi.form.is_none());
     assert_eq!(pothi.session.note(), None);
+}
+
+#[test]
+fn the_backlinks_panel_docks_and_the_header_toggles_it() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    assert!(!pothi.core.window.context_is_overlay);
+    assert!(pothi.context_drawer().is_enabled());
+    assert!(!pothi.core.show_context());
+    for shown in [true, false] {
+        let messages = click_button(pothi.header_end(), 0);
+        assert!(
+            matches!(messages.as_slice(), [Message::ShowBacklinks(show)] if *show == shown),
+            "{messages:?}"
+        );
+        send(&mut pothi, Message::ShowBacklinks(shown));
+        assert_eq!(pothi.core.show_context(), shown);
+    }
+}
+
+#[test]
+fn without_a_vault_backlinks_are_off_and_the_panel_asks_for_a_note() {
+    let pothi = start(None);
+    assert!(click_button(pothi.header_end(), 0).is_empty());
+    let mut ui = simulator(pothi.backlinks_panel());
+    assert!(text_at(&mut ui, "Open a note to see which notes link to it.").is_some());
+}
+
+#[test]
+fn a_note_nothing_links_to_says_so() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    let mut ui = simulator(pothi.backlinks_panel());
+    assert!(text_at(&mut ui, "No other note links here.").is_some());
+}
+
+#[test]
+fn the_backlinks_panel_lists_each_linking_note_and_a_click_opens_it() {
+    let folder = notes();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "See [[plan]] here.\nAnd [[plan]] again.",
+    )
+    .unwrap();
+    fs::write(folder.path().join("top.md"), "[[plan]]").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    let mut ui = simulator(pothi.backlinks_panel());
+    for line in [
+        "old",
+        "projects",
+        "See [[plan]] here.",
+        "And [[plan]] again.",
+        "top",
+        "[[plan]]",
+    ] {
+        assert!(text_at(&mut ui, line).is_some(), "{line} is shown");
+    }
+    let mention = text_at(&mut ui, "And [[plan]] again.").unwrap();
+    press_at(&mut ui, mention.center());
+    let messages: Vec<_> = ui.into_messages().collect();
+    let old = VaultPath::new("projects/old.md").unwrap();
+    assert!(
+        matches!(messages.as_slice(), [Message::OpenNote(note)] if *note == old),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut pothi, message);
+    }
+    assert_eq!(pothi.session.note(), Some(&old));
 }

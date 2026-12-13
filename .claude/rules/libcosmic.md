@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-13 (the vault watch's subscription).
+> - **Last updated:** 2026-12-13 (the context drawer).
 
 ## Dependency
 
@@ -58,6 +58,8 @@ paths:
 - Dialogs: `Application::dialog` returns `widget::dialog().title().body().primary_action().secondary_action().tertiary_action()`; `button::suggested`, `destructive`, `standard` and `text` make the actions.
 - **Navigation bar menus:** `nav_context_menu()` returns `menu::nav_context(&key_binds, menus)` with **one inner `Vec` per entry, in the model's order**; libcosmic asserts the counts match when it shows a menu, so build the list from `nav.iter()`. A right-click calls `on_nav_context(id)` without selecting the entry (selection is the left button); the core's record of that id is `pub(crate)`, so the app keeps the entry itself. Menu actions implement `menu::Action` (`Copy + Eq`, `type Message = cosmic::Action<Message>`). The open menu's items render in an overlay the simulator's search can't see, so tests call `on_nav_context` and send the picked message themselves.
 - `on_escape` is called when Escape reaches the app; dialogs close through it.
+- **Context drawer** (a side panel on the right): `Application::context_drawer` returns `cosmic::widget::context_drawer(content, on_close).title(..)` (the `cosmic::app` forms are deprecated); libcosmic calls it only while the drawer shows or animates. Show and hide with `core.set_show_context(bool)`, read with `core.show_context()` (the field itself is private). It overlays the content by default; `core.window.context_is_overlay = false` (set in `init`) docks it beside the content, and on narrow windows libcosmic then collapses the navigation bar. `ContextDrawer::is_enabled()` tells a test the app provides one.
+- Lists in COSMIC style: `widget::list::list_column().add(..)` takes elements or `list::button(content).on_press(..)` rows.
 - `text_input::focus(id)` and `text_input::select_all(id)` are tasks; give the field `.id(widget::Id::new(..))`. `widget::dropdown(labels, selected_index, on_selected)` takes owned labels as a `Vec<String>`.
 - Navigation bar: `nav_model()` returning `Some` shows it. `nav_bar::Model::insert()` chains `.text()`, `.icon(icon::from_name(..))`, `.indent(u16)`, `.data(T)` and `.activate()`; read back with `data::<T>(id)`, `iter()`, `active()`, `text(id)`, `indent(id)`.
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.

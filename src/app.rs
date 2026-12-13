@@ -17,7 +17,10 @@ use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key, Modifiers};
 use cosmic::iced::{Subscription, stream, window};
 use cosmic::prelude::*;
-use cosmic::widget::{self, button, icon, menu, nav_bar, text_input, tooltip};
+use cosmic::widget::{
+    self, ContextDrawer, button, context_drawer, icon, list, menu, nav_bar, text, text_input,
+    tooltip,
+};
 use pothi_editor::{Action, Position, live_preview};
 use pothi_index::Index;
 use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
@@ -114,6 +117,10 @@ pub(crate) enum Message {
     Indexed(ScanTicket, Option<Arc<Index>>),
     /// The user followed the link at this position in the open note.
     Follow(Position),
+    /// The user picked a note in a list (the backlinks panel) to open.
+    OpenNote(VaultPath),
+    /// Show (`true`) or hide the backlinks panel.
+    ShowBacklinks(bool),
     /// Ask for a new note, in the folder the user is working in.
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
@@ -154,7 +161,10 @@ impl cosmic::Application for Pothi {
         &mut self.core
     }
 
-    fn init(core: Core, flags: Flags) -> (Self, Task<Message>) {
+    fn init(mut core: Core, flags: Flags) -> (Self, Task<Message>) {
+        // The backlinks panel docks beside the note (D35), so reading a
+        // note and its backlinks side by side never hides text.
+        core.window.context_is_overlay = false;
         let mut pothi = Self {
             core,
             session: Session::new(WELCOME),
@@ -189,9 +199,25 @@ impl cosmic::Application for Pothi {
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
+        let shown = self.core.show_context();
+        let backlinks = button::icon(icon::from_name("insert-link-symbolic"))
+            .selected(shown)
+            .on_press_maybe(
+                self.vault
+                    .is_some()
+                    .then_some(Message::ShowBacklinks(!shown)),
+            );
         let save = button::icon(icon::from_name("document-save-symbolic"))
             .on_press_maybe(self.session.is_dirty().then_some(Message::Save));
-        vec![with_tooltip(save, fl!("save"))]
+        vec![
+            with_tooltip(backlinks, fl!("backlinks")),
+            with_tooltip(save, fl!("save")),
+        ]
+    }
+
+    fn context_drawer(&self) -> ContextDrawer<'_, Message> {
+        context_drawer(self.backlinks_panel(), Message::ShowBacklinks(false))
+            .title(fl!("backlinks"))
     }
 
     fn nav_model(&self) -> Option<&nav_bar::Model> {
@@ -390,6 +416,11 @@ impl cosmic::Application for Pothi {
                 None
             }
             Message::Follow(position) => return self.follow(position),
+            Message::OpenNote(note) => self.session.request(Intent::Open(note)),
+            Message::ShowBacklinks(show) => {
+                self.core.set_show_context(show);
+                None
+            }
             Message::FilesChanged => {
                 let scan = self.rescan();
                 let effect = self.session.files_changed();
@@ -636,6 +667,41 @@ impl Pothi {
             Task::none()
         };
         Task::batch([scan, self.finish(effect)])
+    }
+
+    /// The backlinks panel's content: each note that links to the open
+    /// note, with the line every such link sits on, as a button that opens
+    /// it. The index is read in the background, so a note's newest links
+    /// show once the reading that follows a change lands.
+    fn backlinks_panel(&self) -> Element<'_, Message> {
+        let Some(note) = self.session.note() else {
+            return text::body(fl!("backlinks-no-note")).into();
+        };
+        let backlinks = self.index.backlinks(note);
+        if backlinks.is_empty() {
+            return text::body(fl!("backlinks-none")).into();
+        }
+        let mut notes = list::list_column();
+        for mentions in backlinks.chunk_by(|one, other| one.from == other.from) {
+            let Some(first) = mentions.first() else {
+                continue;
+            };
+            let mut lines: Vec<Element<'_, Message>> =
+                vec![text::heading(first.from.stem()).into()];
+            if let Some(folder) = first.from.parent() {
+                lines.push(text::caption(folder.as_str().to_owned()).into());
+            }
+            lines.extend(
+                mentions
+                    .iter()
+                    .map(|mention| text::body(mention.context).into()),
+            );
+            notes = notes.add(
+                list::button(cosmic::iced::widget::Column::with_children(lines).spacing(4))
+                    .on_press(Message::OpenNote(first.from.clone())),
+            );
+        }
+        notes.into()
     }
 
     /// Follows the link at `position` in the open note: opens its note, or
