@@ -12,7 +12,7 @@ paths:
 > - **What this is:** the security and licensing rules for Pothi's code and dependencies. Loads when Rust code, a manifest, `Cargo.lock` or `deny.toml` is read or edited.
 > - **Why:** the user asked, on 2026-12-12, for no vulnerabilities and no licenses the project cannot legally ship under MIT OR Apache-2.0 (D12). Pothi opens notes that may come from anyone and will run third-party plugins, so notes and plugins are untrusted input.
 > - **Enforced by:** `cargo deny check` (advisories, licenses, bans, sources; policy in `deny.toml`), `unsafe_code = "forbid"` and the lint bar (D11). Both run in `just check`.
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-14.
 
 ## Dependencies
 
@@ -43,7 +43,8 @@ paths:
 - Note contents never go into logs or error messages.
 - **No copies of note contents on disk** beyond the notes themselves: no thumbnail, index or search caches written out. Encrypted vaults (D52) will hold plaintext only in Pothi's memory, and a cache written today would leak them later. A feature that needs a cache on disk asks first. The one exception is the user's: note versions in the vault's `.pothi/versions/` (D53), encrypted in an encrypted vault like its notes.
 - **Vault encryption goes through `pothi-encryption` alone** (D60), which uses the `age` crate and no cryptography of Pothi's own; its rules are `.claude/rules/encryption.md`. No other crate encrypts or decrypts; `pothi-vault` stores what it returns (the sealed layout, D62). No log record names an encrypted vault's notes: the vault logs random names and failures without their subject, and the app does the same wherever `Vault::is_encrypted` holds.
-- **The state file (D49)** names the vault and note last open, so it is private too: its folder 0700 and the file 0600 on unix, replaced whole by a rename.
+- **The state file (D49)** names the vault and note last open, so it is private too: its folder 0700 and the file 0600 on unix, replaced whole by a rename. Of an encrypted vault it holds the folder alone, never a note (`LastPlace::of`, D65).
+- **An encrypted vault's secrets in the app (D65):** a typed password and a shown recovery key live in `SecretText` (wiped when dropped, printed as `SecretText(..)`), never in a plain `String` field or a message that prints one. Nothing copies them to the clipboard. From the first password dialog the process is closed to other programs (`src/private_memory.rs`); every call to the desktop portal holds `private_memory::open_for_portal()` for its length, or the portal refuses it. Log records about a vault's entries go through `Vault::log_name` and `Vault::log_text`; the session logs an error shown for an encrypted vault without its text.
 - **The diagnostic log (D41)** is private: its folder is created 0700 and the file 0600 on unix, since records name notes' paths. Pothi's own records never hold note contents; at `trace` level, records from other crates may include data they handle (not verified crate by crate), which is why the default keeps warnings and errors only.
 - **Pothi takes no drops from other apps** (D45): on Hyprland a drop never finishes and stalls every app the drag touched. When drops return, they accept Copy only (D40): a drag source that honours Move deletes its file once dropped, so a Move drop would remove the note the user dragged in.
 - Note writes are atomic (write to a temporary file in the same directory, then rename) and never follow a symlink out of the vault.

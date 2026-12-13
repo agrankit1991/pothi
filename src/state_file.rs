@@ -5,7 +5,7 @@
 //! reopens them. Pothi alone writes it; the user's settings live in the
 //! config file (D44), which Pothi never rewrites.
 
-use pothi_vault::VaultPath;
+use pothi_vault::{Vault, VaultPath};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write as _};
@@ -20,6 +20,18 @@ pub(crate) struct LastPlace {
     pub(crate) vault: PathBuf,
     /// The note open in it, if any.
     pub(crate) note: Option<VaultPath>,
+}
+
+impl LastPlace {
+    /// The place to remember while `vault` is open with `note` in the
+    /// editor. An encrypted vault's note is left out: its name is secret
+    /// (D52), and the vault opens locked at the next start anyway.
+    pub(crate) fn of(vault: &Vault, note: Option<&VaultPath>) -> Self {
+        Self {
+            vault: vault.folder().to_path_buf(),
+            note: note.filter(|_| !vault.is_encrypted()).cloned(),
+        }
+    }
 }
 
 /// The state file's contents as written: the note as text, checked as a

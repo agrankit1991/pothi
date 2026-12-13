@@ -10,6 +10,20 @@ fn log_text(folder: &Path, name: &str) -> String {
     fs::read_to_string(folder.join(name)).unwrap_or_default()
 }
 
+/// Every record Pothi's code makes on this thread while `work` runs, down
+/// to debug level, as the log file holds them: for tests that hold what
+/// the log may never say.
+pub(crate) fn recorded(work: impl FnOnce()) -> String {
+    let temporary = tempfile::tempdir().unwrap();
+    let folder = temporary.path().join("log");
+    let (subscriber, _) = Setup::new(Some("pothi=debug"), Some(&folder)).into_subscriber(io::sink);
+    {
+        let _default = subscriber.set_default();
+        work();
+    }
+    log_text(&folder, FILE_NAME)
+}
+
 #[test]
 fn kept_records_reach_the_file_bridged_ones_too_and_the_filter_holds_back_the_rest() {
     let temporary = tempfile::tempdir().unwrap();

@@ -5,8 +5,8 @@
 > - **Why it exists:** the user wants notes that other programs on the same account can't read (AI agents with file access, malware) while trusting the machine against physical access (2026-12-13). Plain vaults stay as they are (D1).
 > - **Environment:** Arch Linux, Hyprland now and COSMIC later. `kernel.yama.ptrace_scope` is 1 and swap is zram only, in memory (both checked 2026-12-13); the disk is not encrypted. Crate versions below were looked up on crates.io on 2026-12-13.
 > - **How we got here:** D52 settled a vault that only Pothi reads after its password, with plaintext only in Pothi's memory. Rejected there: full-disk encryption alone, encrypted notes inside plain vaults, a folder mounted through FUSE, and post-quantum public-key encryption at the time. Looking at formats on 2026-12-13 found that the `age` crate 0.13.0 has native post-quantum keys (`age1pq`: ML-KEM-768 with X25519, through HPKE; checked in its source), which makes a standard format with post-quantum keys possible now. That is option A below.
-> - **Status:** the design is settled and its storage is built (2026-12-13): the crate `pothi-encryption` (D60), which locks a vault's key and seals its names and files, and encrypted vaults in `pothi-vault` on the tree layout (D62): `Vault::create_encrypted`, `unlock` and `recover` give a vault that works through the plain vault's own code. The app does not use them yet. Not built: creating and unlocking a vault in the app, the idle lock, marking the process not dumpable, and keeping the state file and the app's log free of an encrypted vault's note names. Settled: D52, and D56, the user's answers to O13's five questions on 2026-12-13: the format (age with a post-quantum key), the layout (one file per note), unlocking (password only), a recovery key (shown once at creation) and locking (on close, and after 15 minutes idle). The layout changed on 2026-12-13 (D62, the user's choice): names are hidden and the folder tree is kept, so the plain vault's code is shared and encryption stays a read and write transform. The first, flat layout (D61, `SealedFolder`) was built, then removed for it. The password is typed once per opening: it unlocks the vault's one key, which Pothi holds in memory until the vault locks.
-> - **Last updated:** 2026-12-13.
+> - **Status:** the design is settled and its storage is built (2026-12-13): the crate `pothi-encryption` (D60), which locks a vault's key and seals its names and files, and encrypted vaults in `pothi-vault` on the tree layout (D62): `Vault::create_encrypted`, `unlock` and `recover` give a vault that works through the plain vault's own code. The app uses them (D65, built 2026-12-14, not yet tried in a real window): a password dialog, creating a vault with its recovery key shown once, recovery, a Lock button, the idle lock, closed memory, and a state file and log that name none of its notes. Not built: bringing an existing note or image into an encrypted vault. Settled: D52, and D56, the user's answers to O13's five questions on 2026-12-13: the format (age with a post-quantum key), the layout (one file per note), unlocking (password only), a recovery key (shown once at creation) and locking (on close, and after 15 minutes idle). The layout changed on 2026-12-13 (D62, the user's choice): names are hidden and the folder tree is kept, so the plain vault's code is shared and encryption stays a read and write transform. The first, flat layout (D61, `SealedFolder`) was built, then removed for it. The password is typed once per opening: it unlocks the vault's one key, which Pothi holds in memory until the vault locks.
+> - **Last updated:** 2026-12-14.
 
 ## What it protects against
 
@@ -27,7 +27,7 @@
 
 ## Proposed, whatever the answers
 
-- **Memory:** while an encrypted vault is open, Pothi marks itself not dumpable (`prctl(PR_SET_DUMPABLE, 0)`, through `rustix` 1.1.6, already in the build, with no `unsafe`). Other programs on the account then can't read its memory through `/proc` or `ptrace` even where `ptrace_scope` is 0, and a crash writes no core dump holding notes. Debuggers can't attach as the user either. Keys and the password are wiped from memory when dropped (`zeroize`). Pothi can't lock its memory against swap without `unsafe` code; on this machine swap is zram, in memory.
+- **Memory (built, D65):** from the first password dialog until it exits, Pothi marks itself not dumpable (`prctl(PR_SET_DUMPABLE, 0)`, through `rustix` 1.1.6, already in the build, with no `unsafe`). Other programs on the account then can't read its memory through `/proc` or `ptrace` even where `ptrace_scope` is 0, and a crash writes no core dump holding notes. Debuggers can't attach as the user either. The desktop portal refuses such a caller (checked 2026-12-14, xdg-desktop-portal 1.22.1), so the mark is lifted for exactly as long as a folder chooser of Pothi's shows. Keys, the typed password and the shown recovery key are wiped from memory when dropped (`zeroize`); freed note text and libcosmic's own copy of a typed field are not. Pothi can't lock its memory against swap without `unsafe` code; on this machine swap is zram, in memory.
 - **Names are hidden, the tree is kept (D62):** every file and folder has a random name on disk, in the same tree as the notes. A file's real name is sealed in its ciphertext with its contents; a folder's is in a small sealed file inside it. Unlocking walks the tree and opens each file to learn its name, so there is no separate manifest to lose. Renaming a note re-encrypts that one file; renaming or moving a folder is one step, as in a plain vault. (Visible: the tree's shape, how many files each folder holds, sizes and edit times. An earlier layout, one flat folder with each file's whole path inside, hid the shape too but needed its own code for most vault operations; the user replaced it.)
 - **Writes stay atomic and conflict-checked** (`.claude/rules/vault.md`): a note's ciphertext is written to a temporary file and renamed into place, as plain notes are.
 - **A wrong password says only that it is wrong**, after the full key derivation, so guessing costs the same every time.
@@ -101,15 +101,23 @@ Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sourc
 - **Audits, as each crate's README states:** `chacha20poly1305`, the cipher over every note, was audited by NCC Group with no significant findings. `ml-kem` and `x-wing`, the post-quantum half of the key, "have never been independently audited". `hpke` has had no paid audit; Cloudflare reviewed version 0.8 internally and found no issues. The `age` crate's README states no audit.
 - **What the unaudited part means:** the vault's key is a hybrid, so a file's secrecy against today's computers also rests on X25519. A flaw in `ml-kem` would weaken the protection against future quantum computers, which is the part that can't be tested today. The password lock (scrypt and ChaCha20-Poly1305) uses neither crate.
 
+### In the app (D65, built 2026-12-14)
+
+- **Open:** choosing an encrypted folder (or starting Pothi on one) asks for its password. A wrong password is said in the dialog. The third button switches to the recovery key with a new password.
+- **Create:** the header's padlock-and-key button asks for a new or empty folder, then a password twice (at least 8 characters). The recovery key shows once; only "I have written it down" closes it. It has no copy button, because the clipboard is readable by other programs.
+- **Lock:** the header's lock button (shown only for an encrypted vault), `Ctrl+Shift+L` (`vault.lock`), 15 minutes without a key, click, scroll or touch in Pothi (`[encrypted_vaults] lock_after_minutes` in `config.toml`, 1 to 1440), or closing Pothi. Unsaved edits are saved first.
+- **After unlocking no note is open:** the state file remembers the vault's folder and never a note.
+- **The log names nothing:** records about an encrypted vault's entries carry no name, and an error shown to the user is logged without its text.
+
 ### Not verified
 
+- **Everything in the app, in a real window** (2026-12-14): the dialogs, the hidden password field, the lock button, the idle lock, and the folder chooser after the memory was closed. Headless tests cover the flow end to end with real encrypted vaults in temporary folders.
 - Reading a vault's files with the `rage` command: it is not installed on this machine. The files are written through the `age` crate's public API, the same library `rage` is built on.
 - Whether the Go `age` command reads post-quantum keys.
 
 ## Not built yet
 
 1. **Storage on the tree layout (D62):** built, see above. Still to do there: a way to bring an existing file (an image, a note from a plain vault) into an encrypted vault.
-2. **The app:** creating an encrypted vault (password, the recovery key shown once), unlocking, a Lock button.
-3. **Locking:** on close and after 15 minutes idle; unsaved edits saved first, then keys and notes dropped from memory.
-4. **Memory:** marking the process not dumpable while a vault is open.
-5. **Privacy of Pothi's own files:** the state file and the log never naming an encrypted vault's notes.
+2. **The app, locking, memory, and the privacy of Pothi's own files:** built, D65, see above.
+3. **Changing a vault's password** while it is open (today a new password is set only through the recovery key).
+4. **Wiping freed memory** (note text, the toolkit's copy of typed text): needs an allocator that zeroes on free, not chosen.

@@ -32,6 +32,7 @@ fn the_default_preset_names_every_command_and_only_known_ones() {
     assert!(!is_known("no.such"));
     for command in [
         AppCommand::SaveNote,
+        AppCommand::LockVault,
         AppCommand::GoBack,
         AppCommand::GoForward,
     ] {

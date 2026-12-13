@@ -62,7 +62,7 @@ unused_dependencies = "deny"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 97.6
+total-floor = 97.7
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
@@ -140,6 +140,13 @@ tracing = "0.1"
 # into the diagnostic log (D41). Already in the tree through
 # tracing-subscriber.
 tracing-log = "0.2"
+# Closes Pothi's memory to other programs while it holds an encrypted
+# vault's secrets (D56): `prctl(PR_SET_DUMPABLE)`. Already in the build
+# through pothi-vault; the feature adds no crate.
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
+# Wipes a typed password and a shown recovery key from memory (D56).
+# Already in the tree through pothi-encryption.
+zeroize = "1.9"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
     "env-filter",
     "fmt",

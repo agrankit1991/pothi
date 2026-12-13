@@ -62,6 +62,7 @@ pub(crate) fn files_in(vault: &Vault) -> Option<Vec<VaultPath>> {
                 .collect(),
         ),
         Err(error) => {
+            let error = vault.log_text(&error);
             tracing::warn!(target: "pothi::link_update", %error, "links not updated: the vault could not be listed");
             None
         }
@@ -98,6 +99,7 @@ pub(crate) fn update_links(
                     note.fingerprint,
                 )
                 .inspect_err(|error| {
+                    let error = vault.log_text(error);
                     tracing::warn!(target: "pothi::link_update", %error, "links not updated");
                 })
                 .is_ok();

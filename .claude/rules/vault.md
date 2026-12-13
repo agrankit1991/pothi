@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-13 (the sealed layout and encrypted vaults, D62).
+> - **Last updated:** 2026-12-14 (log helpers for the app, D65).
 
 ## Layout (D62)
 
@@ -64,7 +64,7 @@ paths:
 - **Names are told from the start of each file, and kept in memory only.** Listing reads and decrypts a file's first piece alone (`VaultKey::name_of`), so a large image costs what a short note does; contents are opened only when read. Names not yet told are told on every core (`pothi_parallel_map::mapped`); names already told spawn no thread. `Sealed` keeps each folder's names once told and tells one again only when its file changed on disk (inode, length or modification time). A name not among them is looked for on disk once more before it counts as free. Nothing of this is written anywhere.
 - **Only what this vault sealed is listed:** anything not named like an entry, links, folders without a readable name file, and files the vault's key can't open are left out. Of two entries with one name the first by random name is listed and the other logged by its random name.
 - **A rename keeps the random name:** the entry moves first when the folder changes, then its sealed name is written again when the name changes (a file is sealed anew and replaced in one rename; a folder gets a new name file). A failure between the two leaves it moved under its old name; nothing is lost. A name the target folder already has is refused before anything moves.
-- **The log never names an encrypted vault's notes** (D52): `Vault::warn` records what went wrong without its subject (`VaultError::without_subject`), and the layout logs entries by their random names. Errors returned to the app still carry vault paths, for showing to the user; the app must not log them for an encrypted vault (`Vault::is_encrypted`).
+- **The log never names an encrypted vault's notes** (D52): `Vault::warn` records what went wrong without its subject (`VaultError::without_subject`), and the layout logs entries by their random names. Errors returned to the app still carry vault paths, for showing to the user; the app logs an entry's name only through `Vault::log_name` and an error only through `Vault::log_text`, which give nothing of an encrypted vault's (D65).
 - **Dropping the vault and every clone of it forgets the key**, which is how a vault locks. Nothing caches a key, a password or plaintext on disk.
 - Tests lock keys with `Stretching::Minimal`; only the timing probe (`cargo bench -p pothi-vault`) uses the full cost.
 

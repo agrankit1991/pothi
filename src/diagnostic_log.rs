@@ -221,4 +221,4 @@ fn open_file(folder: &Path) -> io::Result<OpenFile> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

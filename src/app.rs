@@ -17,14 +17,18 @@ use crate::explorer::{Explorer, ScanTicket};
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::idle_lock::IdleLock;
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
 use crate::note_outline::NoteOutline;
 use crate::note_status::NoteStatus;
+use crate::password_form::{self, Field, PasswordForm, Submission};
 use crate::press_sensor::press_sensor;
+use crate::private_memory;
 use crate::quick_switcher::QuickSwitcher;
+use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use crate::state_file::{self, LastPlace};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
@@ -49,7 +53,7 @@ use pothi_editor::{
 };
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
-use pothi_vault::{Entry, EntryKind, Tree, Vault, VaultError, VaultPath};
+use pothi_vault::{Entry, EntryKind, Stretching, Tree, Vault, VaultError, VaultPath};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,6 +68,11 @@ const WATCH_WINDOW: Duration = Duration::from_millis(250);
 /// changes (D47): a note saves once its text stood still for a whole tick,
 /// so between half a second and a second after typing stops.
 const AUTOSAVE_TICK: Duration = Duration::from_millis(500);
+
+/// How often an open encrypted vault checks whether it has been left alone
+/// long enough to lock (D56): the lock lands at most this long after its
+/// time.
+const IDLE_TICK: Duration = Duration::from_secs(20);
 
 /// How many notes the warning about links a rename couldn't update names
 /// (D54); the rest are counted.
@@ -96,6 +105,61 @@ pub(crate) struct OpenedVault {
     tree: Tree,
     /// The note the command line named, found in the vault, to open next.
     note: Option<VaultPath>,
+    /// The recovery key of an encrypted vault just made, to show once
+    /// (D56).
+    recovery_key: Option<SecretText>,
+}
+
+/// How opening a folder as the vault went.
+#[derive(Debug, Clone)]
+pub(crate) enum Opening {
+    /// The vault is open and listed.
+    Opened(OpenedVault),
+    /// The folder is an encrypted vault, which opens with its password.
+    Locked(PathBuf),
+    /// The password or recovery key given is not the vault's.
+    Refused,
+    /// The folder did not open, and why.
+    Failed(String),
+}
+
+/// What happens around encrypted vaults (D56): making one, giving its
+/// password, and locking it.
+#[derive(Debug, Clone)]
+pub(crate) enum EncryptedVaultEvent {
+    /// Ask the user for a folder to make a new encrypted vault in.
+    New,
+    /// The folder chosen for a new encrypted vault, or `None` when the
+    /// user cancelled.
+    FolderChosen(Option<PathBuf>),
+    /// Something the user did in the password dialog.
+    Password(PasswordEvent),
+    /// The user has written the new vault's recovery key down.
+    RecoveryKeyKept,
+    /// Lock the encrypted vault that is open.
+    Lock,
+    /// The user pressed a key or a button at this moment, which keeps an
+    /// encrypted vault from locking.
+    Activity(Instant),
+    /// The idle timer ticked at this moment, while an encrypted vault is
+    /// open.
+    IdleTick(Instant),
+}
+
+/// What the user did in the dialog that asks for an encrypted vault's
+/// password (D56).
+#[derive(Debug, Clone)]
+pub(crate) enum PasswordEvent {
+    /// Typed in a field.
+    Typed(Field, SecretText),
+    /// Asked to see what is typed, or to hide it again.
+    ToggleShown,
+    /// Went from the password to the recovery key, or back.
+    ToggleRecovery,
+    /// Pressed the dialog's button, or Enter in a field.
+    Submit,
+    /// Closed the dialog.
+    Cancel,
 }
 
 /// Pothi's state.
@@ -142,6 +206,17 @@ pub(crate) struct Pothi {
     /// The computer's time zone, read at start, in which versions are
     /// dated.
     time_zone: TimeZone,
+    /// The dialog asking for an encrypted vault's password, while it shows
+    /// (D56).
+    password_form: Option<PasswordForm>,
+    /// The recovery key of the encrypted vault just made, until the user
+    /// has written it down (D56).
+    recovery_key: Option<SecretText>,
+    /// When an encrypted vault left alone locks (D56).
+    idle_lock: IdleLock,
+    /// How hard a new password is made to guess. Tests lower it, since the
+    /// full cost is about a second a password by design.
+    stretching: Stretching,
 }
 
 /// The choices in a navigation entry's menu. The entry is the one
@@ -256,8 +331,12 @@ pub(crate) enum Message {
     FolderChosen(Option<PathBuf>),
     /// Note or file work finished.
     Done(Outcome),
-    /// A vault opened in the background, or why it would not.
-    VaultOpened(Ticket, Result<OpenedVault, String>),
+    /// A vault opened in the background, asked for its password, or would
+    /// not open.
+    VaultOpened(Ticket, Opening),
+    /// Something to do with making, unlocking or locking an encrypted
+    /// vault (D56).
+    EncryptedVault(EncryptedVaultEvent),
     /// A listing of the vault arrived, or why it failed.
     Scanned(ScanTicket, Result<Tree, String>),
     /// An index of the vault arrived, read alongside the listing with the
@@ -362,6 +441,10 @@ impl cosmic::Application for Pothi {
             sections: ContextSections::default(),
             reveal: None,
             time_zone: TimeZone::system(),
+            password_form: None,
+            recovery_key: None,
+            idle_lock: IdleLock::default(),
+            stretching: Stretching::Full,
         };
         pothi.apply_config(&flags.config, flags.config_problem);
         let work = match (flags.path, flags.last_place) {
@@ -387,6 +470,8 @@ impl cosmic::Application for Pothi {
         );
         let open =
             button::icon(icon::from_name("folder-open-symbolic")).on_press(Message::ChooseFolder);
+        let new_vault = button::icon(icon::from_name("dialog-password-symbolic"))
+            .on_press(Message::EncryptedVault(EncryptedVaultEvent::New));
         let has_vault = self.vault.is_some();
         let new_note = button::icon(icon::from_name("document-new-symbolic"))
             .on_press_maybe(has_vault.then_some(Message::NewNote));
@@ -394,17 +479,31 @@ impl cosmic::Application for Pothi {
             .on_press_maybe(has_vault.then_some(Message::NewFolder));
         let find = button::icon(icon::from_name("system-search-symbolic"))
             .on_press_maybe(has_vault.then_some(Message::OpenSwitcher));
-        vec![
+        let mut buttons = vec![
             with_tooltip(back, self.hint(fl!("go-back"), AppCommand::GoBack)),
             with_tooltip(forward, self.hint(fl!("go-forward"), AppCommand::GoForward)),
             with_tooltip(open, self.hint(fl!("open-folder"), AppCommand::OpenVault)),
+            with_tooltip(
+                new_vault,
+                self.hint(fl!("new-encrypted-vault"), AppCommand::NewEncryptedVault),
+            ),
             with_tooltip(new_note, self.hint(fl!("new-note"), AppCommand::NewNote)),
             with_tooltip(
                 new_folder,
                 self.hint(fl!("new-folder"), AppCommand::NewFolder),
             ),
             with_tooltip(find, self.hint(fl!("find-note"), AppCommand::OpenSwitcher)),
-        ]
+        ];
+        // Only an encrypted vault locks.
+        if self.has_encrypted_vault() {
+            let lock = button::icon(icon::from_name("system-lock-screen-symbolic"))
+                .on_press(Message::EncryptedVault(EncryptedVaultEvent::Lock));
+            buttons.push(with_tooltip(
+                lock,
+                self.hint(fl!("lock-vault"), AppCommand::LockVault),
+            ));
+        }
+        buttons
     }
 
     fn context_drawer(&self) -> ContextDrawer<'_, Message> {
@@ -528,6 +627,13 @@ impl cosmic::Application for Pothi {
             Task::none()
         } else if self.session.prompt().is_some() {
             self.update(Message::Answer(Answer::Cancel))
+        } else if self.recovery_key.is_some() {
+            // The key shows once: only its own button closes it.
+            Task::none()
+        } else if self.password_form.is_some() {
+            self.update(Message::EncryptedVault(EncryptedVaultEvent::Password(
+                PasswordEvent::Cancel,
+            )))
         } else if self.form.is_some() {
             self.update(Message::FormCancel)
         } else {
@@ -539,6 +645,14 @@ impl cosmic::Application for Pothi {
     fn dialog(&self) -> Option<Element<'_, Message>> {
         // A question about the open note shows over a file dialog, which
         // comes back once it is answered.
+        if self.session.prompt().is_none() {
+            if let Some(key) = &self.recovery_key {
+                return Some(recovery_key_dialog(key));
+            }
+            if let Some(form) = &self.password_form {
+                return Some(password_dialog(form));
+            }
+        }
         match (self.session.prompt(), &self.form, &self.switcher) {
             (Some(prompt), _, _) => Some(self.prompt_dialog(prompt)),
             (None, Some(form), _) => Some(self.form_dialog(form)),
@@ -567,6 +681,15 @@ impl cosmic::Application for Pothi {
             .file_drag
             .as_ref()
             .map(|_| event::listen_with(file_drag_pointer));
+        // Only an open encrypted vault counts the time it is left alone
+        // (D56).
+        let idle = self.has_encrypted_vault().then(|| {
+            Subscription::batch([
+                cosmic::iced::time::every(IDLE_TICK)
+                    .map(|now| Message::EncryptedVault(EncryptedVaultEvent::IdleTick(now))),
+                event::listen_with(activity),
+            ])
+        });
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
@@ -577,7 +700,8 @@ impl cosmic::Application for Pothi {
             .chain(watch)
             .chain(autosave)
             .chain(presses)
-            .chain(pointer),
+            .chain(pointer)
+            .chain(idle),
         )
     }
 
@@ -668,14 +792,8 @@ impl Pothi {
             }
             Message::OpenSwitcher => return self.open_switcher(),
             Message::Switcher(event) => return self.follow_switcher(event),
-            Message::NewNote => {
-                let folder = self.explorer.working_folder(self.session.note());
-                return self.open_form(FileForm::new_note(folder));
-            }
-            Message::NewFolder => {
-                let folder = self.explorer.working_folder(self.session.note());
-                return self.open_form(FileForm::new_folder(folder));
-            }
+            Message::NewNote => return self.open_form_for_new(FileForm::new_note),
+            Message::NewFolder => return self.open_form_for_new(FileForm::new_folder),
             Message::Entry(action) => return self.picked_from_menu(action),
             Message::EntryClicked(entry) => return self.entry_clicked(entry),
             Message::EntryMenu(entry) => {
@@ -705,13 +823,13 @@ impl Pothi {
                 None
             }
             Message::Answer(answer) => self.session.answer(answer),
-            Message::ChooseFolder => return choose_folder(),
+            Message::ChooseFolder => {
+                return choose_folder(fl!("choose-folder"), Message::FolderChosen);
+            }
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
             Message::Done(outcome) => return self.work_done(outcome),
             Message::Indexed(ticket, index) => {
-                if let Some(index) = index.filter(|_| self.explorer.is_newest(ticket)) {
-                    self.index = index;
-                }
+                self.indexed(ticket, index);
                 None
             }
             Message::Follow(position) => return self.follow(position),
@@ -730,7 +848,8 @@ impl Pothi {
                 self.session.fail(error);
                 None
             }
-            Message::VaultOpened(ticket, opened) => return self.vault_opened(ticket, opened),
+            Message::VaultOpened(ticket, opening) => return self.vault_opened(ticket, opening),
+            Message::EncryptedVault(event) => return self.encrypted_vault_event(event),
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
                 self.session.dismiss_error();
@@ -745,6 +864,54 @@ impl Pothi {
                 None
             }
         };
+        self.finish(effect)
+    }
+
+    /// Opens the dialog `form` makes for a new entry in the folder the user
+    /// is working in.
+    fn open_form_for_new(&mut self, form: fn(Option<VaultPath>) -> FileForm) -> Task<Message> {
+        let folder = self.explorer.working_folder(self.session.note());
+        self.open_form(form(folder))
+    }
+
+    /// Takes the index built from the scan `ticket` names; one built from
+    /// an older listing, or for a vault since closed, is dropped.
+    fn indexed(&mut self, ticket: ScanTicket, index: Option<Arc<Index>>) {
+        if let Some(index) = index.filter(|_| self.explorer.is_newest(ticket)) {
+            self.index = index;
+        }
+    }
+
+    /// Carries out one step of making, unlocking or locking an encrypted
+    /// vault (D56). Locking is asked of the session, which saves the open
+    /// note first; with a plain vault or none open there is nothing to lock.
+    fn encrypted_vault_event(&mut self, event: EncryptedVaultEvent) -> Task<Message> {
+        let locks = match event {
+            EncryptedVaultEvent::New => {
+                return choose_folder(fl!("choose-new-vault-folder"), |folder| {
+                    Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(folder))
+                });
+            }
+            EncryptedVaultEvent::FolderChosen(Some(folder)) => {
+                return self
+                    .ask_password(PasswordForm::new(folder, password_form::Purpose::Create));
+            }
+            EncryptedVaultEvent::Password(event) => return self.password_event(event),
+            EncryptedVaultEvent::FolderChosen(None) => false,
+            EncryptedVaultEvent::RecoveryKeyKept => {
+                self.recovery_key = None;
+                false
+            }
+            EncryptedVaultEvent::Activity(now) => {
+                self.idle_lock.active(now);
+                false
+            }
+            EncryptedVaultEvent::Lock => true,
+            EncryptedVaultEvent::IdleTick(now) => self.idle_lock.is_due(now),
+        };
+        let effect = (locks && self.has_encrypted_vault())
+            .then(|| self.session.request(Intent::Lock))
+            .flatten();
         self.finish(effect)
     }
 
@@ -828,12 +995,107 @@ impl Pothi {
     /// when one is given (a path inside `folder`).
     fn open_vault_at(&mut self, folder: PathBuf, note: Option<PathBuf>) -> Task<Message> {
         match self.session.request(Intent::OpenVault(folder)) {
-            Some(Effect::OpenVault { folder, ticket }) => Task::batch([
-                open_in_background(folder, ticket, note),
-                self.refresh_title(),
-            ]),
+            Some(Effect::OpenVault { folder, ticket }) => {
+                Task::batch([self.open(folder, ticket, note), self.refresh_title()])
+            }
             effect => self.finish(effect),
         }
+    }
+
+    /// Whether the vault open is an encrypted one.
+    fn has_encrypted_vault(&self) -> bool {
+        self.vault.as_ref().is_some_and(Vault::is_encrypted)
+    }
+
+    /// Opens `folder` in the background under `ticket`: with what the
+    /// password dialog holds for it, when the user just submitted that,
+    /// and as any folder otherwise.
+    fn open(&mut self, folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) -> Task<Message> {
+        let submission = self
+            .password_form
+            .as_mut()
+            .and_then(|form| form.take_waiting(&folder, ticket));
+        match submission {
+            Some(submission) => open_with_password(folder, ticket, submission, self.stretching),
+            None => open_in_background(folder, ticket, note),
+        }
+    }
+
+    /// Shows the dialog that asks for a vault's password, its first field
+    /// focused.
+    fn ask_password(&mut self, form: PasswordForm) -> Task<Message> {
+        // From the first secret typed, no other program reads Pothi's
+        // memory (D56).
+        private_memory::close();
+        let first = form.fields()[0];
+        self.password_form = Some(form);
+        text_input::focus(password_field(first))
+    }
+
+    /// Applies what the user did in the password dialog. Events for a
+    /// dialog already closed change nothing.
+    fn password_event(&mut self, event: PasswordEvent) -> Task<Message> {
+        let Some(form) = &mut self.password_form else {
+            return Task::none();
+        };
+        match event {
+            PasswordEvent::Typed(field, text) => form.type_in(field, text),
+            PasswordEvent::ToggleShown => form.toggle_shown(),
+            PasswordEvent::ToggleRecovery => {
+                form.toggle_recovery();
+                return text_input::focus(password_field(form.fields()[0]));
+            }
+            PasswordEvent::Submit => {
+                if form.submit() {
+                    // The session clears the way first: the open note is
+                    // saved before another vault takes its place.
+                    let folder = form.folder().to_path_buf();
+                    let effect = self.session.request(Intent::OpenVault(folder));
+                    return self.finish(effect);
+                }
+            }
+            PasswordEvent::Cancel => {
+                if let Some(ticket) = form.working() {
+                    self.session.abandon_opening(ticket);
+                }
+                self.password_form = None;
+                return self.finish(None);
+            }
+        }
+        Task::none()
+    }
+
+    /// Forgets the open vault and everything read from it: its key, its
+    /// listing and index, and what the panels and dialogs hold about its
+    /// notes. The session starts over on its own.
+    fn forget_vault(&mut self) {
+        self.vault = None;
+        self.explorer.reset(Tree::default());
+        self.index = Arc::default();
+        self.form = None;
+        self.menu_entry = None;
+        self.file_drag = None;
+        self.switcher = None;
+        self.links = LinkSuggestions::default();
+        self.history.forget();
+        self.images.forget();
+        self.outline = NoteOutline::default();
+        self.reveal = None;
+    }
+
+    /// Locks the encrypted vault (D56), once the session has saved the open
+    /// note and started over: the vault and all read from it are
+    /// forgotten, and the dialog asks for the password again.
+    fn lock(&mut self) -> Task<Message> {
+        let Some(folder) = self
+            .vault
+            .as_ref()
+            .map(|vault| vault.folder().to_path_buf())
+        else {
+            return Task::none();
+        };
+        self.forget_vault();
+        self.ask_password(PasswordForm::new(folder, password_form::Purpose::Unlock))
     }
 
     /// Remembers the vault and note open in the state file (D49) when they
@@ -844,10 +1106,7 @@ impl Pothi {
         let (Some(file), Some(vault)) = (&self.state_file, &self.vault) else {
             return Task::none();
         };
-        let place = LastPlace {
-            vault: vault.folder().to_path_buf(),
-            note: self.session.note().cloned(),
-        };
+        let place = LastPlace::of(vault, self.session.note());
         if self.place_kept.as_ref() == Some(&place) {
             return Task::none();
         }
@@ -865,7 +1124,8 @@ impl Pothi {
                 Some(vault) => in_background(move || Message::Done(work.run(&vault))),
                 None => Task::none(),
             },
-            Some(Effect::OpenVault { folder, ticket }) => open_in_background(folder, ticket, None),
+            Some(Effect::OpenVault { folder, ticket }) => self.open(folder, ticket, None),
+            Some(Effect::Lock) => self.lock(),
             Some(Effect::Exit) => cosmic::iced::exit(),
             None => Task::none(),
         };
@@ -873,32 +1133,54 @@ impl Pothi {
     }
 
     /// Switches to a vault opened in the background, if the session still
-    /// wants it, and opens the note the command line named in it. A failure
-    /// is reported and the current vault stays.
-    fn vault_opened(
-        &mut self,
-        ticket: Ticket,
-        opened: Result<OpenedVault, String>,
-    ) -> Task<Message> {
-        let (opened, result) = match opened {
-            Ok(opened) => (Some(opened), Ok(())),
-            Err(error) => (None, Err(error)),
-        };
-        let switches = self.session.vault_opened(ticket, result);
-        let effect = match opened {
-            Some(OpenedVault { vault, tree, note }) if switches => {
-                self.vault = Some(vault);
-                self.explorer.reset(tree);
-                self.index = Arc::default();
-                self.form = None;
-                self.menu_entry = None;
-                self.history.forget();
-                let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
-                return Task::batch([self.rescan(), self.finish(effect)]);
+    /// wants it, and opens the note the command line named in it. An
+    /// encrypted vault asks for its password first, and again after a
+    /// wrong one. A failure is reported and the current vault stays.
+    fn vault_opened(&mut self, ticket: Ticket, opening: Opening) -> Task<Message> {
+        let opened = match opening {
+            Opening::Opened(opened) => opened,
+            Opening::Locked(folder) => {
+                if !self.session.abandon_opening(ticket) {
+                    return Task::none();
+                }
+                let form = PasswordForm::new(folder, password_form::Purpose::Unlock);
+                return Task::batch([self.ask_password(form), self.finish(None)]);
             }
-            _ => None,
+            Opening::Refused => {
+                if self.session.abandon_opening(ticket)
+                    && let Some(form) = &mut self.password_form
+                {
+                    form.refused(ticket);
+                }
+                return self.finish(None);
+            }
+            Opening::Failed(error) => {
+                let waited = |form: &PasswordForm| form.working() == Some(ticket);
+                if self.password_form.as_ref().is_some_and(waited) {
+                    self.password_form = None;
+                }
+                self.session.vault_opened(ticket, Err(error));
+                return self.finish(None);
+            }
         };
-        self.finish(effect)
+        if !self.session.vault_opened(ticket, Ok(())) {
+            return self.finish(None);
+        }
+        let OpenedVault {
+            vault,
+            tree,
+            note,
+            recovery_key,
+        } = opened;
+        self.forget_vault();
+        self.password_form = None;
+        self.session.keep_names_secret(vault.is_encrypted());
+        self.idle_lock.active(Instant::now());
+        self.vault = Some(vault);
+        self.explorer.reset(tree);
+        self.recovery_key = recovery_key;
+        let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
+        Task::batch([self.rescan(), self.finish(effect)])
     }
 
     /// The question about the open note's text, with its answers.
@@ -1418,9 +1700,12 @@ impl Pothi {
         let (keymap, keymap_problems) = pothi_keymap::keymap(&config.keymap, is_known);
         self.shortcuts = Shortcuts::new(&keymap);
         self.keymap = keymap;
+        let (idle_lock, idle_problem) = IdleLock::new(&config.encrypted_vaults);
+        self.idle_lock = idle_lock;
         let problems: Vec<String> = problem
             .into_iter()
             .chain(keymap_problems.iter().map(ToString::to_string))
+            .chain(idle_problem)
             .collect();
         for problem in &problems {
             tracing::warn!(target: "pothi::config", "{problem}");
@@ -1437,6 +1722,8 @@ impl Pothi {
             AppCommand::NewNote => Message::NewNote,
             AppCommand::NewFolder => Message::NewFolder,
             AppCommand::OpenVault => Message::ChooseFolder,
+            AppCommand::NewEncryptedVault => Message::EncryptedVault(EncryptedVaultEvent::New),
+            AppCommand::LockVault => Message::EncryptedVault(EncryptedVaultEvent::Lock),
             AppCommand::OpenSwitcher => Message::OpenSwitcher,
             AppCommand::ToggleContextPanel => Message::ShowContext(!self.core.show_context()),
             AppCommand::GoBack => Message::Go(Direction::Back),
@@ -1564,9 +1851,12 @@ impl Pothi {
             row = row.on_press_down(Message::TreeDrag(TreeDrag::Pressed(entry.path.clone())));
         }
         let row = Element::from(row).map(cosmic::Action::App);
-        let mut menu = widget::context_menu(row, Some(entry_menu(entry.kind)))
-            .on_open(cosmic::Action::App(Message::EntryMenu(entry.clone())))
-            .on_surface_action(|action| cosmic::Action::Surface(action.flatten()));
+        let mut menu = widget::context_menu(
+            row,
+            Some(entry_menu(entry.kind, self.has_encrypted_vault())),
+        )
+        .on_open(cosmic::Action::App(Message::EntryMenu(entry.clone())))
+        .on_surface_action(|action| cosmic::Action::Surface(action.flatten()));
         if let Some(window) = self.core.main_window_id() {
             menu = menu.window_id(window);
         }
@@ -1788,18 +2078,22 @@ impl Pothi {
     }
 }
 
-/// Asks the desktop portal for a folder; the answer arrives as
-/// [`Message::FolderChosen`].
-fn choose_folder() -> Task<Message> {
-    cosmic::task::future(async {
-        let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
-            .title(fl!("choose-folder"))
+/// Asks the desktop portal for a folder, in a chooser titled `title`; the
+/// answer arrives as the message `chosen` makes of it, `None` when the user
+/// cancelled. Pothi's memory is open to the portal for as long as the
+/// chooser shows (`private_memory`).
+fn choose_folder(title: String, chosen: fn(Option<PathBuf>) -> Message) -> Task<Message> {
+    cosmic::task::future(async move {
+        let _portal = private_memory::open_for_portal();
+        let response = cosmic::dialog::file_chooser::open::Dialog::new()
+            .title(title)
             .open_folder()
             .await;
-        let folder = chosen
-            .ok()
-            .and_then(|response| response.url().to_file_path().ok());
-        Message::FolderChosen(folder)
+        chosen(
+            response
+                .ok()
+                .and_then(|response| response.url().to_file_path().ok()),
+        )
     })
 }
 
@@ -1813,11 +2107,14 @@ fn show_in_folder(path: PathBuf) -> Task<Message> {
     cosmic::task::future(async move {
         let shown = match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() || meta.is_dir() => match std::fs::File::open(&path) {
-                Ok(file) => OpenDirectoryRequest::default()
-                    .send(&file)
-                    .await
-                    .map(drop)
-                    .map_err(|error| error.to_string()),
+                Ok(file) => {
+                    let _portal = private_memory::open_for_portal();
+                    OpenDirectoryRequest::default()
+                        .send(&file)
+                        .await
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                }
                 Err(error) => Err(error.to_string()),
             },
             Ok(_) => Err(fl!("not-a-note-or-folder")),
@@ -1862,14 +2159,54 @@ fn watch_changes(vault: &Vault) -> impl Stream<Item = Message> + use<> {
 /// named) in it. The result arrives as [`Message::VaultOpened`].
 fn open_in_background(folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) -> Task<Message> {
     in_background(move || {
-        let opened = Vault::open(&folder)
-            .and_then(|vault| listed(&vault).map(|tree| (vault, tree)))
-            .map(|(vault, tree)| {
-                let note = note.and_then(|path| vault.locate(&path));
-                OpenedVault { vault, tree, note }
-            })
-            .map_err(|error| error.to_string());
-        Message::VaultOpened(ticket, opened)
+        if Vault::is_encrypted_at(&folder) {
+            return Message::VaultOpened(ticket, Opening::Locked(folder));
+        }
+        let opening = match Vault::open(&folder).and_then(|vault| opened(vault, None)) {
+            Ok(mut opened) => {
+                opened.note = note.and_then(|path| opened.vault.locate(&path));
+                Opening::Opened(opened)
+            }
+            Err(error) => Opening::Failed(error.to_string()),
+        };
+        Message::VaultOpened(ticket, opening)
+    })
+}
+
+/// Opens the encrypted vault at `folder` off the UI thread with what the
+/// user typed in the password dialog: unlocking, recovering or making it.
+/// A password costs about a second by design. A password or recovery key
+/// that is not the vault's is told apart, so the dialog asks again. The
+/// result arrives as [`Message::VaultOpened`].
+fn open_with_password(
+    folder: PathBuf,
+    ticket: Ticket,
+    submission: Submission,
+    stretching: Stretching,
+) -> Task<Message> {
+    in_background(move || {
+        let opening = match submission
+            .open(&folder, stretching)
+            .and_then(|(vault, recovery_key)| opened(vault, recovery_key))
+        {
+            Ok(opened) => Opening::Opened(opened),
+            Err(error) if error.is_wrong_password() || error.is_wrong_recovery_key() => {
+                Opening::Refused
+            }
+            Err(error) => Opening::Failed(error.to_string()),
+        };
+        Message::VaultOpened(ticket, opening)
+    })
+}
+
+/// `vault` with its listing, as the app takes a vault in.
+fn opened(vault: Vault, recovery_key: Option<SecretText>) -> Result<OpenedVault, VaultError> {
+    let tree = listed(&vault)?;
+    Ok(OpenedVault {
+        vault,
+        tree,
+        note: None,
+        recovery_key,
     })
 }
 
@@ -1973,8 +2310,10 @@ const INDENT: f32 = 16.0;
 /// The height of a row in the file tree, as in libcosmic's navigation bar.
 const ROW_HEIGHT: f32 = 32.0;
 
-/// The choices in the menu of an entry of `kind` in the file tree.
-fn entry_menu(kind: EntryKind) -> Vec<menu::Tree<cosmic::Action<Message>>> {
+/// The choices in the menu of an entry of `kind` in the file tree. An
+/// encrypted vault's entries lie on disk under random names, so their menu
+/// leaves out the choices that lead to the file itself.
+fn entry_menu(kind: EntryKind, is_encrypted: bool) -> Vec<menu::Tree<cosmic::Action<Message>>> {
     let mut items = Vec::new();
     if kind == EntryKind::Folder {
         items.push(menu::Item::Button(
@@ -1989,13 +2328,17 @@ fn entry_menu(kind: EntryKind) -> Vec<menu::Tree<cosmic::Action<Message>>> {
         ));
         items.push(menu::Item::Divider);
     }
+    if !is_encrypted {
+        items.extend([
+            menu::Item::Button(
+                fl!("open-containing-folder"),
+                None,
+                EntryAction::ShowInFolder,
+            ),
+            menu::Item::Button(fl!("copy-full-path"), None, EntryAction::CopyFullPath),
+        ]);
+    }
     items.extend([
-        menu::Item::Button(
-            fl!("open-containing-folder"),
-            None,
-            EntryAction::ShowInFolder,
-        ),
-        menu::Item::Button(fl!("copy-full-path"), None, EntryAction::CopyFullPath),
         menu::Item::Button(
             fl!("copy-relative-path"),
             None,
@@ -2090,6 +2433,127 @@ fn pointer_press(event: Event, _: event::Status, _: window::Id) -> Option<Messag
             | Event::Touch(cosmic::iced::touch::Event::FingerPressed { .. })
     )
     .then_some(Message::Switcher(SwitcherEvent::Pressed))
+}
+
+/// Reports a key press, a button press, a scroll or a touch anywhere in the
+/// window, with its moment: what keeps an encrypted vault from locking
+/// (D56).
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "event::listen_with takes a fn that receives the event by value"
+)]
+fn activity(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed { .. })
+            | Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+            | Event::Touch(cosmic::iced::touch::Event::FingerPressed { .. })
+    )
+    .then(|| Message::EncryptedVault(EncryptedVaultEvent::Activity(Instant::now())))
+}
+
+/// A field of the password dialog, named so it can take the focus.
+fn password_field(field: Field) -> widget::Id {
+    widget::Id::new(match field {
+        Field::Password => "vault-password",
+        Field::Confirmation => "vault-password-again",
+        Field::RecoveryKey => "vault-recovery-key",
+    })
+}
+
+/// The dialog that asks for an encrypted vault's password: to unlock the
+/// vault, to recover it with its recovery key, or to make it (D56).
+fn password_dialog(form: &PasswordForm) -> Element<'_, Message> {
+    use password_form::{Problem, Purpose};
+    let event = |event| Message::EncryptedVault(EncryptedVaultEvent::Password(event));
+    let folder = form.folder().file_name().map_or_else(
+        || form.folder().display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let (title, body, go, going) = match form.purpose() {
+        Purpose::Unlock => (
+            fl!("unlock-title", folder = folder),
+            fl!("unlock-body"),
+            fl!("unlock"),
+            fl!("unlocking"),
+        ),
+        Purpose::Recover => (
+            fl!("recover-title", folder = folder),
+            fl!("recover-body"),
+            fl!("set-password"),
+            fl!("unlocking"),
+        ),
+        Purpose::Create => (
+            fl!("new-vault-title", folder = folder),
+            fl!("new-vault-body"),
+            fl!("create"),
+            fl!("creating-vault"),
+        ),
+    };
+    let mut fields = cosmic::iced::widget::Column::new().spacing(8);
+    for field in form.fields() {
+        let field = *field;
+        let placeholder = match (field, form.purpose()) {
+            (Field::RecoveryKey, _) => fl!("recovery-key"),
+            (Field::Confirmation, _) => fl!("repeat-password"),
+            (Field::Password, Purpose::Unlock) => fl!("password"),
+            (Field::Password, _) => fl!("new-password"),
+        };
+        let input = text_input::secure_input(
+            placeholder,
+            form.text(field),
+            Some(event(PasswordEvent::ToggleShown)),
+            !form.shows_typed(),
+        )
+        .id(password_field(field))
+        .on_input(move |typed| event(PasswordEvent::Typed(field, typed.into())))
+        .on_submit(move |_| event(PasswordEvent::Submit));
+        fields = fields.push(input);
+    }
+    let problem = form.problem().map(|problem| match problem {
+        Problem::WrongPassword => fl!("problem-wrong-password"),
+        Problem::WrongRecoveryKey => fl!("problem-wrong-recovery-key"),
+        Problem::NotARecoveryKey => fl!("problem-not-a-recovery-key"),
+        Problem::TooShort => fl!(
+            "problem-password-short",
+            count = password_form::MIN_PASSWORD_CHARS
+        ),
+        Problem::Mismatch => fl!("problem-password-mismatch"),
+    });
+    if let Some(problem) = problem {
+        fields = fields.push(widget::text(problem));
+    }
+    let label = if form.is_working() { going } else { go };
+    let submit = form.can_submit().then(|| event(PasswordEvent::Submit));
+    let dialog = widget::dialog()
+        .title(title)
+        .body(body)
+        .control(fields)
+        .primary_action(button::suggested(label).on_press_maybe(submit))
+        .secondary_action(button::standard(fl!("cancel")).on_press(event(PasswordEvent::Cancel)));
+    match form.purpose() {
+        Purpose::Unlock => dialog.tertiary_action(
+            button::text(fl!("use-recovery-key")).on_press(event(PasswordEvent::ToggleRecovery)),
+        ),
+        Purpose::Recover => dialog.tertiary_action(
+            button::text(fl!("use-password")).on_press(event(PasswordEvent::ToggleRecovery)),
+        ),
+        Purpose::Create => dialog,
+    }
+    .into()
+}
+
+/// The recovery key of the vault just made, shown once for the user to
+/// write down (D56). Only its button closes it.
+fn recovery_key_dialog(key: &SecretText) -> Element<'_, Message> {
+    widget::dialog()
+        .title(fl!("recovery-key-title"))
+        .body(fl!("recovery-key-body"))
+        .control(text::monotext(key.as_str()))
+        .primary_action(button::suggested(fl!("recovery-key-kept")).on_press(
+            Message::EncryptedVault(EncryptedVaultEvent::RecoveryKeyKept),
+        ))
+        .into()
 }
 
 /// The file dialog's name field, named so it can take the focus.

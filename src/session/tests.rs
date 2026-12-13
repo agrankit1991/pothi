@@ -233,6 +233,7 @@ fn leaving_an_edited_note_saves_it_first_then_goes_ahead() {
     for intent in [
         Intent::Open(path("other.md")),
         Intent::OpenVault("/notes".into()),
+        Intent::Lock,
         Intent::Exit,
     ] {
         let (_folder, vault) = vault();
@@ -249,6 +250,7 @@ fn leaving_an_edited_note_saves_it_first_then_goes_ahead() {
             Intent::OpenVault(folder) => {
                 assert!(opens_vault(effect.as_ref(), folder.to_str().unwrap()));
             }
+            Intent::Lock => assert_eq!(effect, Some(Effect::Lock)),
             Intent::Exit => assert_eq!(effect, Some(Effect::Exit)),
         }
         assert_eq!(session.prompt(), None);
@@ -1606,4 +1608,60 @@ fn a_note_reloaded_from_disk_keeps_the_folds_that_still_fit() {
     assert_eq!(settle(&mut session, &vault, check), None);
     assert_eq!(session.document().line(3), "Two");
     assert_eq!(session.document().folded_headings(), [0]);
+}
+
+#[test]
+fn an_opening_called_off_leaves_the_note_open_and_editable() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let first = start_opening(&mut session);
+    let second = start_opening(&mut session);
+    assert!(!session.abandon_opening(first), "only the newest counts");
+    assert!(session.abandon_opening(second));
+    assert!(!session.abandon_opening(second), "it is called off once");
+
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    type_text(&mut session, "!");
+    assert!(session.is_dirty(), "edits no longer wait");
+    assert!(
+        !session.vault_opened(second, Ok(())),
+        "a late result is ignored"
+    );
+    assert_eq!(session.document().text(), "plan!");
+}
+
+#[test]
+fn locking_saves_the_open_note_then_starts_over() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    session.keep_names_secret(true);
+    let save = session.request(Intent::Lock);
+    assert_eq!(settle(&mut session, &vault, save), Some(Effect::Lock));
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!");
+    assert_eq!(session.document().text(), "welcome");
+    assert_eq!(session.note(), None);
+    assert_eq!(session.recent_notes().iter().count(), 0);
+
+    // Locked again with nothing open, the session starts over the same.
+    assert_eq!(session.request(Intent::Lock), Some(Effect::Lock));
+    assert_eq!(session.document().text(), "welcome");
+}
+
+#[test]
+fn an_error_about_a_vault_with_secret_names_is_shown_and_not_logged() {
+    use crate::diagnostic_log::tests::recorded;
+    let error = "projects/Plan.md is read-only";
+
+    let mut session = Session::new("welcome");
+    let named = recorded(|| session.fail(error.into()));
+    assert!(named.contains(error), "{named}");
+
+    session.keep_names_secret(true);
+    let unnamed = recorded(|| session.fail(error.into()));
+    assert!(
+        unnamed.contains("an error was shown to the user"),
+        "{unnamed}"
+    );
+    assert!(!unnamed.contains("Plan"), "{unnamed}");
+    assert_eq!(session.error(), Some(error));
 }

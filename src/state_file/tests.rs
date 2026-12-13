@@ -103,3 +103,24 @@ fn a_vault_path_toml_cannot_hold_is_refused() {
     let refused = save(&path(root.path()), &odd).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn an_encrypted_vaults_note_is_never_remembered() {
+    use pothi_vault::{Password, Stretching};
+    let note = VaultPath::new("projects/Plan.md").unwrap();
+
+    let plain_folder = TempDir::new().unwrap();
+    let plain = Vault::open(plain_folder.path()).unwrap();
+    let kept = LastPlace::of(&plain, Some(&note));
+    assert_eq!(kept.vault, plain.folder());
+    assert_eq!(kept.note, Some(note.clone()));
+    assert_eq!(LastPlace::of(&plain, None).note, None);
+
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("vault");
+    let password = Password::new("correct horse".to_owned());
+    let (sealed, _) = Vault::create_encrypted(&folder, &password, Stretching::Minimal).unwrap();
+    let kept = LastPlace::of(&sealed, Some(&note));
+    assert_eq!(kept.vault, folder, "the folder the user opened");
+    assert_eq!(kept.note, None);
+}

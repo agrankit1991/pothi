@@ -15,6 +15,10 @@ pub(crate) enum AppCommand {
     NewFolder,
     /// Asks for a folder to open as the vault.
     OpenVault,
+    /// Asks for a folder to make a new encrypted vault in (D56).
+    NewEncryptedVault,
+    /// Locks the encrypted vault that is open (D56).
+    LockVault,
     /// Opens the quick switcher.
     OpenSwitcher,
     /// Shows or hides the Context panel.
@@ -27,11 +31,13 @@ pub(crate) enum AppCommand {
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
         Self::OpenVault,
+        Self::NewEncryptedVault,
+        Self::LockVault,
         Self::OpenSwitcher,
         Self::ToggleContextPanel,
         Self::GoBack,
@@ -45,6 +51,8 @@ impl AppCommand {
             Self::NewNote => "note.new",
             Self::NewFolder => "folder.new",
             Self::OpenVault => "vault.open",
+            Self::NewEncryptedVault => "vault.new-encrypted",
+            Self::LockVault => "vault.lock",
             Self::OpenSwitcher => "switcher.open",
             Self::ToggleContextPanel => "context-panel.toggle",
             Self::GoBack => "navigation.back",

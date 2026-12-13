@@ -73,6 +73,16 @@ pub(crate) struct NoteImages {
 }
 
 impl NoteImages {
+    /// Drops every picture held, for a vault that locks or closes (D65):
+    /// nothing read from it stays in memory, and a read still on its way
+    /// is ignored when it arrives.
+    pub(crate) fn forget(&mut self) {
+        *self = Self {
+            next_ticket: self.next_ticket,
+            ..Self::default()
+        };
+    }
+
     /// The images of `document` to start reading, each with its ticket,
     /// in the note's order and no more than `MAX_READING` at once. Embeds
     /// resolve from `from`, the note's path, through `index`. When
@@ -85,11 +95,8 @@ impl NoteImages {
         index: &Index,
     ) -> Vec<(VaultPath, ImageTicket)> {
         if self.document != Some(document.id()) {
-            *self = Self {
-                document: Some(document.id()),
-                next_ticket: self.next_ticket,
-                ..Self::default()
-            };
+            self.forget();
+            self.document = Some(document.id());
         }
         let mut started = Vec::new();
         for embed in document.embeds() {
@@ -179,12 +186,14 @@ impl NoteImages {
 ///
 /// Why the image shows a notice in its place.
 pub(crate) fn read_image(vault: &Vault, path: &VaultPath) -> Result<EmbedImage, Unshown> {
+    let name = vault.log_name(path);
     let bytes = vault.read_image(path).map_err(|error| {
-        tracing::debug!(target: "pothi::note_images", %path, %error, "image not read");
+        let reason = vault.log_text(&error);
+        tracing::debug!(target: "pothi::note_images", name, reason, "image not read");
         unshown_by(&error)
     })?;
     let picture = image_decoding::decode(&bytes).map_err(|failure| {
-        tracing::debug!(target: "pothi::note_images", %path, ?failure, "image not decoded");
+        tracing::debug!(target: "pothi::note_images", name, ?failure, "image not decoded");
         match failure {
             DecodeFailure::Unsupported => Unshown::Unsupported,
             DecodeFailure::TooLarge => Unshown::TooLarge,

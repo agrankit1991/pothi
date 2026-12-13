@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-13 (overlays, simulator typing, mouse areas in scrollables, overlays and the pointer, SVG colour and alpha).
+> - **Last updated:** 2026-12-14 (password fields, the portal and a process closed to other programs).
 
 ## Dependency
 
@@ -66,6 +66,8 @@ paths:
 - `on_escape` is called when Escape reaches the app; dialogs close through it.
 - **Context drawer** (a side panel on the right): `Application::context_drawer` returns `cosmic::widget::context_drawer(content, on_close).title(..)` (the `cosmic::app` forms are deprecated); libcosmic calls it only while the drawer shows or animates. Show and hide with `core.set_show_context(bool)`, read with `core.show_context()` (the field itself is private). It overlays the content by default; `core.window.context_is_overlay = false` (set in `init`) docks it beside the content, and on narrow windows libcosmic then collapses the navigation bar. `ContextDrawer::is_enabled()` tells a test the app provides one.
 - Lists in COSMIC style: `widget::list::list_column().add(..)` takes elements or `list::button(content).on_press(..)` rows.
+- **Password fields:** `text_input::secure_input(placeholder, value, on_visible_toggle: Option<Message>, hidden: bool)` draws dots while `hidden` and an eye button that publishes the toggle; the app keeps the flag. The field keeps its own copy of the text, which Pothi cannot wipe. Checked 2026-12-14.
+- **The desktop portal refuses a process marked not dumpable** (`PR_SET_DUMPABLE` 0): the kernel hands such a process's `/proc/<pid>` to root, the portal can't open `/proc/<pid>/root` to identify its caller, and the call fails with `AccessDenied`. A caller the portal has already served on the same connection keeps being served. Pothi lifts the mark for the length of each portal call (`src/private_memory.rs`). Checked with a probe against xdg-desktop-portal 1.22.1, 2026-12-14.
 - `text_input::focus(id)` and `text_input::select_all(id)` are tasks; give the field `.id(widget::Id::new(..))`. `widget::dropdown(labels, selected_index, on_selected)` takes owned labels as a `Vec<String>`.
 - Navigation bar: `nav_model()` returning `Some` shows it. `nav_bar::Model::insert()` chains `.text()`, `.icon(icon::from_name(..))`, `.indent(u16)`, `.data(T)` and `.activate()`; read back with `data::<T>(id)`, `iter()`, `active()`, `text(id)`, `indent(id)`.
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.

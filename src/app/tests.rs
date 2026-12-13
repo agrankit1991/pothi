@@ -193,9 +193,11 @@ fn press_at<M>(ui: &mut Simulator<'_, M, cosmic::Theme, cosmic::Renderer>, point
 const BACK: usize = 0;
 const FORWARD: usize = 1;
 const OPEN_FOLDER: usize = 2;
-const NEW_NOTE: usize = 3;
-const NEW_FOLDER: usize = 4;
-const FIND_NOTE: usize = 5;
+const NEW_VAULT: usize = 3;
+const NEW_NOTE: usize = 4;
+const NEW_FOLDER: usize = 5;
+const FIND_NOTE: usize = 6;
+const LOCK: usize = 7;
 
 fn click_button(buttons: Vec<Element<'_, Message>>, index: usize) -> Vec<Message> {
     let button = buttons.into_iter().nth(index).expect("the button exists");
@@ -689,7 +691,7 @@ fn the_menu_is_offered_and_acts_on_the_entry_right_clicked() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
     assert!(
-        entry_menu(EntryKind::Folder).len() > entry_menu(EntryKind::Note).len(),
+        entry_menu(EntryKind::Folder, false).len() > entry_menu(EntryKind::Note, false).len(),
         "a folder's menu also creates in it"
     );
     // The menu's items render in a popup that the simulator's search can't
@@ -839,10 +841,21 @@ fn a_slow_vault_never_replaces_one_chosen_after_it() {
         vault,
         tree,
         note: None,
+        recovery_key: None,
     };
-    send(&mut pothi, Message::VaultOpened(late, Ok(opened)));
+    send(
+        &mut pothi,
+        Message::VaultOpened(late, Opening::Opened(opened)),
+    );
     assert!(listed(&pothi).iter().any(|(name, _)| name == "chosen"));
-    send(&mut pothi, Message::VaultOpened(late, Err("late".into())));
+    for stale in [
+        Opening::Failed("late".into()),
+        Opening::Refused,
+        Opening::Locked(slow.path().to_path_buf()),
+    ] {
+        send(&mut pothi, Message::VaultOpened(late, stale));
+    }
+    assert!(pothi.password_form.is_none());
     assert_eq!(pothi.session.error(), None);
 }
 
@@ -1631,6 +1644,8 @@ fn every_app_command_has_its_message() {
             "NewNote",
             "NewFolder",
             "ChooseFolder",
+            "EncryptedVault(New)",
+            "EncryptedVault(Lock)",
             "OpenSwitcher",
             "ShowContext(true)",
             "Go(Back)",
@@ -2757,6 +2772,14 @@ fn images_a_note_embeds_are_read_in_the_background_and_shown() {
         Message::OpenNote(VaultPath::new("shots.md").unwrap()),
     );
     assert_eq!(embeds_shown(&pothi), ["5x1", "3x1"]);
+
+    // A vault that locks or closes takes its pictures with it (D65).
+    pothi.forget_vault();
+    let shown = embeds_shown(&pothi);
+    assert!(
+        shown.len() == 2 && shown.iter().all(|embed| embed.starts_with("Notice")),
+        "{shown:?}"
+    );
 }
 
 /// A vault whose `guide.md` has headings on lines 0, 3, 6 and 9, with
@@ -2916,4 +2939,535 @@ fn the_heading_the_caret_is_under_is_marked_in_the_outline() {
         !looks_like_at_top(&pothi),
         "the mark moved from Guide to Details"
     );
+}
+
+/// Types `text` in `field` of the password dialog.
+fn type_secret(pothi: &mut Pothi, field: Field, text: &str) {
+    let typed = PasswordEvent::Typed(field, text.to_owned().into());
+    send(
+        pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(typed)),
+    );
+}
+
+fn submit_password(pothi: &mut Pothi) {
+    send(
+        pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::Submit)),
+    );
+}
+
+/// What the password dialog tells the user is wrong, if it shows.
+fn password_problem(pothi: &Pothi) -> Option<password_form::Problem> {
+    pothi.password_form.as_ref().and_then(PasswordForm::problem)
+}
+
+/// An encrypted vault in a new folder, locked under "correct horse" with
+/// next to no stretching and holding `Diary.md` ("secret words"), with its
+/// recovery key.
+fn encrypted_notes() -> (TempDir, PathBuf, String) {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("private");
+    let password = pothi_vault::Password::new("correct horse".to_owned());
+    let (vault, key) = Vault::create_encrypted(&folder, &password, Stretching::Minimal).unwrap();
+    let diary = VaultPath::new("Diary.md").unwrap();
+    vault.create_note(&diary).unwrap();
+    vault.overwrite(&diary, "secret words").unwrap();
+    (home, folder, key.written().to_string())
+}
+
+/// Starts Pothi on the encrypted vault at `folder` and unlocks it.
+fn unlocked(folder: &Path) -> Pothi {
+    let mut pothi = start(Some(folder.to_path_buf()));
+    pothi.stretching = Stretching::Minimal;
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault(), "the vault unlocks");
+    pothi
+}
+
+/// Every file under `folder`, with its bytes.
+fn files_under(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.push((path, bytes));
+            }
+        }
+    }
+    files
+}
+
+fn holds(bytes: &[u8], wanted: &str) -> bool {
+    bytes
+        .windows(wanted.len())
+        .any(|window| window == wanted.as_bytes())
+}
+
+#[test]
+fn a_new_encrypted_vault_is_made_shows_its_recovery_key_once_and_seals_its_notes() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("private");
+    let mut pothi = start(None);
+    pothi.stretching = Stretching::Minimal;
+    assert!(matches!(
+        click_button(pothi.header_start(), NEW_VAULT)[..],
+        [Message::EncryptedVault(EncryptedVaultEvent::New)]
+    ));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(None)),
+    );
+    assert!(pothi.password_form.is_none());
+
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(Some(folder.clone()))),
+    );
+    let purpose = pothi.password_form.as_ref().map(PasswordForm::purpose);
+    assert_eq!(purpose, Some(password_form::Purpose::Create));
+    assert!(dialog_shows(&pothi, &fl!("new-vault-body")));
+    submit_password(&mut pothi);
+    assert!(pothi.vault.is_none(), "nothing is typed yet");
+
+    type_secret(&mut pothi, Field::Password, "short");
+    type_secret(&mut pothi, Field::Confirmation, "short");
+    submit_password(&mut pothi);
+    assert_eq!(
+        password_problem(&pothi),
+        Some(password_form::Problem::TooShort)
+    );
+    assert!(dialog_shows(
+        &pothi,
+        &fl!(
+            "problem-password-short",
+            count = password_form::MIN_PASSWORD_CHARS
+        )
+    ));
+    assert!(
+        !folder.exists(),
+        "nothing is made before the password is good"
+    );
+
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    submit_password(&mut pothi);
+    assert_eq!(
+        password_problem(&pothi),
+        Some(password_form::Problem::Mismatch)
+    );
+    assert!(dialog_shows(&pothi, &fl!("problem-password-mismatch")));
+    type_secret(&mut pothi, Field::Confirmation, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault());
+    assert!(pothi.password_form.is_none());
+    let key = pothi.recovery_key.clone().expect("the key shows");
+    assert!(key.as_str().starts_with("AGE-SECRET-KEY-PQ-1"));
+    assert!(dialog_shows(&pothi, key.as_str()));
+
+    // Only its own button closes the key.
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.recovery_key.is_some());
+    let kept = click_in_dialog(&pothi, &fl!("recovery-key-kept"));
+    assert!(matches!(
+        kept[..],
+        [Message::EncryptedVault(
+            EncryptedVaultEvent::RecoveryKeyKept
+        )]
+    ));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::RecoveryKeyKept),
+    );
+    assert!(pothi.recovery_key.is_none() && pothi.dialog().is_none());
+
+    // A note made and written in the vault reaches the disk sealed.
+    send(&mut pothi, Message::NewNote);
+    send(&mut pothi, Message::FormName("Diary".into()));
+    send(&mut pothi, Message::FormSubmit);
+    assert_eq!(
+        pothi.session.note().map(VaultPath::as_str),
+        Some("Diary.md")
+    );
+    type_text(&mut pothi, "secret words");
+    send(&mut pothi, Message::Save);
+    assert!(!pothi.session.is_dirty());
+    let files = files_under(&folder);
+    assert!(files.len() >= 3, "two key files and the note");
+    for (path, bytes) in &files {
+        let shown = path.display().to_string();
+        assert!(!shown.contains("Diary.md"), "{shown}");
+        assert!(
+            !holds(bytes, "secret words") && !holds(bytes, "Diary.md"),
+            "{shown}"
+        );
+    }
+    assert!(
+        matches!(
+            click_button(pothi.header_start(), LOCK)[..],
+            [Message::EncryptedVault(EncryptedVaultEvent::Lock)]
+        ),
+        "an encrypted vault has a lock button"
+    );
+}
+
+#[test]
+fn an_encrypted_folder_asks_for_its_password_and_opens_with_it() {
+    let (home, folder, _) = encrypted_notes();
+    let state_file = home.path().join("state/state.toml");
+    let mut pothi = start_remembering(Some(folder.clone()), None, Some(state_file.clone()));
+    assert!(pothi.vault.is_none());
+    let purpose = pothi.password_form.as_ref().map(PasswordForm::purpose);
+    assert_eq!(purpose, Some(password_form::Purpose::Unlock));
+    assert!(dialog_shows(&pothi, &fl!("unlock-body")));
+    assert_eq!(pothi.session.document().text(), WELCOME);
+    assert_eq!(pothi.header_start().len(), LOCK, "nothing to lock yet");
+
+    type_secret(&mut pothi, Field::Password, "battery staple");
+    submit_password(&mut pothi);
+    assert_eq!(
+        password_problem(&pothi),
+        Some(password_form::Problem::WrongPassword)
+    );
+    assert!(dialog_shows(&pothi, &fl!("problem-wrong-password")));
+    assert!(pothi.vault.is_none());
+    assert_eq!(pothi.session.error(), None, "the dialog says it");
+
+    let shown = click_in_dialog(&pothi, &fl!("cancel"));
+    assert!(matches!(
+        shown[..],
+        [Message::EncryptedVault(EncryptedVaultEvent::Password(
+            PasswordEvent::Cancel
+        ))]
+    ));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::ToggleShown)),
+    );
+    assert!(pothi.password_form.as_ref().unwrap().shows_typed());
+
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault());
+    assert!(pothi.password_form.is_none() && pothi.recovery_key.is_none());
+    assert_eq!(listed(&pothi), [("Diary".into(), 0)]);
+
+    select(&mut pothi, "Diary");
+    assert_eq!(pothi.session.document().text(), "secret words");
+    // The state file remembers the vault and never its note.
+    let remembered = fs::read_to_string(&state_file).unwrap();
+    assert!(remembered.contains("private"), "{remembered}");
+    assert!(!remembered.contains("Diary"), "{remembered}");
+    // Its entries lie under random names, so the menu offers no way to
+    // the file.
+    assert_eq!(
+        entry_menu(EntryKind::Note, true).len() + 2,
+        entry_menu(EntryKind::Note, false).len()
+    );
+}
+
+#[test]
+fn a_forgotten_password_is_replaced_with_the_recovery_key() {
+    let (_home, folder, key) = encrypted_notes();
+    let mut pothi = start(Some(folder.clone()));
+    pothi.stretching = Stretching::Minimal;
+    let toggled = click_in_dialog(&pothi, &fl!("use-recovery-key"));
+    assert!(matches!(
+        toggled[..],
+        [Message::EncryptedVault(EncryptedVaultEvent::Password(
+            PasswordEvent::ToggleRecovery
+        ))]
+    ));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::ToggleRecovery)),
+    );
+    assert!(dialog_shows(&pothi, &fl!("recover-body")));
+    assert!(dialog_shows(&pothi, &fl!("use-password")));
+
+    type_secret(&mut pothi, Field::RecoveryKey, "not a key");
+    type_secret(&mut pothi, Field::Password, "new words here");
+    type_secret(&mut pothi, Field::Confirmation, "new words here");
+    submit_password(&mut pothi);
+    assert_eq!(
+        password_problem(&pothi),
+        Some(password_form::Problem::NotARecoveryKey)
+    );
+    assert!(dialog_shows(&pothi, &fl!("problem-not-a-recovery-key")));
+    let other = pothi_vault::RecoveryKey::generate().written().to_string();
+    type_secret(&mut pothi, Field::RecoveryKey, &other);
+    submit_password(&mut pothi);
+    assert_eq!(
+        password_problem(&pothi),
+        Some(password_form::Problem::WrongRecoveryKey)
+    );
+    assert!(dialog_shows(&pothi, &fl!("problem-wrong-recovery-key")));
+    assert!(pothi.vault.is_none());
+
+    type_secret(&mut pothi, Field::RecoveryKey, &key.to_lowercase());
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault());
+    assert_eq!(listed(&pothi), [("Diary".into(), 0)]);
+    let password = |text: &str| pothi_vault::Password::new(text.to_owned());
+    assert!(Vault::unlock(&folder, &password("new words here")).is_ok());
+    assert!(
+        Vault::unlock(&folder, &password("correct horse"))
+            .unwrap_err()
+            .is_wrong_password()
+    );
+}
+
+#[test]
+fn locking_saves_the_note_forgets_the_vault_and_asks_for_the_password_again() {
+    let (_home, folder, _) = encrypted_notes();
+    let mut pothi = unlocked(&folder);
+    select(&mut pothi, "Diary");
+    type_text(&mut pothi, "more ");
+
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Lock),
+    );
+    assert!(pothi.vault.is_none());
+    assert_eq!(listed(&pothi), []);
+    assert_eq!(pothi.session.note(), None);
+    assert_eq!(pothi.session.document().text(), WELCOME);
+    assert_eq!(
+        pothi
+            .index
+            .backlinks(&VaultPath::new("Diary.md").unwrap())
+            .len(),
+        0
+    );
+    let form = pothi
+        .password_form
+        .as_ref()
+        .expect("the password is asked for");
+    assert_eq!(form.purpose(), password_form::Purpose::Unlock);
+    assert_eq!(form.folder(), folder);
+
+    // The edit was saved before the vault locked.
+    let password = pothi_vault::Password::new("correct horse".to_owned());
+    let vault = Vault::unlock(&folder, &password).unwrap();
+    let diary = vault.read(&VaultPath::new("Diary.md").unwrap()).unwrap();
+    assert_eq!(diary.text, "more secret words");
+
+    // The same password opens it again; closing the dialog leaves Pothi
+    // with no vault.
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault());
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Lock),
+    );
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.password_form.is_none() && pothi.vault.is_none());
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Lock),
+    );
+    assert!(pothi.password_form.is_none(), "nothing is open to lock");
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::Submit)),
+    );
+}
+
+#[test]
+fn an_encrypted_vault_left_alone_locks_itself_and_a_plain_one_never_does() {
+    let (_home, folder, _) = encrypted_notes();
+    let mut config = Config::default();
+    config.encrypted_vaults.lock_after_minutes = Some(1);
+    let mut pothi = start_with(Some(folder.clone()), config, None);
+    let plain_sources = subscription_sources(&pothi);
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault());
+    assert!(
+        subscription_sources(&pothi) > plain_sources + 1,
+        "the idle timer and the activity listener run, beside the watch"
+    );
+
+    let began = Instant::now() + Duration::from_secs(10);
+    let after = |seconds| began + Duration::from_secs(seconds);
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Activity(began)),
+    );
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::IdleTick(after(59))),
+    );
+    assert!(pothi.has_encrypted_vault());
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Activity(after(59))),
+    );
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::IdleTick(after(61))),
+    );
+    assert!(pothi.has_encrypted_vault(), "the count started again");
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::IdleTick(after(119))),
+    );
+    assert!(pothi.vault.is_none() && pothi.password_form.is_some());
+
+    let notes = notes();
+    let mut plain = start(Some(notes.path().to_path_buf()));
+    send(
+        &mut plain,
+        Message::EncryptedVault(EncryptedVaultEvent::IdleTick(after(100_000))),
+    );
+    send(
+        &mut plain,
+        Message::EncryptedVault(EncryptedVaultEvent::Lock),
+    );
+    assert!(plain.vault.is_some() && plain.password_form.is_none());
+
+    // A setting that can't be used is reported, and the default stands in.
+    let mut config = Config::default();
+    config.encrypted_vaults.lock_after_minutes = Some(0);
+    let pothi = start_with(None, config, None);
+    assert!(
+        pothi
+            .session
+            .error()
+            .is_some_and(|error| error.contains("lock_after_minutes")),
+    );
+    assert_eq!(pothi.idle_lock, IdleLock::default());
+}
+
+#[test]
+fn a_key_a_press_a_scroll_and_a_touch_count_as_activity() {
+    let id = window::Id::unique();
+    let position = Point::new(10.0, 10.0);
+    let key_press = keyboard::Event::KeyPressed {
+        key: Key::Character("a".into()),
+        modified_key: Key::Character("a".into()),
+        physical_key: key::Physical::Code(key::Code::KeyA),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::default(),
+        text: None,
+        repeat: false,
+    };
+    for event in [
+        Event::Keyboard(key_press),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+        }),
+        Event::Touch(cosmic::iced::touch::Event::FingerPressed {
+            id: cosmic::iced::touch::Finger(0),
+            position,
+        }),
+    ] {
+        assert!(matches!(
+            activity(event, event::Status::Captured, id),
+            Some(Message::EncryptedVault(EncryptedVaultEvent::Activity(_)))
+        ));
+    }
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    assert!(activity(moved, event::Status::Ignored, id).is_none());
+}
+
+#[test]
+fn closing_the_password_dialog_keeps_the_vault_that_was_open() {
+    let folder = notes();
+    let (_home, private, _) = encrypted_notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    send(&mut pothi, Message::FolderChosen(Some(private.clone())));
+    assert!(pothi.password_form.is_some());
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    type_text(&mut pothi, "my ");
+    assert!(pothi.session.is_dirty(), "the open note is still edited");
+
+    // Closed while the vault is being unlocked, the dialog calls that
+    // opening off: its late result changes nothing.
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    let unlocking = pothi.update(Message::EncryptedVault(EncryptedVaultEvent::Password(
+        PasswordEvent::Submit,
+    )));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::Cancel)),
+    );
+    assert!(pothi.password_form.is_none());
+    drive(&mut pothi, unlocking);
+    assert!(!pothi.has_encrypted_vault());
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan.md")).unwrap(),
+        "my plan",
+        "leaving for another vault saved the note first"
+    );
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::Cancel)),
+    );
+}
+
+#[test]
+fn a_vault_that_cannot_be_made_closes_the_dialog_and_is_reported() {
+    let taken = notes();
+    let mut pothi = start(None);
+    pothi.stretching = Stretching::Minimal;
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(Some(
+            taken.path().to_path_buf(),
+        ))),
+    );
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    type_secret(&mut pothi, Field::Confirmation, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.password_form.is_none() && pothi.vault.is_none());
+    assert!(
+        pothi
+            .session
+            .error()
+            .is_some_and(|error| error.contains("is not empty")),
+    );
+    assert!(taken.path().join("plan.md").exists());
+}
+
+#[test]
+fn an_error_about_an_encrypted_vault_never_names_a_note_in_the_log() {
+    use crate::diagnostic_log::tests::recorded;
+    let (_home, folder, _) = encrypted_notes();
+    let mut pothi = unlocked(&folder);
+    let missing = VaultPath::new("Hidden-plan.md").unwrap();
+    let log = recorded(|| {
+        send(&mut pothi, Message::OpenNote(missing));
+    });
+    assert!(
+        pothi
+            .session
+            .error()
+            .is_some_and(|error| error.contains("Hidden-plan")),
+        "the user is told which note"
+    );
+    assert!(log.contains("an error was shown to the user"), "{log}");
+    assert!(!log.contains("Hidden-plan"), "{log}");
+}
+
+#[test]
+fn asking_for_a_folder_changes_nothing_until_one_is_chosen() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    // A portal call runs nothing until the runtime polls it, so the tasks
+    // are dropped unrun and no chooser opens.
+    drop(pothi.update(Message::ChooseFolder));
+    drop(pothi.update(Message::EncryptedVault(EncryptedVaultEvent::New)));
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    assert!(pothi.password_form.is_none() && pothi.vault.is_some());
 }

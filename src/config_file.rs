@@ -3,6 +3,7 @@
 //! Pothi's config file (D44): `~/.config/pothi/config.toml`, the one place
 //! the user's settings live, read once at start.
 
+use crate::idle_lock::EncryptedVaultSettings;
 use pothi_keymap::KeymapSettings;
 use serde::Deserialize;
 use std::io;
@@ -16,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Config {
     /// The `[keymap]` section: the preset and the user's shortcuts.
     pub(crate) keymap: KeymapSettings,
+    /// The `[encrypted_vaults]` section: when a vault left alone locks.
+    pub(crate) encrypted_vaults: EncryptedVaultSettings,
 }
 
 /// The config file's place: `pothi/config.toml` in the user's config folder

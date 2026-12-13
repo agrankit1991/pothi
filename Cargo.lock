@@ -4428,12 +4428,14 @@ dependencies = [
  "pothi-markdown",
  "pothi-vault",
  "rust-embed",
+ "rustix 1.1.6",
  "serde",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

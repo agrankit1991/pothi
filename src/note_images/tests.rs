@@ -212,6 +212,39 @@ fn another_document_drops_the_pictures_and_late_reads_are_ignored() {
 }
 
 #[test]
+fn forgetting_drops_the_pictures_and_late_reads_are_ignored() {
+    let (_folder, vault, index) = vault(&[
+        ("a.md", b""),
+        ("shot.png", &png(2, 2)),
+        ("late.png", &png(3, 3)),
+    ]);
+    let from = path("a.md");
+    let document = Document::new("![[shot.png]]\n![[late.png]]");
+    let mut images = NoteImages::default();
+    let mut started = images
+        .start_reading(&document, Some(&from), &index)
+        .into_iter();
+    let (shot, ticket) = started.next().unwrap();
+    let (late, late_ticket) = started.next().unwrap();
+    images.read(shot.clone(), ticket, read_image(&vault, &shot));
+    assert_eq!(
+        shown(&images, &document, "a.md", &index),
+        ["2x2", "Pending"]
+    );
+
+    images.forget();
+    assert_eq!(
+        shown(&images, &document, "a.md", &index),
+        ["Pending", "Pending"]
+    );
+    images.read(late.clone(), late_ticket, read_image(&vault, &late));
+    assert_eq!(
+        shown(&images, &document, "a.md", &index),
+        ["Pending", "Pending"]
+    );
+}
+
+#[test]
 fn pictures_past_the_memory_limit_show_a_notice() {
     let (_folder, _vault, index) = vault(&[
         ("a.md", b""),
@@ -271,4 +304,33 @@ fn a_target_names_a_shown_kind_by_its_extension() {
     ] {
         assert_eq!(is_shown_kind(target), expected, "{target}");
     }
+}
+
+#[test]
+fn an_image_not_read_is_named_in_the_log_only_for_a_plain_vault() {
+    use crate::diagnostic_log::tests::recorded;
+    use pothi_vault::{Password, Stretching};
+
+    let (_folder, plain, _) = vault(&[]);
+    let log = recorded(|| {
+        assert_eq!(
+            read_image(&plain, &path("Holiday.png")).unwrap_err(),
+            Unshown::Missing
+        );
+    });
+    assert!(log.contains("Holiday.png"), "{log}");
+
+    let home = TempDir::new().unwrap();
+    let password = Password::new("correct horse".to_owned());
+    let (sealed, _) =
+        Vault::create_encrypted(&home.path().join("private"), &password, Stretching::Minimal)
+            .unwrap();
+    let log = recorded(|| {
+        assert_eq!(
+            read_image(&sealed, &path("Holiday.png")).unwrap_err(),
+            Unshown::Missing
+        );
+    });
+    assert!(log.contains("image not read"), "{log}");
+    assert!(!log.contains("Holiday"), "{log}");
 }

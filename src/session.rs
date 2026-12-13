@@ -59,6 +59,8 @@ pub(crate) enum Intent {
     Open(VaultPath),
     /// Open this folder as the vault.
     OpenVault(PathBuf),
+    /// Lock the encrypted vault that is open (D56).
+    Lock,
     /// Close Pothi.
     Exit,
 }
@@ -77,6 +79,9 @@ pub(crate) enum Effect {
         /// The request this answers.
         ticket: Ticket,
     },
+    /// Forget the vault and everything read from it (D56). The session has
+    /// already started over, with no note open.
+    Lock,
     /// Close Pothi.
     Exit,
 }
@@ -206,9 +211,10 @@ impl VaultWork {
                     Err(_) => false,
                 };
                 if replaced && let Err(error) = vault.keep_version(&path, &shown.text) {
+                    let (name, reason) = (vault.log_name(&path), vault.log_text(&error));
                     tracing::warn!(
                         target: "pothi::session",
-                        "{path}: the text another program replaced was not kept as a version: {error}"
+                        "{name}: the text another program replaced was not kept as a version: {reason}"
                     );
                 }
                 Outcome::Checked { ticket, result }
@@ -360,6 +366,15 @@ struct Write {
     applies: bool,
 }
 
+/// Whether the diagnostic log may name the open vault's notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteNames {
+    /// A plain vault's: the record of an error shown carries its text.
+    Loggable,
+    /// An encrypted vault's: a record names none of them (D52).
+    Secret,
+}
+
 /// The editing session: one document, maybe backed by a note.
 #[derive(Debug)]
 pub(crate) struct Session {
@@ -408,6 +423,8 @@ pub(crate) struct Session {
     start_text: String,
     /// Whether Pothi should exit once the running write is done.
     exiting: bool,
+    /// Whether the diagnostic log may name the open vault's notes (D52).
+    note_names: NoteNames,
     /// The text the last autosave tick saw (D47). Text ids name states of
     /// one document only, so both autosave fields start over with each.
     autosave_seen: Option<TextId>,
@@ -443,6 +460,7 @@ impl Session {
             made_change: None,
             start_text: text.to_owned(),
             exiting: false,
+            note_names: NoteNames::Loggable,
             autosave_seen: None,
             autosave_tried: None,
             last_ticket: 0,
@@ -828,6 +846,30 @@ impl Session {
         }
     }
 
+    /// Calls off the vault opening under `ticket`, leaving the open note
+    /// as it is: the folder turned out to be an encrypted vault, which asks
+    /// for its password first, or the user closed that question. Returns
+    /// whether that opening was the newest; any other is already called
+    /// off.
+    pub(crate) fn abandon_opening(&mut self, ticket: Ticket) -> bool {
+        if self.opening != Some(ticket) {
+            return false;
+        }
+        self.opening = None;
+        true
+    }
+
+    /// Says whether the vault now open keeps its names secret (an encrypted
+    /// vault's, D52), so the session's log records name none of its notes.
+    /// A session starting over takes names for loggable until told again.
+    pub(crate) fn keep_names_secret(&mut self, secret: bool) {
+        self.note_names = if secret {
+            NoteNames::Secret
+        } else {
+            NoteNames::Loggable
+        };
+    }
+
     /// Reports a failure the session did not cause, such as a vault that
     /// would not open.
     pub(crate) fn fail(&mut self, error: String) {
@@ -835,9 +877,15 @@ impl Session {
     }
 
     /// Shows `error` to the user and records it in the diagnostic log
-    /// (D41). Errors name notes and folders, never what notes say.
+    /// (D41). Errors name notes and folders, never what notes say, so the
+    /// record of one shown about an encrypted vault holds no text at all
+    /// (D52).
     fn show_error(&mut self, error: String) {
-        tracing::warn!(target: "pothi::session", %error, "shown to the user");
+        if self.note_names == NoteNames::Secret {
+            tracing::warn!(target: "pothi::session", "an error was shown to the user");
+        } else {
+            tracing::warn!(target: "pothi::session", %error, "shown to the user");
+        }
         self.error = Some(error);
     }
 
@@ -922,6 +970,11 @@ impl Session {
                 let ticket = self.next_ticket();
                 self.opening = Some(ticket);
                 Some(Effect::OpenVault { folder, ticket })
+            }
+            Intent::Lock => {
+                let start_text = std::mem::take(&mut self.start_text);
+                self.reset(&start_text);
+                Some(Effect::Lock)
             }
             Intent::Exit if self.writing.is_some() || !self.queued_changes.is_empty() => {
                 self.exiting = true;

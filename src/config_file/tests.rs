@@ -40,6 +40,17 @@ fn the_keymap_section_reads_and_unknown_sections_are_passed_over() {
     assert_eq!(problem, None);
     assert_eq!(config.keymap.preset, pothi_keymap::DEFAULT_PRESET);
     assert_eq!(config.keymap.commands["note.save"], ["Ctrl+Shift+S"]);
+    assert_eq!(config.encrypted_vaults.lock_after_minutes, None);
+}
+
+#[test]
+fn the_encrypted_vaults_section_reads() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("config.toml");
+    fs::write(&file, "[encrypted_vaults]\nlock_after_minutes = 5\n").unwrap();
+    let (config, problem) = load(Some(&file));
+    assert_eq!(problem, None);
+    assert_eq!(config.encrypted_vaults.lock_after_minutes, Some(5));
 }
 
 #[test]

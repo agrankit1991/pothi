@@ -10,6 +10,8 @@
 "note.new" = ["Ctrl+N"]
 "folder.new" = []
 "vault.open" = []
+"vault.new-encrypted" = []
+"vault.lock" = ["Ctrl+Shift+L"]
 "switcher.open" = ["Ctrl+O"]
 "context-panel.toggle" = []
 
