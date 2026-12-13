@@ -1,0 +1,16 @@
+[package]
+name = "pothi-markdown"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's markdown dialect: the one definition of how Pothi reads a note"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The CommonMark parser, with Obsidian-style wikilinks built in. Parser
+# only: the HTML renderer and the CLI's option parser aren't needed.
+pulldown-cmark = { version = "0.13", default-features = false }

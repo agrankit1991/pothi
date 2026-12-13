@@ -3975,8 +3975,15 @@ version = "0.1.0"
 dependencies = [
  "iced_test",
  "libcosmic",
- "pulldown-cmark",
+ "pothi-markdown",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "pothi-markdown"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
 ]
 
 [[package]]

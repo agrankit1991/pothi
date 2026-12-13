@@ -113,6 +113,9 @@ allow = []
 deny = [
     { crate = "cosmic-settings-config", reason = "GPL-3.0 (its repo's license); arrives with libcosmic's `desktop` feature" },
     { crate = "cosmic-launch", reason = "depends on the GPL-3.0 cosmic-settings-config; arrives with libcosmic's `desktop` feature" },
+    # Pothi's markdown dialect lives in one crate (D30), so the editor and the
+    # index always read a note alike; others use its parse and re-export.
+    { crate = "pulldown-cmark", wrappers = ["pothi-markdown"], reason = "only pothi-markdown sets up the markdown parser (D30)" },
 ]
 skip = []
 skip-tree = []

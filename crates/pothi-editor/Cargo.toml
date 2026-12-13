@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 libcosmic = { workspace = true }
-# Parser only: the HTML renderer and the CLI's option parser aren't needed.
-pulldown-cmark = { version = "0.13", default-features = false }
+# Pothi's markdown dialect, shared with the index so both read a note alike.
+pothi-markdown = { workspace = true }
 unicode-segmentation = "1.14"
 
 # Timing probes: plain programs (no bench harness, so stable Rust runs them)

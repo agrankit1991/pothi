@@ -7,7 +7,7 @@
 //! (a code fence or a setext underline changes how other lines read). The result is split back into
 //! one style per byte per line, which is what the display layer works in.
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pothi_markdown::pulldown_cmark::{Event, Tag};
 use std::ops::Range;
 
 /// How one byte of the source text is styled.
@@ -89,11 +89,7 @@ pub(crate) fn style_lines(lines: &[String]) -> Vec<Vec<TextStyle>> {
     let mut open: Vec<OpenElement> = Vec::new();
     let mut spans: Vec<(Range<usize>, Span)> = Vec::new();
 
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_WIKILINKS);
-
-    for (event, range) in Parser::new_ext(&text, options).into_offset_iter() {
+    for (event, range) in pothi_markdown::parse(&text).into_offset_iter() {
         let finished = match event {
             Event::Start(tag) => {
                 let hides_syntax = apply_tag(&tag, &range, &mut styles, &mut spans);

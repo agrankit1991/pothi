@@ -1,0 +1,25 @@
+---
+paths:
+  - "crates/pothi-markdown/**"
+---
+
+# pothi-markdown: the dialect
+
+> **Context**
+> - **What this is:** the rules for `crates/pothi-markdown`, the one definition of how Pothi reads a note's markdown. Loads when a file in that crate is read or edited.
+> - **Why:** the editor's styling and the index must agree on what is a heading, a link or a tag, or the index counts a link the editor does not show (or the reverse). The user chose one shared crate over copying the parser options (D30, DRY over KISS).
+> - **Last updated:** 2026-12-13.
+
+## One place
+
+- Only this crate sets up the markdown parser. Other crates call `pothi_markdown::parse` and read events through the `pothi_markdown::pulldown_cmark` re-export, so they share one parser version. `deny.toml` enforces it: `pulldown-cmark` is banned everywhere but here (`wrappers`), so a direct dependency anywhere else fails `just deny`.
+- Syntax that pulldown-cmark does not know (tags, later aliases and block ids) is recognised here too, never in the editor or the index.
+
+## Changing the dialect
+
+- Turning a parser option on or off changes what both the editor and the index see. Every option the dialect sets, and every option it leaves off on purpose, has a test in `dialect/tests.rs`; the editor's and the index's tests run with the change (`just check` runs them all).
+- A dialect change is a decision: record it in `docs/decisions.md`.
+
+## Untrusted input
+
+- Notes are untrusted (`.claude/rules/security.md`): parsing and extraction never panic and never hang, whatever the bytes. Work stays linear in the note's length; nothing recurses per nesting level without a bound.

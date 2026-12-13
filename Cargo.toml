@@ -16,6 +16,7 @@ members = ["crates/*", "xtask"]
 [workspace.dependencies]
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git" }
 pothi-editor = { path = "crates/pothi-editor" }
+pothi-markdown = { path = "crates/pothi-markdown" }
 pothi-vault = { path = "crates/pothi-vault" }
 
 # The quality bar, enforced by the compiler rather than by memory. Every crate
