@@ -58,8 +58,16 @@ fn text_that_is_no_chord_says_why() {
 }
 
 #[test]
-fn shortcuts_hold_ctrl_alt_or_super_or_are_function_keys() {
-    for text in ["Ctrl+S", "Alt+Left", "Super+A", "F5", "Shift+F2"] {
+fn shortcuts_hold_ctrl_alt_or_super_or_are_function_keys_or_tab() {
+    for text in [
+        "Ctrl+S",
+        "Alt+Left",
+        "Super+A",
+        "F5",
+        "Shift+F2",
+        "Tab",
+        "Shift+Tab",
+    ] {
         assert!(chord(text).is_shortcut(), "{text}");
     }
     for text in ["A", "Shift+A", "Left", "Shift+Enter"] {

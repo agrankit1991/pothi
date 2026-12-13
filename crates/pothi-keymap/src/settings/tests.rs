@@ -76,7 +76,7 @@ fn what_cant_apply_is_reported_and_the_rest_still_applies() {
             "there is no keymap preset \"emacs\"; using \"pothi\"",
             "there is no command \"no.such\"",
             "\"Hyper+S\" for \"note.save\" is not a shortcut: \"Hyper\" is not a modifier (Ctrl, Alt, Shift or Super)",
-            "A for \"note.save\" is not a shortcut: hold Ctrl, Alt or Super, or use a function key",
+            "A for \"note.save\" is not a shortcut: hold Ctrl, Alt or Super, or use a function key or Tab",
             "Ctrl+O runs \"vault.open\", so \"switcher.open\" doesn't get it",
         ]
     );

@@ -151,14 +151,15 @@ impl Chord {
     }
 
     /// Whether the chord can be a shortcut: a key pressed with Ctrl, Alt
-    /// or Super, or a function key. Other presses type text or move the
+    /// or Super, a function key, or Tab with or without Shift, which types
+    /// nothing and indents lists (D51). Other presses type text or move the
     /// caret, and stay fixed.
     #[must_use]
     pub fn is_shortcut(&self) -> bool {
         self.modifiers.holds(Modifiers::CTRL)
             || self.modifiers.holds(Modifiers::ALT)
             || self.modifiers.holds(Modifiers::SUPER)
-            || matches!(self.key, Key::Function(_))
+            || matches!(self.key, Key::Function(_) | Key::Named(Named::Tab))
     }
 }
 

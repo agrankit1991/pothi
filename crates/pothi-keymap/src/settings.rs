@@ -117,7 +117,7 @@ impl fmt::Display for Problem {
             }
             Self::NotAShortcut { command, chord } => write!(
                 formatter,
-                "{chord} for {command:?} is not a shortcut: hold Ctrl, Alt or Super, or use a function key"
+                "{chord} for {command:?} is not a shortcut: hold Ctrl, Alt or Super, or use a function key or Tab"
             ),
             Self::Conflict(Conflict {
                 chord,
