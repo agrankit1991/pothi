@@ -102,7 +102,8 @@ The first import of the generated 20,006-note vault into an encrypted vault in a
 
 - **Found, from the window's log (`POTHI_LOG=pothi=debug`):** the import's own writes set off the file watch, and every signal (one per quarter second) started a listing and an index read of the whole vault without waiting for those running. 592 listings and 591 index reads started. Up to about 5,000 entries each pair finished within the quarter second (35 ms and 170 ms at 5,150 entries); past that they overlapped, each slowed the others, and they ended at 16 to 27 s per listing and 47 to 74 s per index read, dozens at once on every core. No result was taken in, because each was older than the newest started, so no read shared anything with the one before.
 - **Done (D67):** listing and indexing each run one at a time; a change during a run leads to exactly one more run after it.
-- **Not measured yet:** the same import in a real window after the fix. The headless tests and the probe run no file watch, so they could not show this and do not measure it.
+- **After the fix, same import in a real window:** all 20,402 entries in within about 16 s (from the log's times: the first listing during the import at 542 entries, the last at 20,411). 64 listings and 38 index reads ran, the slowest 0.34 s and 0.77 s, and the last index read covered all 20,411 entries. The time is about twice the import alone (8.6 s): the listings and index reads that keep the tree and the index current while it copies share the cores with it.
+- The headless tests and the probe run no file watch, so they could not show the pile-up and do not measure it; a change to how scans start needs a try in a real window.
 
 ## Proposed, in order of effect
 
