@@ -107,6 +107,20 @@ fn a_row_lacking_cells_gets_empty_ones_where_text_would_go() {
     // An empty cell sits one space in; a missing one at the line's end.
     assert_eq!(ranges[2], [2..3, 6..6, lines[2].len()..lines[2].len()]);
     assert_eq!(ranges[3], [2..3, 3..3, 3..3]);
+    // The rows tell how many of their cells are written.
+    let written: Vec<usize> = styling
+        .rows
+        .iter()
+        .flatten()
+        .map(|row| row.written)
+        .collect();
+    assert_eq!(written, [3, 0, 2, 1]);
+    assert_eq!(
+        styling.rows[3]
+            .as_ref()
+            .map(|row| row.written_cells().first().cloned()),
+        Some(Some(2..3))
+    );
     // A lone pipe ends the table, and what follows is text.
     assert_eq!(ranges.len(), 4);
     assert_eq!(styling.tables[0].last_line, 3);

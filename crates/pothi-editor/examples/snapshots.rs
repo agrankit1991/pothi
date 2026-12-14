@@ -63,12 +63,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.snapshot(&cosmic::Theme::dark())?
             .matches_image(directory.join(name))?;
     }
-    for (name, line) in [("table-as-a-grid", 0), ("table-with-the-caret-in-it", 4)] {
+    // A table away from the caret, with the caret in a cell that holds
+    // markup, and with a selection that crosses cells (D71).
+    for (name, caret, selected_to) in [
+        ("table-as-a-grid", (0, 0), None),
+        ("table-with-the-caret-in-a-cell", (4, 6), None),
+        ("table-with-a-selection-in-a-cell", (5, 2), Some((5, 9))),
+        ("table-with-a-selection-across-cells", (4, 6), Some((5, 9))),
+    ] {
         let mut document = Document::new(TABLES);
         document.perform(Action::MoveTo {
-            position: Position::new(line, 0),
+            position: Position::new(caret.0, caret.1),
             select: false,
         });
+        if let Some((line, byte)) = selected_to {
+            document.perform(Action::MoveTo {
+                position: Position::new(line, byte),
+                select: true,
+            });
+        }
         let element: Element<'_, Action> = live_preview(&document).into();
         let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 700.0), element);
         ui.snapshot(&cosmic::Theme::dark())?

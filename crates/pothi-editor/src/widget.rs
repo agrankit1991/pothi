@@ -293,16 +293,17 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// Decides whether a line shows its source: it does when the caret or the
-    /// selection touches it, or any line of the table it is a row of (D71).
+    /// selection touches it. A table is one unit (D71): its rows show
+    /// their source when the caret or the selection touches any of them,
+    /// unless it lies within one cell, which the grid shows.
     fn view_of(&self, line: usize) -> LineView {
         let head = self.document.head();
         let (start, end) = self.document.selection().unwrap_or((head, head));
-        let (first, last) = self
-            .document
-            .table_row(line)
-            .map_or((line, line), |(_, table)| {
-                (table.first_line, table.last_line)
-            });
+        let (first, last) = match self.document.table_row(line) {
+            Some(_) if self.document.cell_in_use().is_some() => return LineView::Rendered,
+            Some((_, table)) => (table.first_line, table.last_line),
+            None => (line, line),
+        };
         if start.line <= last && end.line >= first {
             LineView::Source
         } else {
@@ -311,7 +312,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// The table row line `index` draws as in its table's grid (D71): its
-    /// own, while the table shows rendered.
+    /// own, while the table shows as a grid.
     fn grid_row(&self, index: usize) -> Option<(&TableRow, &Table)> {
         self.document
             .table_row(index)
@@ -340,10 +341,20 @@ impl<'a, Message> LivePreview<'a, Message> {
     fn grid_of(&self, state: &mut State, index: usize, table: &Table, look: &Look) -> Grid {
         let revision = self.document.revision();
         let measured = table.first_line..=table.last_line.min(table.first_line + MEASURED_ROWS);
+        // The cell in use shows its source, which is wider than what it
+        // renders as when it holds markup; its column makes room for it.
+        let revealed = self.document.cell_in_use().and_then(|cell| {
+            let styles = &self.document.line_styles(cell.line)[cell.text.clone()];
+            (measured.contains(&cell.line) && styles.iter().any(|style| style.markup))
+                .then_some((cell.line, cell.column))
+        });
         let key = match state.grids.get_mut(&index) {
-            Some(kept) if kept.revision == revision => return kept.grid.clone(),
+            Some(kept) if kept.revision == revision && kept.revealed == revealed => {
+                return kept.grid.clone();
+            }
             kept => {
                 let mut hasher = std::hash::DefaultHasher::new();
+                revealed.hash(&mut hasher);
                 for line in measured.clone() {
                     self.document.line(line).hash(&mut hasher);
                     self.document.line_styles(line).hash(&mut hasher);
@@ -351,6 +362,7 @@ impl<'a, Message> LivePreview<'a, Message> {
                 let key = hasher.finish();
                 if let Some(kept) = kept.filter(|kept| kept.key == key) {
                     kept.revision = revision;
+                    kept.revealed = revealed;
                     return kept.grid.clone();
                 }
                 key
@@ -361,7 +373,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             let Some((row, _)) = self.document.table_row(line) else {
                 continue;
             };
-            for (width, display) in natural.iter_mut().zip(self.cell_displays(line, row)) {
+            for (width, (_, display)) in natural.iter_mut().zip(self.cell_displays(line, row)) {
                 let needed = shape(&display, look, state.text_width).min_bounds().width;
                 *width = width.max(needed.ceil());
             }
@@ -371,6 +383,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             index,
             KeptGrid {
                 revision,
+                revealed,
                 key,
                 grid: grid.clone(),
             },
@@ -378,18 +391,38 @@ impl<'a, Message> LivePreview<'a, Message> {
         grid
     }
 
-    /// What each cell of `row`, the table row on line `index`, shows.
-    fn cell_displays(&self, index: usize, row: &TableRow) -> Vec<DisplayLine> {
+    /// What each cell of `row`, the table row on line `index`, shows, with
+    /// the bytes of the line it shows: its text rendered, and for the
+    /// cell in use its source, up to a caret in the spaces after it.
+    fn cell_displays(&self, index: usize, row: &TableRow) -> Vec<(Range<usize>, DisplayLine)> {
         let line = self.document.line(index);
         let styles = self.document.line_styles(index);
+        let in_use = self
+            .document
+            .cell_in_use()
+            .filter(|cell| cell.line == index);
+        let caret = self.document.head().byte.max(self.document.anchor().byte);
         row.cells
             .iter()
-            .map(|cell| {
-                DisplayLine::new(
-                    &line[cell.clone()],
-                    &styles[cell.clone()],
-                    LineView::Rendered,
-                )
+            .enumerate()
+            .map(|(column, cell)| match &in_use {
+                Some(used) if used.column == column => {
+                    let shown = cell.start..cell.end.max(caret.min(used.reach));
+                    let display = DisplayLine::new(
+                        &line[shown.clone()],
+                        &styles[shown.clone()],
+                        LineView::Source,
+                    );
+                    (shown, display)
+                }
+                _ => (
+                    cell.clone(),
+                    DisplayLine::new(
+                        &line[cell.clone()],
+                        &styles[cell.clone()],
+                        LineView::Rendered,
+                    ),
+                ),
             })
             .collect()
     }
@@ -414,8 +447,8 @@ impl<'a, Message> LivePreview<'a, Message> {
         if laid.embed_keys == embed_keys
             && laid.row.as_ref().is_some_and(|laid| laid.kind == row.kind && laid.grid == grid)
             && laid.pieces.len() == displays.len()
-            && laid.pieces.iter().zip(displays.iter().zip(&row.cells)).all(
-                |(piece, (display, cell))| piece.display == *display && piece.source == *cell
+            && laid.pieces.iter().zip(&displays).all(
+                |(piece, (shown, display))| piece.display == *display && piece.source == *shown
             ))
         {
             return;
@@ -427,9 +460,8 @@ impl<'a, Message> LivePreview<'a, Message> {
         };
         let pieces: Vec<TextPiece> = displays
             .into_iter()
-            .zip(&row.cells)
             .zip(grid.columns().iter().zip(&table.columns))
-            .map(|((display, cell), (column, alignment))| {
+            .map(|((shown, display), (column, alignment))| {
                 let paragraph = shape(&display, look, column.width);
                 let spare = (column.width - paragraph.min_bounds().width).max(0.0);
                 let shift = match alignment {
@@ -438,7 +470,7 @@ impl<'a, Message> LivePreview<'a, Message> {
                     CellAlignment::Right => spare,
                 };
                 TextPiece {
-                    source: cell.clone(),
+                    source: shown,
                     display,
                     paragraph,
                     corner: Point::new(column.left + shift, top),
@@ -693,25 +725,52 @@ impl<'a, Message> LivePreview<'a, Message> {
             return from;
         };
         let (corner, row) = caret_in_line(laid, from.byte, look);
-        let line_height = laid.height;
+        // The rows to step through are those of the caret's own piece: a
+        // cell's text, which may be shorter than its row of the grid.
+        let (text_top, text_bottom) = laid.piece_of(from.byte).map_or((0.0, 0.0), |piece| {
+            let top = piece.corner.y;
+            (top, top + piece.paragraph.min_bounds().height)
+        });
 
         if down {
             let below = corner.y + row + 1.0;
-            if below < line_height - 1.0 {
+            if below < text_bottom - 1.0 {
                 position_in_line(state, from.line, Point::new(x, below))
-            } else if let Some(next) = self.document.next_shown_line(from.line) {
-                self.lay_out(state, next);
+            } else if let Some(next) = self.line_with_text(state, from.line, true) {
                 position_in_line(state, next, Point::new(x, 1.0))
             } else {
                 Position::new(from.line, self.document.line(from.line).len())
             }
-        } else if corner.y > 1.0 {
+        } else if corner.y - text_top > 1.0 {
             position_in_line(state, from.line, Point::new(x, corner.y - 1.0))
-        } else if let Some(previous) = self.document.previous_shown_line(from.line) {
-            let above = self.height(state, previous);
+        } else if let Some(previous) = self.line_with_text(state, from.line, false) {
+            let above = state.lines[previous]
+                .as_ref()
+                .map_or(0.0, |laid| laid.text_height);
             position_in_line(state, previous, Point::new(x, above - 1.0))
         } else {
             Position::default()
+        }
+    }
+
+    /// The nearest shown line under `from` (`down`) or above it that has
+    /// text for a caret, laid out: a grid's `|---|` row, which shows
+    /// nothing, is passed over.
+    fn line_with_text(&self, state: &mut State, from: usize, down: bool) -> Option<usize> {
+        let mut line = from;
+        loop {
+            line = if down {
+                self.document.next_shown_line(line)?
+            } else {
+                self.document.previous_shown_line(line)?
+            };
+            self.lay_out(state, line);
+            if state.lines[line]
+                .as_ref()
+                .is_some_and(|laid| !laid.pieces.is_empty())
+            {
+                return Some(line);
+            }
         }
     }
 
@@ -1547,6 +1606,9 @@ const MEASURED_ROWS: usize = 100;
 struct KeptGrid {
     /// The document's revision the grid was last checked against.
     revision: u64,
+    /// The cell whose source the grid was measured with, as line and
+    /// column, when the cell in use holds markup.
+    revealed: Option<(usize, usize)>,
     /// What the grid was measured from: a hash of its measured rows' text
     /// and styles.
     key: u64,
@@ -1626,13 +1688,19 @@ impl LaidOutLine {
         }
     }
 
-    /// The piece that holds source byte `byte` of the line: the last that
-    /// starts at or before it, else the first.
+    /// The piece that holds source byte `byte` of the line: the first
+    /// whose bytes take it in, ends included; for a byte between pieces
+    /// the last that starts before it, else the first.
     fn piece_of(&self, byte: usize) -> Option<&TextPiece> {
         self.pieces
             .iter()
-            .rev()
-            .find(|piece| piece.source.start <= byte)
+            .find(|piece| piece.source.start <= byte && byte <= piece.source.end)
+            .or_else(|| {
+                self.pieces
+                    .iter()
+                    .rev()
+                    .find(|piece| piece.source.start <= byte)
+            })
             .or(self.pieces.first())
     }
 

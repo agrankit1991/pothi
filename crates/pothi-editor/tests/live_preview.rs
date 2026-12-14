@@ -1925,10 +1925,45 @@ fn a_click_in_a_cell_of_a_grid_lands_in_that_cells_text() {
 }
 
 #[test]
-fn a_table_shows_its_source_while_the_caret_or_the_selection_is_in_it() {
+fn a_grid_stays_drawn_with_the_caret_in_a_cell() {
+    let [header, ..] = grid_rows(2);
+    let mut window = Window::new(with_caret(Document::new(TABLE), 4, 3));
+    // Clicks land as in a grid: the header's first cell, past its pipe.
+    assert_eq!(
+        clicked_in(&mut window, Point::new(28.0, header)),
+        Position::new(2, 2)
+    );
+    // The caret is drawn in its cell: in the row under the header, past
+    // the grid's rule, the cell's padding and one letter.
+    let caret = window.caret();
+    assert!(
+        (caret.y - (16.0 + 48.0 + 34.0 + 4.0)).abs() < 0.5,
+        "{caret:?}"
+    );
+    assert!(
+        caret.x > 16.0 + 11.0 + 4.0 && caret.x < 16.0 + 11.0 + 20.0,
+        "{caret:?}"
+    );
+    // A selection inside one cell keeps the grid too.
+    window.document.perform(Action::MoveTo {
+        position: Position::new(4, 6),
+        select: true,
+    });
+    assert_eq!(
+        clicked_in(&mut window, Point::new(28.0, header)),
+        Position::new(2, 2)
+    );
+}
+
+#[test]
+fn a_table_shows_its_source_while_a_selection_crosses_its_cells() {
     // As source every row is a line of text, the `|---|` row too, and a
     // click at a line's start lands before its first pipe.
-    let document = with_caret(Document::new(TABLE), 4, 3);
+    let mut document = with_caret(Document::new(TABLE), 4, 3);
+    document.perform(Action::MoveTo {
+        position: Position::new(4, 9),
+        select: true,
+    });
     assert_eq!(
         clicked(&document, Point::new(17.0, row(2))),
         Position::new(2, 0)
@@ -1948,10 +1983,22 @@ fn a_table_shows_its_source_while_the_caret_or_the_selection_is_in_it() {
         clicked(&document, Point::new(700.0, row(4))),
         Position::new(4, 13)
     );
+    // So does a caret an edit left on the `|---|` row, where a table
+    // typed by hand is finished.
+    let mut typed = Document::new("| a | b |\n\nafter");
+    typed.perform(Action::MoveTo {
+        position: Position::new(1, 0),
+        select: false,
+    });
+    typed.perform(Action::Insert("|-|-".into()));
+    assert_eq!(
+        clicked(&typed, Point::new(700.0, row(0))),
+        Position::new(0, 9)
+    );
 }
 
 #[test]
-fn up_and_down_step_into_a_grid_through_its_cells() {
+fn up_and_down_step_through_a_grid_row_by_row() {
     let above = with_caret(Document::new(TABLE), 1, 0);
     assert_eq!(
         actions(&above, [press(Named::ArrowDown, Modifiers::empty())]),
@@ -1962,12 +2009,96 @@ fn up_and_down_step_into_a_grid_through_its_cells() {
         actions(&below, [press(Named::ArrowUp, Modifiers::empty())]),
         [moved_to(4, 2, false)]
     );
-    // A table with no row under its `|---|` row is entered on that row.
+    // Inside the grid the `|---|` row, which shows nothing, is passed
+    // over, and the caret keeps to its column.
+    let header = with_caret(Document::new(TABLE), 2, 9);
+    assert_eq!(
+        actions(&header, [press(Named::ArrowDown, Modifiers::empty())]),
+        [moved_to(4, 9, false)]
+    );
+    let body = with_caret(Document::new(TABLE), 4, 9);
+    assert_eq!(
+        actions(&body, [press(Named::ArrowUp, Modifiers::empty())]),
+        [moved_to(2, 9, false)]
+    );
+    assert_eq!(
+        actions(&body, [press(Named::ArrowDown, Modifiers::empty())]),
+        [moved_to(5, 0, false)]
+    );
+    // A table with no row under its `|---|` row is entered at its header.
     let bare = with_caret(Document::new("| a |\n|---|\n\nx"), 2, 0);
     assert_eq!(
         actions(&bare, [press(Named::ArrowUp, Modifiers::empty())]),
-        [moved_to(1, 0, false)]
+        [moved_to(0, 2, false)]
     );
+}
+
+#[test]
+fn up_and_down_move_through_a_wrapped_cell_before_leaving_its_row() {
+    let long = "word ".repeat(60);
+    let note = format!("| a | b |\n|---|---|\n| {long}| x |\n| y | z |");
+    let top = with_caret(Document::new(&note), 2, 2);
+    let down = actions(&top, [press(Named::ArrowDown, Modifiers::empty())]);
+    let [Action::MoveTo { position, .. }] = down[..] else {
+        panic!("Down moves the caret, got {down:?}");
+    };
+    assert_eq!(position.line, 2, "the next row of the same cell");
+    assert!(position.byte > 2 && position.byte < 2 + long.len());
+    // From the short cell beside it, the same key leaves the row.
+    let beside = with_caret(Document::new(&note), 2, 2 + long.len() + 2);
+    assert_eq!(
+        actions(&beside, [press(Named::ArrowDown, Modifiers::empty())]),
+        [moved_to(3, 6, false)]
+    );
+    assert_eq!(
+        actions(&beside, [press(Named::ArrowUp, Modifiers::empty())]),
+        [moved_to(0, 6, false)]
+    );
+}
+
+#[test]
+fn the_cell_in_use_shows_its_source_and_its_column_makes_room() {
+    let link = "[shown](https://example.com/a/long/address)";
+    let note = format!("intro\n\n| A | B |\n|---|---|\n| {link} | c |\n\nafter");
+    // The end of the second cell's one letter.
+    let second = Position::new(4, 2 + link.len() + 4);
+    let [_, body, _] = grid_rows(2);
+    let mut window = Window::new(Document::new(&note));
+    // Rendered, the first cell shows one word: this point is in the
+    // second column.
+    let point = Point::new(200.0, body);
+    assert_eq!(clicked_in(&mut window, point), second);
+    // With the caret in the first cell the whole link shows, and the
+    // same point is inside it.
+    window.document.perform(Action::MoveTo {
+        position: Position::new(4, 4),
+        select: false,
+    });
+    let inside = clicked_in(&mut window, point);
+    assert_eq!(inside.line, 4);
+    assert!((3..2 + link.len()).contains(&inside.byte), "{inside:?}");
+    // The caret gone to the other cell, the column is narrow again.
+    window.document.perform(Action::MoveTo {
+        position: second,
+        select: false,
+    });
+    assert_eq!(clicked_in(&mut window, point), second);
+}
+
+#[test]
+fn text_typed_in_a_cell_shows_there_spaces_at_its_end_too() {
+    let mut window = Window::new(with_caret(Document::new(TABLE), 4, 6));
+    let start = window.caret();
+    window.document.perform(Action::Insert("!".into()));
+    let typed = window.caret();
+    assert!(typed.x > start.x, "{start:?} then {typed:?}");
+    assert!((typed.y - start.y).abs() < 0.5, "the grid is still drawn");
+    // A space at the text's end moves the caret, though no text follows.
+    window.document.perform(Action::Insert(" ".into()));
+    let spaced = window.caret();
+    assert!(spaced.x > typed.x, "{typed:?} then {spaced:?}");
+    assert!((spaced.y - start.y).abs() < 0.5);
+    assert_eq!(window.document.line(4), "| Asha!  | 31 |");
 }
 
 /// Every sixth pixel across the editor at height `y` where a click follows

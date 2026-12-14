@@ -103,7 +103,7 @@ impl TableFinder {
             for (index, (start, _)) in found.rows.iter().enumerate() {
                 let line = line_of(starts, *start);
                 let within = starts[line]..line_end(text, starts[line]);
-                let cells = cells_of(text, &within, found.cells_of_row(index), columns);
+                let (cells, written) = cells_of(text, &within, found.cells_of_row(index), columns);
                 dim_between(styles, &within, &cells);
                 let kind = if index == 0 {
                     for cell in &cells {
@@ -122,6 +122,7 @@ impl TableFinder {
                         .into_iter()
                         .map(|cell| cell.start - within.start..cell.end - within.start)
                         .collect(),
+                    written,
                 });
                 last_line = last_line.max(line);
             }
@@ -131,6 +132,7 @@ impl TableFinder {
                 table,
                 kind: RowKind::Rule,
                 cells: Vec::new(),
+                written: 0,
             });
             tables.push(Table {
                 first_line,
@@ -146,29 +148,33 @@ impl TableFinder {
     }
 }
 
-/// The text of each of a row's `columns` cells, in the joined text: the
-/// parser's cell `found` without the spaces around its text, kept within
-/// the row's line `within`. A cell the row lacks is empty at the line's
-/// end.
+/// The text of each of a row's `columns` cells, in the joined text, and
+/// how many of them the row's line really holds: the parser's cell `found`
+/// without the spaces around its text, kept within the row's line
+/// `within`. A cell the row lacks is empty at the line's end, and every
+/// cell after it is lacking too.
 fn cells_of(
     text: &str,
     within: &Range<usize>,
     found: &[Range<usize>],
     columns: usize,
-) -> Vec<Range<usize>> {
+) -> (Vec<Range<usize>>, usize) {
     let mut after = within.start;
-    (0..columns)
+    let mut written = 0;
+    let cells = (0..columns)
         .map(|column| {
-            let cell = found
+            let held = found
                 .get(column)
-                .filter(|cell| cell.start >= after && cell.start < within.end)
-                .map_or(within.end..within.end, |cell| {
-                    trimmed(text, cell.start..cell.end.min(within.end))
-                });
+                .filter(|cell| written == column && cell.start >= after && cell.start < within.end);
+            let cell = held.map_or(within.end..within.end, |cell| {
+                written += 1;
+                trimmed(text, cell.start..cell.end.min(within.end))
+            });
             after = cell.end;
             cell
         })
-        .collect()
+        .collect();
+    (cells, written)
 }
 
 /// `cell` without the spaces and tabs around its text. A cell of spaces
@@ -272,6 +278,17 @@ pub(crate) struct TableRow {
     /// order: one per column of the table, none for the rule. An empty
     /// cell is an empty range where its text would go.
     pub(crate) cells: Vec<Range<usize>>,
+    /// How many of `cells`, from the first, the line really holds; a row
+    /// shorter than its header lacks the rest, which sit at the line's
+    /// end.
+    pub(crate) written: usize,
+}
+
+impl TableRow {
+    /// The cells the line really holds: the places a caret can be.
+    pub(crate) fn written_cells(&self) -> &[Range<usize>] {
+        &self.cells[..self.written]
+    }
 }
 
 #[cfg(test)]

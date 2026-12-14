@@ -24,6 +24,7 @@ mod markdown;
 mod reveal;
 mod shortcuts;
 mod suggestions;
+mod table_edits;
 mod table_grid;
 mod widget;
 

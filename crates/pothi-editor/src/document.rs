@@ -7,6 +7,7 @@ use crate::folds::{self, Folds};
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, Table, TableRow, TextStyle};
+use crate::table_edits::{self, Cell, CellKey, CellMove, NoteTables};
 use pothi_highlight::CodeHighlights;
 use pothi_markdown::Embed;
 use std::ops::Range;
@@ -453,8 +454,77 @@ impl Document {
     /// text, selection and styling consistent. Out-of-range positions in the
     /// action are clamped into the text.
     pub fn perform(&mut self, action: Action) {
+        let revision = self.revision;
         self.carry_out(action);
         self.show_the_selection();
+        if self.revision == revision {
+            self.settle_in_a_cell();
+        }
+    }
+
+    /// Keeps a caret that an action moved into a table inside a cell
+    /// (D71), since a grid shows nothing else of a row's line. A caret an
+    /// edit left elsewhere in a table stays, and the table shows its
+    /// source until the caret moves.
+    fn settle_in_a_cell(&mut self) {
+        if self.anchor != self.head {
+            return;
+        }
+        let settled = self.tables().settled(self.head);
+        if settled != self.head {
+            self.history.close_group();
+            self.anchor = settled;
+            self.head = settled;
+        }
+    }
+
+    /// The note's lines with the table rows on them.
+    fn tables(&self) -> NoteTables<'_> {
+        NoteTables {
+            lines: &self.lines,
+            rows: &self.styling.rows,
+            tables: &self.styling.tables,
+        }
+    }
+
+    /// The table cell the caret or the whole selection is in (D71), which
+    /// is when its table draws as a grid with the caret in it and editing
+    /// stays inside the cell.
+    pub(crate) fn cell_in_use(&self) -> Option<Cell> {
+        self.tables().cell_of((self.anchor, self.head))
+    }
+
+    /// `target` kept inside the cell in use, so a deletion from the caret
+    /// takes nothing outside it.
+    fn within_cell(&self, target: Position) -> Position {
+        self.cell_in_use()
+            .map_or(target, |cell| target.clamp(cell.start(), cell.limit()))
+    }
+
+    /// Carries out Tab, Shift+Tab or Enter in a table's cell, and tells
+    /// whether the selection was in one.
+    fn move_by_cell(&mut self, key: CellKey) -> bool {
+        let tables = self.tables();
+        let Some(cell) = tables.cell_of((self.anchor, self.head)) else {
+            return false;
+        };
+        match tables.moved(&cell, key) {
+            CellMove::Select(selection) => {
+                self.history.close_group();
+                (self.anchor, self.head) = selection;
+            }
+            CellMove::Edit(replacement) => self.apply(replacement),
+        }
+        true
+    }
+
+    /// Gives a table its first row when Enter is pressed with the caret
+    /// on its `|---|` row, and tells whether it was there.
+    fn add_row_under_rule(&mut self) -> bool {
+        let row = (self.anchor == self.head)
+            .then(|| self.tables().row_under_rule(self.head))
+            .flatten();
+        row.map(|row| self.apply(row)).is_some()
     }
 
     /// Unfolds the headings hiding the caret or the selection's other end,
@@ -499,66 +569,41 @@ impl Document {
     /// Applies `action`, leaving the caret wherever the action puts it.
     fn carry_out(&mut self, action: Action) {
         match action {
-            Action::Insert(text) => {
-                let kind = if is_one_character(&text) {
-                    EditKind::Typing
-                } else {
-                    EditKind::Other
-                };
-                self.replace_selection(&text, kind);
-            }
+            Action::Insert(text) => self.insert(&text),
             Action::Enter => {
-                if !self.apply_list_edit(list_edits::enter) {
+                if !self.move_by_cell(CellKey::Below)
+                    && !self.add_row_under_rule()
+                    && !self.apply_list_edit(list_edits::enter)
+                {
                     self.replace_selection("\n", EditKind::Other);
                 }
             }
             Action::Backspace => self.backspace(),
             Action::Indent => {
-                self.apply_list_edit(list_edits::indent);
+                if !self.move_by_cell(CellKey::Next) {
+                    self.apply_list_edit(list_edits::indent);
+                }
             }
             Action::Outdent => {
-                self.apply_list_edit(list_edits::outdent);
+                if !self.move_by_cell(CellKey::Previous) {
+                    self.apply_list_edit(list_edits::outdent);
+                }
             }
             Action::ToggleTask { line } => self.toggle_task(line),
-            Action::Delete => {
-                let range = self
-                    .selection()
-                    .unwrap_or((self.head, self.step_right(self.head)));
-                self.delete(range, EditKind::Delete);
-            }
+            Action::Delete => self.delete_to(self.step_right(self.head), EditKind::Delete),
             Action::DeleteWordBackward => {
-                let range = self
-                    .selection()
-                    .unwrap_or((self.motion_target(Motion::WordLeft), self.head));
-                self.delete(range, EditKind::Other);
+                self.delete_to(self.motion_target(Motion::WordLeft), EditKind::Other);
             }
             Action::DeleteWordForward => {
-                let range = self
-                    .selection()
-                    .unwrap_or((self.head, self.motion_target(Motion::WordRight)));
-                self.delete(range, EditKind::Other);
+                self.delete_to(self.motion_target(Motion::WordRight), EditKind::Other);
             }
             Action::Move { motion, select } => self.move_caret(motion, select),
             Action::MoveTo { position, select } => {
                 let position = self.clamp(position);
                 self.set_head(position, select);
             }
-            Action::SelectWord => {
-                self.history.close_group();
-                let (start, end) = self.segment_around(self.head);
-                self.anchor = start;
-                self.head = end;
-            }
-            Action::SelectLine => {
-                self.history.close_group();
-                let line = self.head.line;
-                self.anchor = Position::new(line, 0);
-                self.head = if line + 1 < self.lines.len() {
-                    Position::new(line + 1, 0)
-                } else {
-                    Position::new(line, self.lines[line].len())
-                };
-            }
+            Action::SelectWord => self.select_word(),
+            Action::SelectLine => self.select_line(),
             Action::SelectAll => {
                 self.history.close_group();
                 self.anchor = Position::default();
@@ -600,6 +645,64 @@ impl Document {
         }
     }
 
+    /// Carries out [`Action::Insert`]: `text` takes the selection's place,
+    /// written as a cell can hold it when the selection is in one (D71).
+    fn insert(&mut self, text: &str) {
+        let kind = if is_one_character(text) {
+            EditKind::Typing
+        } else {
+            EditKind::Other
+        };
+        if self.cell_in_use().is_some() {
+            self.replace_selection(&table_edits::cell_text(text), kind);
+        } else {
+            self.replace_selection(text, kind);
+        }
+    }
+
+    /// Deletes the selection, or with none the text between the caret
+    /// and `target`, as far as the cell in use reaches.
+    fn delete_to(&mut self, target: Position, kind: EditKind) {
+        let range = self.selection().unwrap_or_else(|| {
+            let target = self.within_cell(target);
+            (self.head.min(target), self.head.max(target))
+        });
+        self.delete(range, kind);
+    }
+
+    /// Carries out [`Action::SelectWord`]: the word or run of other
+    /// characters at the caret, which in a table's cell ends where the
+    /// cell's text does.
+    fn select_word(&mut self) {
+        self.history.close_group();
+        let (start, end) = self.segment_around(self.head);
+        (self.anchor, self.head) = match self.cell_in_use() {
+            Some(cell) => (
+                start.clamp(cell.start(), cell.end()),
+                end.clamp(cell.start(), cell.end()),
+            ),
+            None => (start, end),
+        };
+    }
+
+    /// Carries out [`Action::SelectLine`]: the caret's line with its line
+    /// break, and in a table's cell, which is what a row offers in a
+    /// line's place, the cell's text.
+    fn select_line(&mut self) {
+        self.history.close_group();
+        let line = self.head.line;
+        (self.anchor, self.head) = if let Some(cell) = self.cell_in_use() {
+            (cell.start(), cell.end())
+        } else if line + 1 < self.lines.len() {
+            (Position::new(line, 0), Position::new(line + 1, 0))
+        } else {
+            (
+                Position::new(line, 0),
+                Position::new(line, self.lines[line].len()),
+            )
+        };
+    }
+
     /// Carries out [`Action::Move`]: the caret goes where `motion` leads,
     /// stepping over folded sections.
     fn move_caret(&mut self, motion: Motion, select: bool) {
@@ -608,15 +711,47 @@ impl Document {
             // end, as text fields do.
             (Motion::Left, Some((start, _)), false) => start,
             (Motion::Right, Some((_, end)), false) => end,
-            _ => self.motion_target(motion),
+            _ => self
+                .target_from_cell(motion, select)
+                .unwrap_or_else(|| self.motion_target(motion)),
         };
         let target = self.past_folds(target, target > self.head);
         self.set_head(target, select);
     }
 
+    /// Where `motion` leads from a table's cell (D71), `None` when the
+    /// selection is in no cell or the motion is the same there as
+    /// anywhere: within its text the caret stays in the cell, and from
+    /// the text's edge it steps to the cell before or after. A selection
+    /// being extended (`select`) leaves the cell from its edge as it
+    /// would leave any text.
+    fn target_from_cell(&self, motion: Motion, select: bool) -> Option<Position> {
+        let tables = self.tables();
+        let cell = tables.cell_of((self.anchor, self.head))?;
+        let head = self.head;
+        let (backward, is_at_edge) = match motion {
+            Motion::Left | Motion::WordLeft | Motion::LineStart => {
+                (true, head.byte <= cell.text.start)
+            }
+            Motion::Right | Motion::WordRight | Motion::LineEnd => {
+                (false, head.byte >= cell.text.end)
+            }
+            Motion::DocumentStart | Motion::DocumentEnd => return None,
+        };
+        let edge = if backward { cell.start() } else { cell.end() };
+        match motion {
+            Motion::LineStart | Motion::LineEnd if is_at_edge => Some(head),
+            Motion::LineStart | Motion::LineEnd => Some(edge),
+            _ if !is_at_edge => Some(self.motion_target(motion).clamp(cell.start(), cell.end())),
+            _ if select => None,
+            _ if backward => Some(tables.stop_before(&cell)),
+            _ => Some(tables.stop_after(&cell)),
+        }
+    }
+
     /// Deletes the selection, or before the caret: one level of a list
     /// item's indentation when the caret is in it (D51), otherwise one
-    /// character.
+    /// character, and nothing before a table cell's text (D71).
     fn backspace(&mut self) {
         let range = if let Some(selection) = self.selection() {
             selection
@@ -626,7 +761,7 @@ impl Document {
                 self.apply(level);
                 return;
             }
-            (self.step_left(self.head), self.head)
+            (self.within_cell(self.step_left(self.head)), self.head)
         };
         self.delete(range, EditKind::Backspace);
     }
@@ -640,8 +775,12 @@ impl Document {
             .is_some()
     }
 
-    /// Ticks or unticks the task on `line`, or makes the line a task.
+    /// Ticks or unticks the task on `line`, or makes the line a task; a
+    /// table's row stays a row.
     fn toggle_task(&mut self, line: usize) {
+        if self.styling.rows.get(line).is_some_and(Option::is_some) {
+            return;
+        }
         let in_code = self
             .styling
             .code_lines

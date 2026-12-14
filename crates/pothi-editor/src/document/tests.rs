@@ -657,6 +657,19 @@ fn assert_folds_hold(document: &Document, seed: u64) {
     assert!(!document.is_hidden(document.last_shown_line()));
 }
 
+/// What a caret moved into a table promises (D71): after an action that
+/// left the text as it was at `revision`, a caret is in a cell, or on a
+/// line that is no row.
+fn assert_caret_settled(document: &Document, revision: u64, seed: u64) {
+    if document.revision() == revision && document.selection().is_none() {
+        assert_eq!(
+            document.tables().settled(document.head()),
+            document.head(),
+            "seed {seed}: a caret moved into a table is in no cell"
+        );
+    }
+}
+
 /// `text` with `piece` in place of what lies between two offsets, each
 /// moved back to a character boundary: a note as another program might
 /// leave it.
@@ -679,7 +692,7 @@ fn assert_reads_as_opened(document: &Document, reread: Option<&Document>, seed: 
 }
 
 /// The pieces the seeded test types and splices in.
-const INSERTS: [&str; 11] = [
+const INSERTS: [&str; 14] = [
     "a",
     " ",
     "स्ते",
@@ -691,6 +704,9 @@ const INSERTS: [&str; 11] = [
     "\r",
     "\r\r\n",
     "a\rb",
+    "|",
+    " | ",
+    "\n|-|-|\n",
 ];
 
 #[test]
@@ -698,7 +714,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
     let inserts = INSERTS;
     for seed in 0..40_u64 {
         // Lone `\r`s are note content: mid-line, ending a line, and last.
-        let opened = "# Title\nsome **bold**\r\r\n text\n- [ ] task\n    1. one\n\nनमस्ते\rदुनिया\r\n## Part\nbody\n\nUnder\n---\nmore\n# Last\nend";
+        let opened = "# Title\nsome **bold**\r\r\n text\n- [ ] task\n    1. one\n\nनमस्ते\rदुनिया\r\n## Part\nbody\n\nUnder\n---\nmore\n\n| a | b |\n|---|---|\n| 1 | **2** |\n| 3\n\n# Last\nend";
         let mut document = Document::new(opened);
         let original = document.text();
         let original = original.as_str();
@@ -718,7 +734,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                 3 => Action::Backspace,
                 4 => Action::Delete,
                 5 => Action::MoveTo {
-                    position: Position::new(next(16), next(30)),
+                    position: Position::new(next(23), next(30)),
                     select: next(2) == 0,
                 },
                 6 => Action::Move {
@@ -727,7 +743,9 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                         Motion::Right,
                         Motion::WordLeft,
                         Motion::WordRight,
-                    ][next(4)],
+                        Motion::LineStart,
+                        Motion::LineEnd,
+                    ][next(6)],
                     select: next(2) == 0,
                 },
                 7 => [Action::SelectWord, Action::SelectLine, Action::SelectAll][next(3)].clone(),
@@ -773,6 +791,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                 );
             }
             assert_folds_hold(&document, seed);
+            assert_caret_settled(&document, before.1, seed);
             // An id seen before must name the same text as it did then.
             let text = document.text();
             let named = texts
@@ -1227,4 +1246,330 @@ fn links_rewritten_inside_a_folded_section_leave_it_folded() {
     document.perform(Action::ReplaceRanges(vec![(12..15, "new/place".into())]));
     assert_eq!(document.line(1), "see [[new/place]]");
     assert_eq!(hidden(&document), ".x..");
+}
+
+/// A table between two lines of text: `ab` and `c` over `x` and `y`.
+const GRID: &str = "above\n| ab | c |\n|---|---|\n| x | y |\n\nbelow";
+
+fn select_to(document: &mut Document, line: usize, byte: usize) {
+    document.perform(Action::MoveTo {
+        position: Position::new(line, byte),
+        select: true,
+    });
+}
+
+fn extend_by(document: &mut Document, motion: Motion) {
+    document.perform(Action::Move {
+        motion,
+        select: true,
+    });
+}
+
+fn selected(document: &Document) -> ((usize, usize), (usize, usize)) {
+    let (anchor, head) = (document.anchor(), document.head());
+    ((anchor.line, anchor.byte), (head.line, head.byte))
+}
+
+#[test]
+fn a_caret_moved_into_a_table_lands_in_a_cell() {
+    let mut document = Document::new(GRID);
+    // On a pipe, in the padding, past the row: the nearest cell.
+    move_to(&mut document, 1, 0);
+    assert_eq!(at(&document), (1, 2));
+    move_to(&mut document, 1, 5);
+    assert_eq!(at(&document), (1, 7));
+    move_to(&mut document, 3, 9);
+    assert_eq!(at(&document), (3, 7));
+    // On the `|---|` row: the header.
+    move_to(&mut document, 2, 3);
+    assert_eq!(at(&document), (1, 8));
+    assert!(document.cell_in_use().is_some());
+    // Outside the table nothing is moved.
+    move_to(&mut document, 0, 3);
+    assert_eq!(at(&document), (0, 3));
+    assert_eq!(document.cell_in_use(), None);
+    assert_eq!(document.revision(), 0, "settling changes no text");
+}
+
+#[test]
+fn arrows_step_from_cell_to_cell_and_out_of_the_table() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 0, 5);
+    let mut stops = vec![at(&document)];
+    for _ in 0..9 {
+        move_by(&mut document, Motion::Right);
+        stops.push(at(&document));
+    }
+    let across = [
+        (0, 5),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (1, 7),
+        (1, 8),
+        (3, 2),
+        (3, 3),
+        (3, 6),
+        (3, 7),
+    ];
+    assert_eq!(stops, across);
+    move_by(&mut document, Motion::Right);
+    assert_eq!(at(&document), (4, 0), "out to the line under the table");
+    let mut back = vec![at(&document)];
+    for _ in 0..10 {
+        move_by(&mut document, Motion::Left);
+        back.push(at(&document));
+    }
+    back.reverse();
+    assert_eq!(back[..10], across);
+}
+
+#[test]
+fn line_and_word_motions_stay_in_the_cell() {
+    let mut document = Document::new("| one two | three |\n|---|---|");
+    move_to(&mut document, 0, 4);
+    move_by(&mut document, Motion::LineEnd);
+    assert_eq!(at(&document), (0, 9));
+    move_by(&mut document, Motion::LineEnd);
+    assert_eq!(at(&document), (0, 9), "End at the text's end stays");
+    move_by(&mut document, Motion::LineStart);
+    assert_eq!(at(&document), (0, 2));
+    move_by(&mut document, Motion::LineStart);
+    assert_eq!(at(&document), (0, 2));
+    move_by(&mut document, Motion::WordRight);
+    assert_eq!(at(&document), (0, 5));
+    move_by(&mut document, Motion::WordRight);
+    assert_eq!(at(&document), (0, 9));
+    // From the text's edge a word motion steps to the next cell.
+    move_by(&mut document, Motion::WordRight);
+    assert_eq!(at(&document), (0, 12));
+    move_by(&mut document, Motion::WordLeft);
+    assert_eq!(at(&document), (0, 9));
+    move_by(&mut document, Motion::WordLeft);
+    assert_eq!(at(&document), (0, 6));
+    // The note's ends are reached as from anywhere.
+    move_by(&mut document, Motion::DocumentEnd);
+    assert_eq!(at(&document), (0, 17), "the header, from the rule row");
+}
+
+#[test]
+fn typing_in_a_cell_stays_in_the_cell() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 3, 3);
+    for piece in ["1", " ", "2"] {
+        document.perform(Action::Insert(piece.into()));
+        assert!(document.cell_in_use().is_some(), "after {piece:?}");
+    }
+    assert_eq!(document.line(3), "| x1 2 | y |");
+    // A pipe is written so that it ends no cell, and a line break as a
+    // space, since a row is one line.
+    document.perform(Action::Insert("|".into()));
+    document.perform(Action::Insert("a\nb|c".into()));
+    assert_eq!(document.line(3), "| x1 2\\|a b\\|c | y |");
+    assert_eq!(document.line_count(), 6);
+    assert_eq!(document.cell_in_use().map(|cell| cell.column), Some(0));
+    // Outside a table the same text is typed as it is.
+    move_to(&mut document, 0, 5);
+    document.perform(Action::Insert("|".into()));
+    assert_eq!(document.line(0), "above|");
+}
+
+#[test]
+fn deleting_in_a_cell_takes_nothing_outside_it() {
+    let mut document = Document::new(GRID);
+    let text = document.text();
+    move_to(&mut document, 3, 2);
+    document.perform(Action::Backspace);
+    document.perform(Action::DeleteWordBackward);
+    move_to(&mut document, 3, 3);
+    document.perform(Action::Delete);
+    document.perform(Action::DeleteWordForward);
+    assert_eq!(
+        document.text(),
+        text,
+        "at a cell's edges nothing is deleted"
+    );
+    document.perform(Action::Backspace);
+    assert_eq!(document.line(3), "|  | y |");
+    assert_eq!(at(&document), (3, 2));
+    assert!(
+        document.cell_in_use().is_some(),
+        "the emptied cell keeps the caret"
+    );
+    // Word deletions end at the cell's text.
+    let mut words = Document::new("| one two | three |\n|---|---|");
+    move_to(&mut words, 0, 6);
+    words.perform(Action::DeleteWordForward);
+    assert_eq!(words.line(0), "| one  | three |");
+    words.perform(Action::DeleteWordBackward);
+    assert_eq!(words.line(0), "|  | three |");
+    // A space typed after a cell's text is deleted from where it left
+    // the caret.
+    let mut spaced = Document::new(GRID);
+    move_to(&mut spaced, 3, 3);
+    spaced.perform(Action::Insert(" ".into()));
+    assert_eq!(at(&spaced), (3, 4));
+    spaced.perform(Action::Backspace);
+    assert_eq!(spaced.line(3), "| x | y |");
+}
+
+#[test]
+fn tab_and_shift_tab_select_cell_after_cell() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 1, 3);
+    document.perform(Action::Indent);
+    assert_eq!(selected(&document), ((1, 7), (1, 8)));
+    document.perform(Action::Indent);
+    assert_eq!(selected(&document), ((3, 2), (3, 3)));
+    document.perform(Action::Outdent);
+    assert_eq!(selected(&document), ((1, 7), (1, 8)));
+    document.perform(Action::Outdent);
+    document.perform(Action::Outdent);
+    assert_eq!(
+        selected(&document),
+        ((1, 2), (1, 4)),
+        "the first cell stays"
+    );
+    assert_eq!(document.revision(), 0);
+    // Typing replaces the selected cell's text.
+    document.perform(Action::Insert("z".into()));
+    assert_eq!(document.line(1), "| z | c |");
+}
+
+#[test]
+fn tab_past_the_last_cell_and_enter_in_the_last_row_add_a_row() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 3, 7);
+    document.perform(Action::Indent);
+    assert_eq!(document.line(4), "|  |  |");
+    assert_eq!(selected(&document), ((4, 2), (4, 2)));
+    assert_eq!(document.cell_in_use().map(|cell| cell.column), Some(0));
+    document.perform(Action::Insert("n".into()));
+    document.perform(Action::Indent);
+    assert_eq!(selected(&document), ((4, 6), (4, 6)));
+    // Enter goes down the column, and adds a row under the last.
+    move_to(&mut document, 1, 7);
+    document.perform(Action::Enter);
+    assert_eq!(selected(&document), ((3, 6), (3, 7)));
+    document.perform(Action::Enter);
+    assert_eq!(selected(&document), ((4, 6), (4, 6)));
+    document.perform(Action::Enter);
+    assert_eq!(document.line(5), "|  |  |");
+    assert_eq!(selected(&document), ((5, 5), (5, 5)));
+    assert_eq!(
+        document.line(6),
+        "",
+        "the line under the table is still there"
+    );
+    // Each added row is one step to undo.
+    document.perform(Action::Undo);
+    assert_eq!(document.line(5), "");
+    assert_eq!(selected(&document), ((4, 6), (4, 6)));
+}
+
+#[test]
+fn tab_in_a_short_row_gives_it_the_cells_it_lacks() {
+    let mut document = Document::new("| a | b | c |\n|---|---|---|\n| x");
+    move_to(&mut document, 2, 3);
+    document.perform(Action::Indent);
+    assert_eq!(document.line(2), "| x |  |  |");
+    assert_eq!(document.cell_in_use().map(|cell| cell.column), Some(1));
+    document.perform(Action::Indent);
+    assert_eq!(document.cell_in_use().map(|cell| cell.column), Some(2));
+    document.perform(Action::Undo);
+    assert_eq!(document.line(2), "| x");
+}
+
+#[test]
+fn a_table_typed_by_hand_gets_its_first_row_from_enter() {
+    let mut document = Document::new("| a | b |\n");
+    move_to(&mut document, 1, 0);
+    for piece in ["|", "-", "-", "|", "-"] {
+        document.perform(Action::Insert(piece.into()));
+    }
+    // The rule row is being typed: the caret stays on it, in no cell.
+    assert_eq!(document.line(1), "|--|-");
+    assert!(document.table_row(1).is_some());
+    assert_eq!(at(&document), (1, 5));
+    assert_eq!(document.cell_in_use(), None);
+    document.perform(Action::Insert("-|".into()));
+    document.perform(Action::Enter);
+    assert_eq!(document.text(), "| a | b |\n|--|--|\n|  |  |");
+    assert_eq!(at(&document), (2, 2));
+    assert!(document.cell_in_use().is_some());
+    // With a selection, and on any other line, Enter is a line break.
+    let mut plain = Document::new("| a | b |\n|--|--|");
+    move_to(&mut plain, 1, 0);
+    assert_eq!(
+        at(&plain),
+        (0, 7),
+        "a caret moved onto the rule row leaves it"
+    );
+}
+
+#[test]
+fn a_selection_leaves_a_cell_as_it_leaves_any_text() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 1, 3);
+    extend_by(&mut document, Motion::Right);
+    assert_eq!(selected(&document), ((1, 3), (1, 4)));
+    assert!(document.cell_in_use().is_some());
+    // From the text's edge the selection goes on over the line.
+    extend_by(&mut document, Motion::Right);
+    assert_eq!(selected(&document), ((1, 3), (1, 5)));
+    assert_eq!(document.cell_in_use(), None);
+    // Within the cell, Shift+Home and Shift+End stop at its text.
+    move_to(&mut document, 1, 3);
+    extend_by(&mut document, Motion::LineStart);
+    assert_eq!(selected(&document), ((1, 3), (1, 2)));
+    extend_by(&mut document, Motion::LineEnd);
+    assert_eq!(selected(&document), ((1, 3), (1, 4)));
+    // A selection made with the pointer is left where it was put.
+    select_to(&mut document, 3, 0);
+    assert_eq!(selected(&document), ((1, 3), (3, 0)));
+    // Left and Right give it up at its ends, inside a cell again.
+    move_by(&mut document, Motion::Right);
+    assert_eq!(at(&document), (3, 2));
+}
+
+#[test]
+fn a_word_and_a_line_selected_in_a_cell_end_with_its_text() {
+    let mut document = Document::new("| one two | c |\n|---|---|\n|  | y |");
+    move_to(&mut document, 0, 7);
+    document.perform(Action::SelectWord);
+    assert_eq!(selected(&document), ((0, 6), (0, 9)));
+    document.perform(Action::SelectLine);
+    assert_eq!(selected(&document), ((0, 2), (0, 9)));
+    // In an empty cell there is nothing to select, and the caret stays.
+    move_to(&mut document, 2, 2);
+    document.perform(Action::SelectWord);
+    assert_eq!(selected(&document), ((2, 2), (2, 2)));
+    document.perform(Action::SelectLine);
+    assert_eq!(selected(&document), ((2, 2), (2, 2)));
+}
+
+#[test]
+fn a_table_row_never_becomes_a_task() {
+    let mut document = Document::new(GRID);
+    document.perform(Action::ToggleTask { line: 3 });
+    assert_eq!(document.text(), GRID);
+    document.perform(Action::ToggleTask { line: 5 });
+    assert_eq!(document.line(5), "- [ ] below");
+}
+
+#[test]
+fn an_edit_that_leaves_the_caret_outside_a_cell_leaves_it_there() {
+    // A selection across cells replaced by a pipe: the caret is after
+    // the pipe, where typing goes on, until a motion settles it.
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 3, 3);
+    select_to(&mut document, 3, 5);
+    document.perform(Action::Insert(" |".into()));
+    assert_eq!(document.line(3), "| x | y |");
+    assert_eq!(at(&document), (3, 5));
+    assert_eq!(document.cell_in_use(), None);
+    document.perform(Action::Undo);
+    assert_eq!(selected(&document), ((3, 3), (3, 5)));
+    move_by(&mut document, Motion::Left);
+    assert!(document.cell_in_use().is_some());
 }
