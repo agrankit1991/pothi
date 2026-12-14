@@ -211,6 +211,39 @@ fn an_entry_another_program_brought_is_found_by_its_name() {
 }
 
 #[test]
+fn a_new_name_is_looked_for_among_what_came_since_and_told_names_stay() {
+    let (folder, layout) = layout();
+    let root = folder.path();
+    let plan = store(&layout, root, "Plan.md", b"plan");
+    assert_eq!(names(&layout, root), ["Plan.md"]);
+
+    // Another program brings an entry with a name already told, a file no
+    // key of this vault opens, and a link: none of them takes a name.
+    let twin = root.join("a".repeat(24));
+    fs::write(&twin, layout.stored("Plan.md", b"twin").unwrap()).unwrap();
+    fs::write(root.join("b".repeat(24)), b"not sealed").unwrap();
+    symlink(&plan, root.join("c".repeat(24))).unwrap();
+    fs::write(root.join("notes.txt"), b"not an entry").unwrap();
+
+    assert_eq!(layout.place(root, "Plan.md").unwrap(), plan);
+    let free = layout.place(root, "Ideas.md").unwrap();
+    assert!(!free.exists());
+    assert_eq!(layout.place(root, "Plan.md").unwrap(), plan);
+
+    // A folder never listed is listed in full for its first lookup.
+    let fresh = Sealed::new(VaultKey::generate());
+    assert!(!fresh.place(root, "Plan.md").unwrap().exists());
+    assert_eq!(
+        kind(fresh.place(&root.join("missing"), "Plan.md").map(drop)),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(layout.place(&plan, "Plan.md").map(drop)),
+        io::ErrorKind::NotADirectory
+    );
+}
+
+#[test]
 fn renaming_a_file_keeps_its_place_contents_and_mode() {
     let (folder, layout) = layout();
     let root = folder.path();

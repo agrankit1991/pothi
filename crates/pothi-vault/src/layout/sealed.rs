@@ -56,6 +56,30 @@ struct Names {
     by_name: HashMap<String, String>,
 }
 
+impl Names {
+    /// Takes `entry` under `name` and says so, or leaves it out when
+    /// another entry of the folder has the name.
+    fn take(&mut self, entry: &Found, name: &str) -> bool {
+        if self.by_name.contains_key(name) {
+            let disk = &entry.disk;
+            tracing::warn!(
+                target: "pothi::vault",
+                "the sealed entry {disk} has the name of another in its folder and is left out"
+            );
+            return false;
+        }
+        self.by_name.insert(name.to_owned(), entry.disk.clone());
+        self.told.insert(
+            entry.disk.clone(),
+            Told {
+                stamp: entry.stamp,
+                name: name.to_owned(),
+            },
+        );
+        true
+    }
+}
+
 /// One entry's name, with what the file that holds it looked like when it
 /// was read.
 #[derive(Debug, Clone)]
@@ -76,6 +100,38 @@ struct Found {
     stamp: Stamp,
     /// Its name, when it was told before and the file is unchanged.
     name: Option<String>,
+}
+
+impl Found {
+    /// The entry under the random name `disk` in `folder`, carrying its
+    /// name when `before` told it and the file it is sealed in is
+    /// unchanged. `None` for what is neither a file nor a folder, and for
+    /// a folder with no name file.
+    fn at(folder: &Path, disk: String, kind: fs::FileType, before: &Names) -> Option<Self> {
+        let path = folder.join(&disk);
+        let named_in = if kind.is_dir() {
+            path.join(FOLDER_NAME_FILE)
+        } else if kind.is_file() {
+            path.clone()
+        } else {
+            return None;
+        };
+        let metadata = fs::symlink_metadata(&named_in).ok()?;
+        let stamp = metadata.is_file().then(|| Stamp::of(&metadata))?;
+        let name = before
+            .told
+            .get(&disk)
+            .filter(|told| told.stamp == stamp)
+            .map(|told| told.name.clone());
+        Some(Self {
+            disk,
+            kind,
+            path,
+            named_in,
+            stamp,
+            name,
+        })
+    }
 }
 
 /// What tells a file on disk from a later one at the same path: a save or
@@ -139,6 +195,75 @@ impl Sealed {
         self.folders().remove(folder);
     }
 
+    /// The names of `found`, in their order: the one an entry carries, or
+    /// the one told now from its file. Telling a name costs a key step, so
+    /// the names not yet told are told on every core. `None` for an entry
+    /// whose name can't be told.
+    fn names_of(&self, found: &[Found]) -> Vec<Option<String>> {
+        let untold: Vec<&Found> = found.iter().filter(|entry| entry.name.is_none()).collect();
+        let mut told = mapped(&untold, |entry| match self.name_in(&entry.named_in) {
+            Ok(name) => Some(name),
+            Err(error) => {
+                let disk = &entry.disk;
+                tracing::debug!(
+                    target: "pothi::vault",
+                    "the sealed entry {disk} is left out: {error}"
+                );
+                None
+            }
+        })
+        .into_iter();
+        found
+            .iter()
+            .map(|entry| match &entry.name {
+                Some(name) => Some(name.clone()),
+                None => told.next().flatten(),
+            })
+            .collect()
+    }
+
+    /// Tells the names of the entries that came to `folder` since its
+    /// names were told, and keeps the names already told as they are: what
+    /// looking one name up needs, at the cost of reading the folder's list
+    /// and opening only what is new in it. A folder whose names were never
+    /// told is listed in full.
+    fn tell_newcomers(&self, folder: &Path) -> io::Result<()> {
+        if !self.folders().contains_key(folder) {
+            return self.entries(folder).map(drop);
+        }
+        // The names already told are passed over without a copy or a look
+        // at their files, so a folder of thousands costs one read of its
+        // list.
+        let mut unknown: Vec<(String, fs::FileType)> = {
+            let folders = self.folders();
+            let told = folders.get(folder).map(|names| &names.told);
+            fs::read_dir(folder)?
+                .flatten()
+                .filter_map(|item| {
+                    let disk = item.file_name();
+                    let disk = disk.to_str()?;
+                    let is_new =
+                        told.is_none_or(|told| !told.contains_key(disk)) && is_random_name(disk);
+                    is_new.then_some((disk.to_owned(), item.file_type().ok()?))
+                })
+                .collect()
+        };
+        unknown.sort_by(|one, other| one.0.cmp(&other.0));
+        let newcomers: Vec<Found> = unknown
+            .into_iter()
+            .filter_map(|(disk, kind)| Found::at(folder, disk, kind, &Names::default()))
+            .collect();
+        let names = self.names_of(&newcomers);
+        let mut folders = self.folders();
+        let known = folders.entry(folder.to_path_buf()).or_default();
+        for (entry, name) in newcomers.iter().zip(names) {
+            if let Some(name) = name {
+                known.take(entry, &name);
+            }
+        }
+        Ok(())
+    }
+
     /// The name sealed in the file at `file`, told from the file's start,
     /// so a large file costs no more than a small one.
     fn name_in(&self, file: &Path) -> io::Result<String> {
@@ -184,104 +309,38 @@ impl Layout for Sealed {
     /// name is listed.
     fn entries(&self, folder: &Path) -> io::Result<Vec<Listed>> {
         let before = self.folders().get(folder).cloned().unwrap_or_default();
-        let mut on_disk: Vec<(String, fs::FileType)> = fs::read_dir(folder)?
-            .flatten()
-            .filter_map(|item| {
-                let disk = item.file_name().to_str()?.to_owned();
-                is_random_name(&disk).then_some((disk, item.file_type().ok()?))
-            })
-            .collect();
-        on_disk.sort_by(|one, other| one.0.cmp(&other.0));
-
-        // What each entry's name is read from, and what that file looks
-        // like now.
-        let found: Vec<Found> = on_disk
+        let found: Vec<Found> = random_named(folder)?
             .into_iter()
-            .filter_map(|(disk, kind)| {
-                let path = folder.join(&disk);
-                let named_in = if kind.is_dir() {
-                    path.join(FOLDER_NAME_FILE)
-                } else if kind.is_file() {
-                    path.clone()
-                } else {
-                    return None;
-                };
-                let metadata = fs::symlink_metadata(&named_in).ok()?;
-                let stamp = metadata.is_file().then(|| Stamp::of(&metadata))?;
-                let name = before
-                    .told
-                    .get(&disk)
-                    .filter(|told| told.stamp == stamp)
-                    .map(|told| told.name.clone());
-                Some(Found {
-                    disk,
-                    kind,
-                    path,
-                    named_in,
-                    stamp,
-                    name,
-                })
-            })
+            .filter_map(|(disk, kind)| Found::at(folder, disk, kind, &before))
             .collect();
-        // Telling a name costs a key step, so the names not yet told are
-        // told on every core.
-        let untold: Vec<&Found> = found.iter().filter(|entry| entry.name.is_none()).collect();
-        let mut told = mapped(&untold, |entry| match self.name_in(&entry.named_in) {
-            Ok(name) => Some(name),
-            Err(error) => {
-                let disk = &entry.disk;
-                tracing::debug!(
-                    target: "pothi::vault",
-                    "the sealed entry {disk} is left out: {error}"
-                );
-                None
-            }
-        })
-        .into_iter();
-
         let mut names = Names::default();
         let mut listed = Vec::new();
-        for entry in &found {
-            let name = match &entry.name {
-                Some(name) => Some(name.clone()),
-                None => told.next().flatten(),
-            };
+        for (entry, name) in found.iter().zip(self.names_of(&found)) {
             let Some(name) = name else {
                 continue;
             };
-            if names.by_name.contains_key(&name) {
-                let disk = &entry.disk;
-                tracing::warn!(
-                    target: "pothi::vault",
-                    "the sealed entry {disk} has the name of another in its folder and is left out"
-                );
-                continue;
+            if names.take(entry, &name) {
+                listed.push(Listed {
+                    name,
+                    path: entry.path.clone(),
+                    kind: entry.kind,
+                });
             }
-            names.by_name.insert(name.clone(), entry.disk.clone());
-            names.told.insert(
-                entry.disk.clone(),
-                Told {
-                    stamp: entry.stamp,
-                    name: name.clone(),
-                },
-            );
-            listed.push(Listed {
-                name,
-                path: entry.path.clone(),
-                kind: entry.kind,
-            });
         }
         self.folders().insert(folder.to_path_buf(), names);
         Ok(listed)
     }
 
-    /// A name not among those told is looked for on disk once more before
-    /// it counts as free, since another program may have brought it.
+    /// A name not among those told is looked for among the entries that
+    /// came to the folder since, before it counts as free: another program
+    /// may have brought it. The names already told are trusted until the
+    /// folder is next listed, so a folder of many entries costs a new name
+    /// one read of its list.
     fn place(&self, folder: &Path, name: &str) -> io::Result<PathBuf> {
         if let Some(place) = self.known(folder, name) {
             return Ok(place);
         }
-        self.entries(folder)?;
+        self.tell_newcomers(folder)?;
         match self.known(folder, name) {
             Some(place) => Ok(place),
             None => Ok(folder.join(random_name()?)),
@@ -380,9 +439,29 @@ impl Layout for Sealed {
     }
 }
 
+/// The entries of `folder` named as this layout names them, each with its
+/// kind, by name: the order that decides which of two entries with one
+/// sealed name is listed.
+fn random_named(folder: &Path) -> io::Result<Vec<(String, fs::FileType)>> {
+    let mut on_disk: Vec<(String, fs::FileType)> = fs::read_dir(folder)?
+        .flatten()
+        .filter_map(|item| {
+            let disk = item.file_name().to_str()?.to_owned();
+            is_random_name(&disk).then_some((disk, item.file_type().ok()?))
+        })
+        .collect();
+    on_disk.sort_by(|one, other| one.0.cmp(&other.0));
+    Ok(on_disk)
+}
+
 /// Whether `name` has the form of an entry's random name.
 fn is_random_name(name: &str) -> bool {
-    name.len() == NAME_LENGTH && name.bytes().all(|byte| ALPHABET.contains(&byte))
+    // The letters and digits of `ALPHABET`, as ranges: this runs for every
+    // entry of every folder listed.
+    name.len() == NAME_LENGTH
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'))
 }
 
 /// A new random name for an entry, from the operating system's random
