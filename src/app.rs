@@ -11,6 +11,7 @@ use crate::app_command::{AppCommand, is_known};
 use crate::comparison::{Comparison, Row};
 use crate::config_file::Config;
 use crate::context_sections::{ContextSection, ContextSections};
+use crate::copied_secret::{self, CopiedSecret};
 use crate::destination::{Destination, destination};
 use crate::drag_label::drag_label;
 use crate::explorer::Explorer;
@@ -78,6 +79,10 @@ const AUTOSAVE_TICK: Duration = Duration::from_millis(500);
 /// long enough to lock (D56): the lock lands at most this long after its
 /// time.
 const IDLE_TICK: Duration = Duration::from_secs(20);
+
+/// How often a copied recovery key's time on the clipboard is checked
+/// (D70).
+const CLIPBOARD_TICK: Duration = Duration::from_secs(1);
 
 /// How many notes the warning about links a rename couldn't update names
 /// (D54); the rest are counted.
@@ -172,6 +177,14 @@ pub(crate) enum EncryptedVaultEvent {
     Password(PasswordEvent),
     /// The user has written the new vault's recovery key down.
     RecoveryKeyKept,
+    /// Put the recovery key that shows on the clipboard, for a short
+    /// while (D70).
+    CopyRecoveryKey,
+    /// The timer of a copied recovery key ticked at this moment.
+    ClipboardTick(Instant),
+    /// What the clipboard held once a copied recovery key's time was up,
+    /// `None` when no text could be read.
+    ClipboardRead(Option<SecretText>),
     /// Lock the encrypted vault that is open.
     Lock,
     /// The user pressed a key or a button at this moment, which keeps an
@@ -250,6 +263,11 @@ pub(crate) struct Pothi {
     /// The recovery key of the encrypted vault just made, until the user
     /// has written it down (D56).
     recovery_key: Option<SecretText>,
+    /// Whether the recovery key that shows was copied, so its dialog says
+    /// what happens to the clipboard (D70).
+    recovery_key_is_copied: bool,
+    /// The recovery key on the clipboard and when it comes off (D70).
+    copied_secret: CopiedSecret,
     /// The import under way or just over, with its questions and report
     /// (D66).
     import: ImportFlow,
@@ -491,6 +509,8 @@ impl cosmic::Application for Pothi {
             time_zone: TimeZone::system(),
             password_form: None,
             recovery_key: None,
+            recovery_key_is_copied: false,
+            copied_secret: CopiedSecret::default(),
             import: ImportFlow::default(),
             idle_lock: IdleLock::default(),
             stretching: Stretching::Full,
@@ -716,7 +736,7 @@ impl cosmic::Application for Pothi {
         // comes back once it is answered.
         if self.session.prompt().is_none() {
             if let Some(key) = &self.recovery_key {
-                return Some(recovery_key_dialog(key));
+                return Some(recovery_key_dialog(key, self.recovery_key_is_copied));
             }
             if let Some(form) = &self.password_form {
                 return Some(password_dialog(form));
@@ -766,6 +786,11 @@ impl cosmic::Application for Pothi {
                 event::listen_with(activity),
             ])
         });
+        // A copied recovery key counts down to leaving the clipboard (D70).
+        let clipboard = self.copied_secret.is_held().then(|| {
+            cosmic::iced::time::every(CLIPBOARD_TICK)
+                .map(|now| Message::EncryptedVault(EncryptedVaultEvent::ClipboardTick(now)))
+        });
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
@@ -777,7 +802,8 @@ impl cosmic::Application for Pothi {
             .chain(autosave)
             .chain(presses)
             .chain(pointer)
-            .chain(idle),
+            .chain(idle)
+            .chain(clipboard),
         )
     }
 
@@ -977,6 +1003,33 @@ impl Pothi {
             EncryptedVaultEvent::FolderChosen(None) => false,
             EncryptedVaultEvent::RecoveryKeyKept => {
                 self.recovery_key = None;
+                self.recovery_key_is_copied = false;
+                false
+            }
+            EncryptedVaultEvent::CopyRecoveryKey => {
+                let Some(key) = self.recovery_key.clone() else {
+                    return Task::none();
+                };
+                // The toolkit takes a plain string, which Pothi can't wipe.
+                let text = key.as_str().to_owned();
+                self.copied_secret.copied(key, Instant::now());
+                self.recovery_key_is_copied = true;
+                return clipboard::write(text);
+            }
+            EncryptedVaultEvent::ClipboardTick(now) => {
+                if self.copied_secret.is_due(now) {
+                    return clipboard::read().map(|text| {
+                        cosmic::Action::App(Message::EncryptedVault(
+                            EncryptedVaultEvent::ClipboardRead(text.map(SecretText::from)),
+                        ))
+                    });
+                }
+                false
+            }
+            EncryptedVaultEvent::ClipboardRead(text) => {
+                if self.copied_secret.checked(text.as_ref()) {
+                    return clipboard::write(String::new());
+                }
                 false
             }
             EncryptedVaultEvent::Activity(now) => {
@@ -2780,14 +2833,24 @@ fn password_dialog(form: &PasswordForm) -> Element<'_, Message> {
 }
 
 /// The recovery key of the vault just made, shown once for the user to
-/// write down (D56). Only its button closes it.
-fn recovery_key_dialog(key: &SecretText) -> Element<'_, Message> {
+/// write down or copy (D56, D70). Only "I have written it down" closes
+/// it; once the key `is_copied`, a line says when the clipboard is emptied
+/// and that a clipboard history keeps it.
+fn recovery_key_dialog(key: &SecretText, is_copied: bool) -> Element<'_, Message> {
+    let seconds = copied_secret::HOLD.as_secs();
+    let copied = is_copied.then(|| text::caption(fl!("recovery-key-copied", seconds = seconds)));
+    let shown = cosmic::iced::widget::column![text::monotext(key.as_str())]
+        .push_maybe(copied)
+        .spacing(8);
     widget::dialog()
         .title(fl!("recovery-key-title"))
         .body(fl!("recovery-key-body"))
-        .control(text::monotext(key.as_str()))
+        .control(shown)
         .primary_action(button::suggested(fl!("recovery-key-kept")).on_press(
             Message::EncryptedVault(EncryptedVaultEvent::RecoveryKeyKept),
+        ))
+        .secondary_action(button::standard(fl!("recovery-key-copy")).on_press(
+            Message::EncryptedVault(EncryptedVaultEvent::CopyRecoveryKey),
         ))
         .into()
 }

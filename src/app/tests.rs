@@ -3096,6 +3096,62 @@ fn holds(bytes: &[u8], wanted: &str) -> bool {
 }
 
 #[test]
+fn a_copied_recovery_key_leaves_the_clipboard_when_its_time_is_up() {
+    let home = TempDir::new().unwrap();
+    let mut pothi = start(None);
+    pothi.stretching = Stretching::Minimal;
+    let folder = Some(home.path().join("private"));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(folder)),
+    );
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    type_secret(&mut pothi, Field::Confirmation, "correct horse");
+    submit_password(&mut pothi);
+    let key = pothi.recovery_key.clone().expect("the key shows");
+    let event = |event| Message::EncryptedVault(event);
+    let seconds = copied_secret::HOLD.as_secs();
+    let notice = fl!("recovery-key-copied", seconds = seconds);
+
+    // Nothing counts down, and the dialog says nothing, before a copy.
+    let timers = subscription_sources(&pothi);
+    assert!(!dialog_shows(&pothi, &notice));
+    let copy = click_in_dialog(&pothi, &fl!("recovery-key-copy"));
+    assert!(matches!(
+        copy[..],
+        [Message::EncryptedVault(
+            EncryptedVaultEvent::CopyRecoveryKey
+        )]
+    ));
+    send(&mut pothi, event(EncryptedVaultEvent::CopyRecoveryKey));
+    assert!(dialog_shows(&pothi, &notice));
+    assert!(dialog_shows(&pothi, key.as_str()), "the key still shows");
+    assert_eq!(subscription_sources(&pothi), timers + 1);
+
+    // The count goes on after the dialog closes.
+    send(&mut pothi, event(EncryptedVaultEvent::RecoveryKeyKept));
+    assert!(pothi.dialog().is_none());
+    let soon = Instant::now() + copied_secret::HOLD / 2;
+    send(&mut pothi, event(EncryptedVaultEvent::ClipboardTick(soon)));
+    assert!(pothi.copied_secret.is_held());
+    let late = Instant::now() + copied_secret::HOLD;
+    // The clipboard read this starts answers only in a window: run here,
+    // it would wait for ever, so it is dropped unrun.
+    drop(pothi.update(event(EncryptedVaultEvent::ClipboardTick(late))));
+    assert_eq!(subscription_sources(&pothi), timers, "the timer is over");
+    // The clipboard still holds the key: it is emptied, once.
+    send(
+        &mut pothi,
+        event(EncryptedVaultEvent::ClipboardRead(Some(key.clone()))),
+    );
+    assert!(!pothi.copied_secret.checked(Some(&key)));
+
+    // With no key showing there is nothing to copy.
+    send(&mut pothi, event(EncryptedVaultEvent::CopyRecoveryKey));
+    assert!(!pothi.copied_secret.is_held());
+}
+
+#[test]
 fn a_new_encrypted_vault_is_made_shows_its_recovery_key_once_and_seals_its_notes() {
     let home = TempDir::new().unwrap();
     let folder = home.path().join("private");

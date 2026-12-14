@@ -178,6 +178,8 @@ problem-password-mismatch = The two passwords differ.
 recovery-key-title = Write down the recovery key
 recovery-key-body = If the password is forgotten, only this key opens the vault. Write it on paper and keep it away from this computer. It is shown this once.
 recovery-key-kept = I have written it down
+recovery-key-copy = Copy
+recovery-key-copied = Copied. Pothi empties the clipboard in { $seconds } seconds. A clipboard history keeps what it has seen: remove the key from it.
 
 ## Importing files into the vault (D66). $count counts files and folders,
 ## $name is a file's name and $path its place in the vault.

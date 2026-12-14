@@ -12,6 +12,7 @@ mod app_command;
 mod comparison;
 mod config_file;
 mod context_sections;
+mod copied_secret;
 mod destination;
 mod diagnostic_log;
 mod drag_label;
