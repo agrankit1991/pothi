@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-14 (password fields, the portal and a process closed to other programs).
+> - **Last updated:** 2026-12-14 (the file chooser for several files, a blocking task's one-message channel, checkboxes).
 
 ## Dependency
 
@@ -71,7 +71,10 @@ paths:
 - `text_input::focus(id)` and `text_input::select_all(id)` are tasks; give the field `.id(widget::Id::new(..))`. `widget::dropdown(labels, selected_index, on_selected)` takes owned labels as a `Vec<String>`.
 - Navigation bar: `nav_model()` returning `Some` shows it. `nav_bar::Model::insert()` chains `.text()`, `.icon(icon::from_name(..))`, `.indent(u16)`, `.data(T)` and `.activate()`; read back with `data::<T>(id)`, `iter()`, `active()`, `text(id)`, `indent(id)`.
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.
-- Folder picker (the `xdg-portal` feature): `cosmic::dialog::file_chooser::open::Dialog::new().title(..).open_folder().await`, then `response.url().to_file_path()`.
+- Folder picker (the `xdg-portal` feature): `cosmic::dialog::file_chooser::open::Dialog::new().title(..).open_folder().await`, then `response.url().to_file_path()`. Several files: `.open_files().await`, then `response.urls()`. The `Url` type is the `url` crate's, which libcosmic does not re-export, so code that names it needs `url` as its own dependency; converting inside the call avoids that.
+- **`task::blocking`'s channel holds one message.** A worker that reports progress sends it with `sender.try_send(..).ok()` (a count that finds the channel full is dropped) and sends its last message with `futures::executor::block_on(sender.send(..))`, which waits for room, so the end is never lost behind a count (`import_in_background` in `src/app.rs`).
+- **`fl!` needs a number whose type is known:** `count = *borrowed` or `count = A + 1` fails with "type annotations needed"; bind it first (`let count: usize = ..`).
+- Checkbox: `widget::checkbox(is_checked).label(text).on_toggle(|is_checked| message)`; a click on the label toggles it, so a test finds it by its label's text.
 - Shortcuts: `keyboard::listen()` yields only key events no widget captured.
 - **Long-running sources** (a file watch): `Subscription::run_with(data, builder)`, where `data: Hash` is the subscription's key and `builder` is a plain `fn(&D) -> impl Stream` (no captures; clone what it needs out of `data`). The runtime's tracker keeps a stream running while its key stays in `subscription()`'s result and cancels it when the key goes, which drops the stream. Build the stream with `cosmic::iced::stream::channel(size, async move |output| ..)`: values its future holds (a watcher) live exactly as long as the subscription. `cosmic::iced::futures` re-exports `futures` (`SinkExt`, `StreamExt`, `channel::mpsc`). In tests, `futures::executor::block_on(stream.next())` runs such a stream without the app.
 - **Named icons come only from the COSMIC icon theme.** `icon::from_name(..)` looks in the theme from the COSMIC config (`Cosmic` when there is none, as on Hyprland), then in `Cosmic`; it never tries the desktop's own theme (Adwaita, Papirus). Without the `cosmic-icon-theme` package the lookup returns `None` and icon-only buttons draw blank. Headless tests see the same; `icon::from_name(name).path()` shows what resolved. Checked 2026-12-13.

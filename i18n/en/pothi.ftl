@@ -178,3 +178,46 @@ problem-password-mismatch = The two passwords differ.
 recovery-key-title = Write down the recovery key
 recovery-key-body = If the password is forgotten, only this key opens the vault. Write it on paper and keep it away from this computer. It is shown this once.
 recovery-key-kept = I have written it down
+
+## Importing files into the vault (D66). $count counts files and folders,
+## $name is a file's name and $path its place in the vault.
+import-files = Import files
+import-folder = Import a folder
+choose-import-files = Choose notes and images to import
+choose-import-folder = Choose a folder to import
+importing = Importing
+importing-progress = { $count ->
+    [one] { $count } file or folder brought in so far.
+   *[other] { $count } files and folders brought in so far.
+}
+import-stop = Stop
+import-stopping = Stopping...
+import-clash-title = { $name } is already in the vault
+import-clash-body = The vault has { $path }. The file being imported can stay out, or come in beside it under a numbered name. Nothing is replaced.
+import-clash-leave-out = Leave it out
+import-clash-keep-both = Keep both
+import-clash-for-all = { $count ->
+    [one] Do the same for the 1 other
+   *[other] Do the same for the { $count } others
+}
+import-finished = Import finished
+import-stopped = Import stopped
+import-summary = Brought in: notes { $notes }, images { $images }, folders { $folders }.
+import-originals = The originals are where they were. Pothi did not change or delete them.
+import-originals-readable = The originals are where they were, not encrypted: other programs can still read them. Pothi did not change or delete them.
+import-left-out = { $count ->
+    [one] 1 was left out:
+   *[other] { $count } were left out:
+}
+import-left-out-line = { $source }: { $reason }
+import-and-more = and { $count } more
+import-reason-clash = a file of this name is already in the vault
+import-reason-hidden = hidden
+import-reason-link = a link
+import-reason-unsupported = neither a note nor an image
+import-reason-too-large = larger than 64 MiB
+import-reason-bad-name = its name can't be used in a vault
+import-reason-inside-vault = part of this vault's own folder
+import-reason-name-taken = its name is taken
+import-reason-failed = { $error }
+close = Close

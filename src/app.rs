@@ -18,6 +18,7 @@ use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
 use crate::idle_lock::IdleLock;
+use crate::import_flow::{self, ClashChoice, ImportFlow, Run, RunTicket, Stage};
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
@@ -53,7 +54,10 @@ use pothi_editor::{
 };
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
-use pothi_vault::{Entry, EntryKind, Stretching, Tree, Vault, VaultError, VaultPath};
+use pothi_vault::{
+    Clash, Entry, EntryKind, Import, ImportReport, LeftOutReason, Stretching, Tree, Vault,
+    VaultError, VaultPath,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,6 +125,31 @@ pub(crate) enum Opening {
     Refused,
     /// The folder did not open, and why.
     Failed(String),
+}
+
+/// What happens around an import of files into the vault (D66).
+#[derive(Debug, Clone)]
+pub(crate) enum ImportEvent {
+    /// Ask the user for notes and images to bring into the folder they
+    /// work in.
+    ChooseFiles,
+    /// Ask the user for a folder to bring into the folder they work in.
+    ChooseFolder,
+    /// What the user chose, to go into the vault folder named or the
+    /// vault's top level; nothing when they chose nothing.
+    Chosen(Option<VaultPath>, Vec<PathBuf>),
+    /// How many files and folders a run of copying has brought in so far.
+    Progress(RunTicket, usize),
+    /// A run of copying ended, with what it did.
+    Finished(RunTicket, ImportReport),
+    /// Stop the copying after the file it is on.
+    Stop,
+    /// Whether the next answer goes for every file still asked about.
+    ForAll(bool),
+    /// What to do with the file asked about, whose name is taken.
+    Choice(ClashChoice),
+    /// Close the report.
+    Close,
 }
 
 /// What happens around encrypted vaults (D56): making one, giving its
@@ -212,6 +241,9 @@ pub(crate) struct Pothi {
     /// The recovery key of the encrypted vault just made, until the user
     /// has written it down (D56).
     recovery_key: Option<SecretText>,
+    /// The import under way or just over, with its questions and report
+    /// (D66).
+    import: ImportFlow,
     /// When an encrypted vault left alone locks (D56).
     idle_lock: IdleLock,
     /// How hard a new password is made to guess. Tests lower it, since the
@@ -227,6 +259,10 @@ pub(crate) enum EntryAction {
     NewNote,
     /// A new folder in the folder, or beside the note.
     NewFolder,
+    /// Bring notes and images from outside into the folder (D66).
+    ImportFiles,
+    /// Bring a folder from outside into the folder (D66).
+    ImportFolder,
     /// Rename or move the entry.
     Rename,
     /// Move the entry to the trash.
@@ -337,6 +373,8 @@ pub(crate) enum Message {
     /// Something to do with making, unlocking or locking an encrypted
     /// vault (D56).
     EncryptedVault(EncryptedVaultEvent),
+    /// Something to do with importing files into the vault (D66).
+    Import(ImportEvent),
     /// A listing of the vault arrived, or why it failed.
     Scanned(ScanTicket, Result<Tree, String>),
     /// An index of the vault arrived, read alongside the listing with the
@@ -443,6 +481,7 @@ impl cosmic::Application for Pothi {
             time_zone: TimeZone::system(),
             password_form: None,
             recovery_key: None,
+            import: ImportFlow::default(),
             idle_lock: IdleLock::default(),
             stretching: Stretching::Full,
         };
@@ -479,6 +518,12 @@ impl cosmic::Application for Pothi {
             .on_press_maybe(has_vault.then_some(Message::NewFolder));
         let find = button::icon(icon::from_name("system-search-symbolic"))
             .on_press_maybe(has_vault.then_some(Message::OpenSwitcher));
+        // One import runs at a time.
+        let can_import = has_vault && !self.import.is_active();
+        let import_files = button::icon(icon::from_name("insert-object-symbolic"))
+            .on_press_maybe(can_import.then_some(Message::Import(ImportEvent::ChooseFiles)));
+        let import_folder = button::icon(icon::from_name("folder-download-symbolic"))
+            .on_press_maybe(can_import.then_some(Message::Import(ImportEvent::ChooseFolder)));
         let mut buttons = vec![
             with_tooltip(back, self.hint(fl!("go-back"), AppCommand::GoBack)),
             with_tooltip(forward, self.hint(fl!("go-forward"), AppCommand::GoForward)),
@@ -493,6 +538,14 @@ impl cosmic::Application for Pothi {
                 self.hint(fl!("new-folder"), AppCommand::NewFolder),
             ),
             with_tooltip(find, self.hint(fl!("find-note"), AppCommand::OpenSwitcher)),
+            with_tooltip(
+                import_files,
+                self.hint(fl!("import-files"), AppCommand::ImportFiles),
+            ),
+            with_tooltip(
+                import_folder,
+                self.hint(fl!("import-folder"), AppCommand::ImportFolder),
+            ),
         ];
         // Only an encrypted vault locks.
         if self.has_encrypted_vault() {
@@ -634,6 +687,11 @@ impl cosmic::Application for Pothi {
             self.update(Message::EncryptedVault(EncryptedVaultEvent::Password(
                 PasswordEvent::Cancel,
             )))
+        } else if self.import.is_active() {
+            // Only a report closes; copying stops by its button, and a
+            // question waits for its answer.
+            self.import.close();
+            Task::none()
         } else if self.form.is_some() {
             self.update(Message::FormCancel)
         } else {
@@ -651,6 +709,9 @@ impl cosmic::Application for Pothi {
             }
             if let Some(form) = &self.password_form {
                 return Some(password_dialog(form));
+            }
+            if let Some(stage) = self.import.stage() {
+                return Some(import_dialog(&stage, self.has_encrypted_vault()));
             }
         }
         match (self.session.prompt(), &self.form, &self.switcher) {
@@ -850,6 +911,7 @@ impl Pothi {
             }
             Message::VaultOpened(ticket, opening) => return self.vault_opened(ticket, opening),
             Message::EncryptedVault(event) => return self.encrypted_vault_event(event),
+            Message::Import(event) => return self.import_event(event),
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
                 self.session.dismiss_error();
@@ -1065,6 +1127,70 @@ impl Pothi {
         Task::none()
     }
 
+    /// Carries out one step of an import (D66): asking what to bring in,
+    /// copying it in the background, the questions about files whose
+    /// names are taken, and the report. A run that copies counts as the
+    /// vault being used, so an encrypted vault never locks under it.
+    fn import_event(&mut self, event: ImportEvent) -> Task<Message> {
+        match event {
+            ImportEvent::ChooseFiles => {
+                let into = self.explorer.working_folder(self.session.note());
+                return self.ask_what_to_import(Wanted::Files, into);
+            }
+            ImportEvent::ChooseFolder => {
+                let into = self.explorer.working_folder(self.session.note());
+                return self.ask_what_to_import(Wanted::Folder, into);
+            }
+            ImportEvent::Chosen(into, sources) => {
+                let run = (!sources.is_empty())
+                    .then(|| self.vault.clone())
+                    .flatten()
+                    .and_then(|vault| Some((vault, self.import.start()?)));
+                if let Some((vault, run)) = run {
+                    return import_in_background(Import::of(vault, sources, into.as_ref()), run);
+                }
+            }
+            ImportEvent::Progress(ticket, so_far) => {
+                if self.import.progress(ticket, so_far) {
+                    self.idle_lock.active(Instant::now());
+                }
+            }
+            ImportEvent::Finished(ticket, report) => {
+                if self.import.finish(ticket, report) {
+                    self.idle_lock.active(Instant::now());
+                    return self.rescan();
+                }
+            }
+            ImportEvent::Stop => self.import.stop(),
+            ImportEvent::ForAll(for_all) => self.import.set_for_all(for_all),
+            ImportEvent::Choice(choice) => {
+                let kept = self.import.choose(choice).zip(self.vault.clone());
+                if let Some(((run, kept), vault)) = kept {
+                    return import_in_background(Import::beside(vault, kept), run);
+                }
+            }
+            ImportEvent::Close => self.import.close(),
+        }
+        Task::none()
+    }
+
+    /// Asks the user which files, or which folder, to bring into the vault
+    /// folder `into` (the vault's top level for `None`); the answer arrives
+    /// as [`ImportEvent::Chosen`]. Nothing is asked without a vault, or
+    /// while another import is under way.
+    fn ask_what_to_import(&self, wanted: Wanted, into: Option<VaultPath>) -> Task<Message> {
+        if self.vault.is_none() || self.import.is_active() {
+            return Task::none();
+        }
+        let title = match wanted {
+            Wanted::Files => fl!("choose-import-files"),
+            Wanted::Folder => fl!("choose-import-folder"),
+        };
+        choose(title, wanted, move |sources| {
+            Message::Import(ImportEvent::Chosen(into, sources))
+        })
+    }
+
     /// Forgets the open vault and everything read from it: its key, its
     /// listing and index, and what the panels and dialogs hold about its
     /// notes. The session starts over on its own.
@@ -1081,6 +1207,7 @@ impl Pothi {
         self.images.forget();
         self.outline = NoteOutline::default();
         self.reveal = None;
+        self.import.abandon();
     }
 
     /// Locks the encrypted vault (D56), once the session has saved the open
@@ -1282,6 +1409,12 @@ impl Pothi {
         let form = match action {
             EntryAction::NewNote => FileForm::new_note(file_form::folder_for_new(&entry)),
             EntryAction::NewFolder => FileForm::new_folder(file_form::folder_for_new(&entry)),
+            EntryAction::ImportFiles => {
+                return self.ask_what_to_import(Wanted::Files, file_form::folder_for_new(&entry));
+            }
+            EntryAction::ImportFolder => {
+                return self.ask_what_to_import(Wanted::Folder, file_form::folder_for_new(&entry));
+            }
             EntryAction::Rename => FileForm::rename(entry),
             EntryAction::Trash => FileForm::trash(entry),
             EntryAction::ShowInFolder => {
@@ -1724,6 +1857,8 @@ impl Pothi {
             AppCommand::OpenVault => Message::ChooseFolder,
             AppCommand::NewEncryptedVault => Message::EncryptedVault(EncryptedVaultEvent::New),
             AppCommand::LockVault => Message::EncryptedVault(EncryptedVaultEvent::Lock),
+            AppCommand::ImportFiles => Message::Import(ImportEvent::ChooseFiles),
+            AppCommand::ImportFolder => Message::Import(ImportEvent::ChooseFolder),
             AppCommand::OpenSwitcher => Message::OpenSwitcher,
             AppCommand::ToggleContextPanel => Message::ShowContext(!self.core.show_context()),
             AppCommand::GoBack => Message::Go(Direction::Back),
@@ -2083,18 +2218,68 @@ impl Pothi {
 /// cancelled. Pothi's memory is open to the portal for as long as the
 /// chooser shows (`private_memory`).
 fn choose_folder(title: String, chosen: fn(Option<PathBuf>) -> Message) -> Task<Message> {
+    choose(title, Wanted::Folder, move |folders| {
+        chosen(folders.into_iter().next())
+    })
+}
+
+/// What the desktop's chooser is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// One folder.
+    Folder,
+    /// Any number of files.
+    Files,
+}
+
+/// Asks the desktop's chooser, titled `title`, for what is `wanted`;
+/// `chosen` makes the message from the paths picked, none when the user
+/// chose nothing. Pothi's memory is open to the portal for as long as the
+/// chooser shows (`private_memory`).
+fn choose(
+    title: String,
+    wanted: Wanted,
+    chosen: impl FnOnce(Vec<PathBuf>) -> Message + Send + 'static,
+) -> Task<Message> {
     cosmic::task::future(async move {
         let _portal = private_memory::open_for_portal();
-        let response = cosmic::dialog::file_chooser::open::Dialog::new()
-            .title(title)
-            .open_folder()
-            .await;
+        let dialog = cosmic::dialog::file_chooser::open::Dialog::new().title(title);
+        let urls = match wanted {
+            Wanted::Folder => dialog
+                .open_folder()
+                .await
+                .map(|response| vec![response.url().clone()]),
+            Wanted::Files => dialog
+                .open_files()
+                .await
+                .map(|response| response.urls().to_vec()),
+        };
         chosen(
-            response
-                .ok()
-                .and_then(|response| response.url().to_file_path().ok()),
+            urls.unwrap_or_default()
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .collect(),
         )
     })
+}
+
+/// Copies what `import` holds off the UI thread, as the run `run` names:
+/// how far it is arrives as [`ImportEvent::Progress`] and its end as
+/// [`ImportEvent::Finished`].
+fn import_in_background(import: Import, run: Run) -> Task<Message> {
+    cosmic::iced::runtime::task::blocking(move |mut sender| {
+        let report = import_flow::copy(import, &run.stop, |so_far| {
+            // A count that finds the channel full is dropped: a newer one
+            // follows.
+            let progress = ImportEvent::Progress(run.ticket, so_far);
+            sender.try_send(Message::Import(progress)).ok();
+        });
+        // The end must arrive, so it waits for room in the channel. The
+        // receiver is gone only when Pothi is closing.
+        let end = Message::Import(ImportEvent::Finished(run.ticket, report));
+        cosmic::iced::futures::executor::block_on(sender.send(end)).ok();
+    })
+    .map(cosmic::Action::App)
 }
 
 /// Asks the desktop to show `path` selected in its folder, in the file
@@ -2326,6 +2511,16 @@ fn entry_menu(kind: EntryKind, is_encrypted: bool) -> Vec<menu::Tree<cosmic::Act
             None,
             EntryAction::NewFolder,
         ));
+        items.push(menu::Item::Button(
+            fl!("import-files"),
+            None,
+            EntryAction::ImportFiles,
+        ));
+        items.push(menu::Item::Button(
+            fl!("import-folder"),
+            None,
+            EntryAction::ImportFolder,
+        ));
         items.push(menu::Item::Divider);
     }
     if !is_encrypted {
@@ -2554,6 +2749,145 @@ fn recovery_key_dialog(key: &SecretText) -> Element<'_, Message> {
             Message::EncryptedVault(EncryptedVaultEvent::RecoveryKeyKept),
         ))
         .into()
+}
+
+/// How many left-out files an import's report names; the rest are counted.
+const LEFT_OUT_SHOWN: usize = 8;
+
+/// The dialog of an import under way or just over (D66): how far the
+/// copying is, the question about a file whose name is taken, or the
+/// report. `is_encrypted` says whether the vault is, so the report can say
+/// that the originals stay readable.
+fn import_dialog<'a>(stage: &Stage<'_>, is_encrypted: bool) -> Element<'a, Message> {
+    match stage {
+        Stage::Copying {
+            brought_in,
+            is_stopping,
+        } => import_copying_dialog(*brought_in, *is_stopping),
+        Stage::Asking {
+            clash,
+            others,
+            is_for_all,
+        } => import_clash_dialog(clash, *others, *is_for_all),
+        Stage::Finished {
+            report,
+            was_stopped,
+        } => import_report_dialog(report, *was_stopped, is_encrypted),
+    }
+}
+
+/// Tells how many files and folders an import has brought in so far, with
+/// a button that stops it; the button waits once the run `is_stopping`.
+fn import_copying_dialog<'a>(brought_in: usize, is_stopping: bool) -> Element<'a, Message> {
+    let stop = if is_stopping {
+        button::standard(fl!("import-stopping"))
+    } else {
+        button::standard(fl!("import-stop")).on_press(Message::Import(ImportEvent::Stop))
+    };
+    widget::dialog()
+        .title(fl!("importing"))
+        .body(fl!("importing-progress", count = brought_in))
+        .primary_action(stop)
+        .into()
+}
+
+/// Asks whether the file of `clash`, whose name the vault has, stays out
+/// or comes in beside the other; with `others` still to ask about, a
+/// checkbox lets the answer go for them all.
+fn import_clash_dialog<'a>(clash: &Clash, others: usize, is_for_all: bool) -> Element<'a, Message> {
+    let choice = |choice| Message::Import(ImportEvent::Choice(choice));
+    let mut dialog = widget::dialog()
+        .title(fl!("import-clash-title", name = clash.path.name()))
+        .body(fl!("import-clash-body", path = clash.path.as_str()))
+        .primary_action(
+            button::suggested(fl!("import-clash-keep-both"))
+                .on_press(choice(ClashChoice::KeepBoth)),
+        )
+        .secondary_action(
+            button::standard(fl!("import-clash-leave-out")).on_press(choice(ClashChoice::LeaveOut)),
+        );
+    if others > 0 {
+        dialog = dialog.control(
+            widget::checkbox(is_for_all)
+                .label(fl!("import-clash-for-all", count = others))
+                .on_toggle(|for_all| Message::Import(ImportEvent::ForAll(for_all))),
+        );
+    }
+    dialog.into()
+}
+
+/// Tells what an import did: what came in, that the originals remain
+/// (readable by other programs, when the vault `is_encrypted`), and the
+/// first files left out with the reason for each.
+fn import_report_dialog<'a>(
+    report: &ImportReport,
+    was_stopped: bool,
+    is_encrypted: bool,
+) -> Element<'a, Message> {
+    let title = if was_stopped {
+        fl!("import-stopped")
+    } else {
+        fl!("import-finished")
+    };
+    let originals = if is_encrypted {
+        fl!("import-originals-readable")
+    } else {
+        fl!("import-originals")
+    };
+    let mut lines = cosmic::iced::widget::Column::new()
+        .spacing(4)
+        .push(text::body(originals));
+    let left_out = report.clashes.len() + report.left_out_count;
+    if left_out > 0 {
+        lines = lines.push(text::body(fl!("import-left-out", count = left_out)));
+        let clashes = report
+            .clashes
+            .iter()
+            .map(|clash| (&clash.source, fl!("import-reason-clash")));
+        let others = report
+            .left_out
+            .iter()
+            .map(|entry| (&entry.source, left_out_reason(&entry.reason)));
+        for (source, reason) in clashes.chain(others).take(LEFT_OUT_SHOWN) {
+            let source = source.display().to_string();
+            lines = lines.push(text::caption(fl!(
+                "import-left-out-line",
+                source = source,
+                reason = reason
+            )));
+        }
+        if left_out > LEFT_OUT_SHOWN {
+            let more = left_out - LEFT_OUT_SHOWN;
+            lines = lines.push(text::caption(fl!("import-and-more", count = more)));
+        }
+    }
+    widget::dialog()
+        .title(title)
+        .body(fl!(
+            "import-summary",
+            notes = report.notes,
+            images = report.images,
+            folders = report.folders
+        ))
+        .control(lines)
+        .primary_action(
+            button::suggested(fl!("close")).on_press(Message::Import(ImportEvent::Close)),
+        )
+        .into()
+}
+
+/// Why an import left a file or folder out, in the user's language.
+fn left_out_reason(reason: &LeftOutReason) -> String {
+    match reason {
+        LeftOutReason::Hidden => fl!("import-reason-hidden"),
+        LeftOutReason::Link => fl!("import-reason-link"),
+        LeftOutReason::Unsupported => fl!("import-reason-unsupported"),
+        LeftOutReason::TooLarge => fl!("import-reason-too-large"),
+        LeftOutReason::BadName => fl!("import-reason-bad-name"),
+        LeftOutReason::InsideVault => fl!("import-reason-inside-vault"),
+        LeftOutReason::NameTaken => fl!("import-reason-name-taken"),
+        LeftOutReason::Failed(error) => fl!("import-reason-failed", error = error.as_str()),
+    }
 }
 
 /// The file dialog's name field, named so it can take the focus.

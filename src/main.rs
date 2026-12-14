@@ -23,6 +23,7 @@ mod fuzzy_match;
 mod i18n;
 mod idle_lock;
 mod image_decoding;
+mod import_flow;
 mod link_suggestions;
 mod link_update;
 mod navigation_history;

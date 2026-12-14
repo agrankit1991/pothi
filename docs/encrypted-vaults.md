@@ -117,7 +117,7 @@ Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sourc
 
 ## Not built yet
 
-1. **Storage on the tree layout (D62):** built, see above. Existing notes, images and folders come in through an import (D66): built in the vault crate on 2026-12-14, the app's commands for it being built.
+1. **Storage on the tree layout (D62):** built, see above. Existing notes, images and folders come in through an import (D66): built on 2026-12-14 in the vault crate and the app, not yet tried in a real window. Its report says that the originals stay where they were, not encrypted and readable by other programs.
 2. **The app, locking, memory, and the privacy of Pothi's own files:** built, D65, see above.
 3. **Changing a vault's password** while it is open (today a new password is set only through the recovery key).
 4. **Wiping freed memory** (note text, the toolkit's copy of typed text): needs an allocator that zeroes on free, not chosen.

@@ -197,7 +197,9 @@ const NEW_VAULT: usize = 3;
 const NEW_NOTE: usize = 4;
 const NEW_FOLDER: usize = 5;
 const FIND_NOTE: usize = 6;
-const LOCK: usize = 7;
+const IMPORT_FILES: usize = 7;
+const IMPORT_FOLDER: usize = 8;
+const LOCK: usize = 9;
 
 fn click_button(buttons: Vec<Element<'_, Message>>, index: usize) -> Vec<Message> {
     let button = buttons.into_iter().nth(index).expect("the button exists");
@@ -1646,6 +1648,8 @@ fn every_app_command_has_its_message() {
             "ChooseFolder",
             "EncryptedVault(New)",
             "EncryptedVault(Lock)",
+            "Import(ChooseFiles)",
+            "Import(ChooseFolder)",
             "OpenSwitcher",
             "ShowContext(true)",
             "Go(Back)",
@@ -3470,4 +3474,388 @@ fn asking_for_a_folder_changes_nothing_until_one_is_chosen() {
     drop(pothi.update(Message::EncryptedVault(EncryptedVaultEvent::New)));
     assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
     assert!(pothi.password_form.is_none() && pothi.vault.is_some());
+}
+
+/// A folder outside any vault holding `Idea.md` ("an idea"), `plan.md`
+/// ("incoming plan"), and `album` with `photo.png`, `paper.pdf` and
+/// `old.md`; with its real path.
+fn outside() -> (TempDir, PathBuf) {
+    let home = TempDir::new().unwrap();
+    let folder = fs::canonicalize(home.path()).unwrap().join("outside");
+    fs::create_dir_all(folder.join("album")).unwrap();
+    fs::write(folder.join("Idea.md"), "an idea").unwrap();
+    fs::write(folder.join("plan.md"), "incoming plan").unwrap();
+    fs::write(folder.join("album/photo.png"), "png bytes").unwrap();
+    fs::write(folder.join("album/paper.pdf"), "pdf").unwrap();
+    fs::write(folder.join("album/old.md"), "incoming old").unwrap();
+    (home, folder)
+}
+
+/// Brings `sources` into the vault folder `into`, as the chooser's answer
+/// does, and lets the copying finish.
+fn import(pothi: &mut Pothi, into: Option<&str>, sources: Vec<PathBuf>) {
+    let into = into.map(|folder| VaultPath::new(folder).unwrap());
+    let task = pothi.update(Message::Import(ImportEvent::Chosen(into, sources)));
+    drive(pothi, task);
+}
+
+/// Every entry the file tree lists, in its order.
+fn listed_paths(pothi: &Pothi) -> Vec<String> {
+    let entries = pothi.explorer.tree().entries();
+    entries.iter().map(|entry| entry.path.to_string()).collect()
+}
+
+/// Answers the question about the file whose name is taken, through the
+/// dialog's button `label`, and lets what follows finish.
+fn answer_clash(pothi: &mut Pothi, label: &str) {
+    for message in click_in_dialog(pothi, label) {
+        let task = pothi.update(message);
+        drive(pothi, task);
+    }
+}
+
+#[test]
+fn an_import_brings_files_and_a_folder_in_and_reports_what_it_did() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    assert!(matches!(
+        click_button(pothi.header_start(), IMPORT_FILES)[..],
+        [Message::Import(ImportEvent::ChooseFiles)]
+    ));
+    assert!(matches!(
+        click_button(pothi.header_start(), IMPORT_FOLDER)[..],
+        [Message::Import(ImportEvent::ChooseFolder)]
+    ));
+
+    import(
+        &mut pothi,
+        Some("projects"),
+        vec![outside.join("Idea.md"), outside.join("album")],
+    );
+
+    assert_eq!(
+        listed_paths(&pothi),
+        [
+            "projects",
+            "projects/album",
+            "projects/album/old.md",
+            "projects/album/photo.png",
+            "projects/Idea.md",
+            "projects/old.md",
+            "plan.md",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/Idea.md")).unwrap(),
+        "an idea"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("Idea.md")).unwrap(),
+        "an idea"
+    );
+    assert!(dialog_shows(&pothi, &fl!("import-finished")));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-summary", notes = 2, images = 1, folders = 1)
+    ));
+    assert!(dialog_shows(&pothi, &fl!("import-originals")));
+    assert!(dialog_shows(&pothi, &fl!("import-left-out", count = 1)));
+    let paper = outside.join("album/paper.pdf").display().to_string();
+    assert!(dialog_shows(
+        &pothi,
+        &fl!(
+            "import-left-out-line",
+            source = paper,
+            reason = fl!("import-reason-unsupported")
+        )
+    ));
+    // One import at a time: the buttons wait for the report to close.
+    assert!(click_button(pothi.header_start(), IMPORT_FILES).is_empty());
+    drop(pothi.update(Message::Import(ImportEvent::ChooseFolder)));
+
+    answer_clash(&mut pothi, &fl!("close"));
+    assert!(pothi.dialog().is_none());
+    assert!(!pothi.import.is_active());
+}
+
+#[test]
+fn files_whose_names_are_taken_are_asked_about_at_the_end_and_kept_beside_or_left_out() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    fs::write(outside.join("album/old.md"), "incoming old").unwrap();
+    fs::rename(outside.join("album"), outside.join("projects")).unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+
+    import(
+        &mut pothi,
+        None,
+        vec![outside.join("plan.md"), outside.join("projects")],
+    );
+
+    // Everything else is in; the two clashes wait for their answers.
+    assert!(listed_paths(&pothi).contains(&"projects/photo.png".to_owned()));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-clash-title", name = "plan.md")
+    ));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-clash-body", path = "plan.md")
+    ));
+    // Escape answers nothing.
+    let escaped = pothi.on_escape();
+    drive(&mut pothi, escaped);
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-clash-title", name = "plan.md")
+    ));
+
+    answer_clash(&mut pothi, &fl!("import-clash-keep-both"));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-clash-title", name = "old.md")
+    ));
+    answer_clash(&mut pothi, &fl!("import-clash-leave-out"));
+
+    assert!(dialog_shows(&pothi, &fl!("import-finished")));
+    assert!(listed_paths(&pothi).contains(&"plan 1.md".to_owned()));
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan.md")).unwrap(),
+        "plan"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("plan 1.md")).unwrap(),
+        "incoming plan"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old"
+    );
+    let old = outside.join("projects/old.md").display().to_string();
+    assert!(dialog_shows(
+        &pothi,
+        &fl!(
+            "import-left-out-line",
+            source = old,
+            reason = fl!("import-reason-clash")
+        )
+    ));
+    // Escape closes a report.
+    let escaped = pothi.on_escape();
+    drive(&mut pothi, escaped);
+    assert!(pothi.dialog().is_none());
+}
+
+#[test]
+fn one_answer_can_go_for_every_file_whose_name_is_taken() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    fs::rename(outside.join("album"), outside.join("projects")).unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    import(
+        &mut pothi,
+        None,
+        vec![outside.join("plan.md"), outside.join("projects")],
+    );
+    let before = listed_paths(&pothi);
+
+    answer_clash(&mut pothi, &fl!("import-clash-for-all", count = 1));
+    answer_clash(&mut pothi, &fl!("import-clash-leave-out"));
+
+    assert!(dialog_shows(&pothi, &fl!("import-finished")));
+    assert!(dialog_shows(&pothi, &fl!("import-left-out", count = 3)));
+    assert_eq!(listed_paths(&pothi), before);
+}
+
+#[test]
+fn an_import_shows_how_far_it_is_and_stops_when_asked() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+
+    let copying = pothi.update(Message::Import(ImportEvent::Chosen(
+        None,
+        vec![outside.join("Idea.md")],
+    )));
+    assert!(dialog_shows(&pothi, &fl!("importing")));
+    assert!(dialog_shows(&pothi, &fl!("importing-progress", count = 0)));
+    let stop = click_in_dialog(&pothi, &fl!("import-stop"));
+    assert!(matches!(stop[..], [Message::Import(ImportEvent::Stop)]));
+    drop(pothi.update(Message::Import(ImportEvent::Stop)));
+    // The button waits with the run.
+    assert!(click_in_dialog(&pothi, &fl!("import-stopping")).is_empty());
+    drive(&mut pothi, copying);
+
+    assert!(dialog_shows(&pothi, &fl!("import-stopped")));
+    drop(pothi.update(Message::Import(ImportEvent::Close)));
+
+    // A run's count shows as it arrives; another run's is ignored.
+    let run = pothi.import.start().unwrap();
+    drop(pothi.update(Message::Import(ImportEvent::Progress(run.ticket, 5))));
+    assert!(dialog_shows(&pothi, &fl!("importing-progress", count = 5)));
+    let done = pothi.update(Message::Import(ImportEvent::Finished(
+        run.ticket,
+        ImportReport::default(),
+    )));
+    drive(&mut pothi, done);
+    assert!(dialog_shows(&pothi, &fl!("import-finished")));
+    let late = pothi.update(Message::Import(ImportEvent::Finished(
+        run.ticket,
+        ImportReport::default(),
+    )));
+    drive(&mut pothi, late);
+    drop(pothi.update(Message::Import(ImportEvent::Progress(run.ticket, 9))));
+    assert!(dialog_shows(&pothi, &fl!("import-finished")));
+}
+
+#[test]
+fn an_encrypted_vault_takes_an_import_and_locking_gives_one_up() {
+    let (_home, folder, _key) = encrypted_notes();
+    let (_other, outside) = outside();
+    let mut pothi = unlocked(&folder);
+
+    import(&mut pothi, None, vec![outside.join("album")]);
+
+    assert_eq!(
+        listed_paths(&pothi),
+        ["album", "album/old.md", "album/photo.png", "Diary.md"]
+    );
+    assert!(dialog_shows(&pothi, &fl!("import-originals-readable")));
+    for (file, bytes) in files_under(&folder) {
+        let shown = file.display();
+        assert!(
+            !holds(&bytes, "incoming old") && !holds(&bytes, "photo.png"),
+            "{shown}"
+        );
+    }
+    drop(pothi.update(Message::Import(ImportEvent::Close)));
+
+    // Locked while a run copies: the run's end changes nothing.
+    let copying = pothi.update(Message::Import(ImportEvent::Chosen(
+        None,
+        vec![outside.join("Idea.md")],
+    )));
+    let lock = pothi.update(Message::EncryptedVault(EncryptedVaultEvent::Lock));
+    drive(&mut pothi, lock);
+    drive(&mut pothi, copying);
+    assert!(!pothi.import.is_active());
+    assert!(pothi.vault.is_none());
+    assert!(dialog_shows(&pothi, &fl!("unlock-body")));
+}
+
+#[test]
+fn asking_what_to_import_changes_nothing_until_something_is_chosen() {
+    let (_home, outside) = outside();
+    // Without a vault there is nowhere to import into.
+    let mut pothi = start(None);
+    drop(pothi.update(Message::Import(ImportEvent::ChooseFiles)));
+    import(&mut pothi, None, vec![outside.join("Idea.md")]);
+    assert!(!pothi.import.is_active());
+
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    // A portal call runs nothing until the runtime polls it, so the tasks
+    // are dropped unrun and no chooser opens.
+    drop(pothi.update(Message::Import(ImportEvent::ChooseFiles)));
+    drop(pothi.update(Message::Import(ImportEvent::ChooseFolder)));
+    pothi.menu_entry = Some(Entry {
+        path: VaultPath::new("projects").unwrap(),
+        kind: EntryKind::Folder,
+    });
+    drop(pothi.update(Message::Entry(EntryAction::ImportFiles)));
+    drop(pothi.update(Message::Entry(EntryAction::ImportFolder)));
+    // Choosing nothing imports nothing, and no answer is waited for.
+    import(&mut pothi, None, Vec::new());
+    drop(pothi.update(Message::Import(ImportEvent::Choice(ClashChoice::KeepBoth))));
+    assert!(!pothi.import.is_active());
+    assert!(pothi.dialog().is_none());
+    assert_eq!(
+        listed_paths(&pothi),
+        ["projects", "projects/old.md", "plan.md"]
+    );
+}
+
+#[test]
+fn a_report_names_some_of_what_was_left_out_and_counts_the_rest() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    for number in 0..LEFT_OUT_SHOWN + 3 {
+        fs::write(outside.join(format!("album/{number}.pdf")), "").unwrap();
+    }
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+
+    import(&mut pothi, None, vec![outside.join("album")]);
+
+    let left_out: usize = LEFT_OUT_SHOWN + 4;
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-left-out", count = left_out)
+    ));
+    assert!(dialog_shows(&pothi, &fl!("import-and-more", count = 4)));
+
+    let reasons = [
+        LeftOutReason::Hidden,
+        LeftOutReason::Link,
+        LeftOutReason::Unsupported,
+        LeftOutReason::TooLarge,
+        LeftOutReason::BadName,
+        LeftOutReason::InsideVault,
+        LeftOutReason::NameTaken,
+        LeftOutReason::Failed("no permission".to_owned()),
+    ];
+    let mut told: Vec<String> = reasons.iter().map(left_out_reason).collect();
+    assert!(told[7].contains("no permission"));
+    told.sort();
+    told.dedup();
+    assert_eq!(told.len(), reasons.len());
+}
+
+#[test]
+fn messages_that_arrive_with_nothing_to_act_on_change_nothing() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+
+    // A file dialog's fields report after it closed, and the pointer moves
+    // over the tree with nothing pressed.
+    send(&mut pothi, Message::FormName("late".into()));
+    send(&mut pothi, Message::FormFolder(1));
+    send(&mut pothi, Message::TreeDrag(TreeDrag::Moved(10.0, 10.0)));
+
+    assert!(pothi.form.is_none() && pothi.file_drag.is_none());
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+}
+
+#[test]
+fn a_click_on_an_image_in_the_tree_keeps_the_open_note() {
+    let folder = notes();
+    fs::write(folder.path().join("photo.png"), "png bytes").unwrap();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let image = entry_named(&pothi, "photo.png");
+
+    send(&mut pothi, Message::EntryClicked(image));
+
+    assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
+    assert_eq!(pothi.session.document().text(), "plan");
+}
+
+#[test]
+fn closing_the_password_dialog_while_a_vault_unlocks_gives_the_unlocking_up() {
+    let (_home, folder, _key) = encrypted_notes();
+    let mut pothi = start(Some(folder));
+    pothi.stretching = Stretching::Minimal;
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    let unlocking = pothi.update(Message::EncryptedVault(EncryptedVaultEvent::Password(
+        PasswordEvent::Submit,
+    )));
+
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::Cancel)),
+    );
+    drive(&mut pothi, unlocking);
+
+    assert!(pothi.password_form.is_none());
+    assert!(!pothi.has_encrypted_vault() && pothi.vault.is_none());
+    assert_eq!(pothi.session.document().text(), WELCOME);
 }
