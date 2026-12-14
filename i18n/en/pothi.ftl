@@ -185,6 +185,12 @@ import-files = Import files
 import-folder = Import a folder
 choose-import-files = Choose notes and images to import
 choose-import-folder = Choose a folder to import
+import-confirm-title = Import into the vault
+import-confirm-one = { $name } will be copied into this folder of the vault:
+import-confirm-several = { $count } chosen files will be copied into this folder of the vault:
+import-confirm = Import
+import-folder-gone = That folder is no longer in the vault. Pick another.
+import-into = Into: { $folder }
 importing = Importing
 importing-progress = { $count ->
     [one] { $count } file or folder brought in so far.

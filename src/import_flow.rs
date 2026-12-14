@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! One import as the app follows it (D66): the copying in the background,
-//! the questions about files whose names are taken, asked once the copying
-//! is done, the copying of the ones to keep, and the report.
+//! One import as the app follows it (D66): the question which folder of
+//! the vault the chosen files go into, the copying in the background, the
+//! questions about files whose names are taken, asked once the copying is
+//! done, the copying of the ones to keep, and the report.
 //!
 //! The copying is `pothi_vault::Import`'s, driven off the UI thread by
 //! [`copy`]. This module is what the app knows between that work's
@@ -11,8 +12,10 @@
 //! reports, and a flag the run reads between two steps, so it stops when
 //! asked.
 
-use pothi_vault::{Clash, Import, ImportReport};
+use crate::file_form;
+use pothi_vault::{Clash, EntryKind, Import, ImportReport, Tree, VaultPath};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,12 +48,21 @@ pub(crate) enum ClashChoice {
 /// What an import shows while it is under way or just done.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Stage<'a> {
+    /// The user is asked which folder what they chose goes into.
+    Confirming {
+        /// The files and folders chosen, outside the vault.
+        sources: &'a [PathBuf],
+        /// The folder picked so far; `None` is the vault's top level.
+        into: Option<&'a VaultPath>,
+    },
     /// Files are being copied.
     Copying {
         /// How many files and folders are in so far.
         brought_in: usize,
         /// Whether the run was asked to stop.
         is_stopping: bool,
+        /// The folder they go into; `None` is the vault's top level.
+        into: Option<&'a VaultPath>,
     },
     /// The user is asked about a file whose name is taken.
     Asking {
@@ -67,6 +79,8 @@ pub(crate) enum Stage<'a> {
         report: &'a ImportReport,
         /// Whether it was stopped before its end.
         was_stopped: bool,
+        /// The folder it went into; `None` is the vault's top level.
+        into: Option<&'a VaultPath>,
     },
 }
 
@@ -76,6 +90,9 @@ pub(crate) enum Stage<'a> {
 pub(crate) struct ImportFlow {
     /// The number of the last ticket handed out.
     last_ticket: u64,
+    /// The vault folder the import under way goes into; `None` is the
+    /// vault's top level.
+    into: Option<VaultPath>,
     state: State,
 }
 
@@ -84,6 +101,8 @@ enum State {
     /// No import is under way.
     #[default]
     Idle,
+    /// The user is asked where `sources` go.
+    Confirming { sources: Vec<PathBuf> },
     Copying {
         run: Run,
         /// What this run has brought in so far.
@@ -114,8 +133,10 @@ impl ImportFlow {
 
     /// What to show of the import, when there is one.
     pub(crate) fn stage(&self) -> Option<Stage<'_>> {
+        let into = self.into.as_ref();
         match &self.state {
             State::Idle => None,
+            State::Confirming { sources } => Some(Stage::Confirming { sources, into }),
             State::Copying {
                 run,
                 brought_in,
@@ -123,6 +144,7 @@ impl ImportFlow {
             } => Some(Stage::Copying {
                 brought_in: earlier.brought_in() + brought_in,
                 is_stopping: run.stop.load(Ordering::Relaxed),
+                into,
             }),
             State::Asking {
                 waiting,
@@ -139,17 +161,60 @@ impl ImportFlow {
             } => Some(Stage::Finished {
                 report,
                 was_stopped: *was_stopped,
+                into,
             }),
         }
     }
 
-    /// Begins an import and gives the run of copying to start; `None`
-    /// while another import is under way or its report still shows.
-    pub(crate) fn start(&mut self) -> Option<Run> {
-        if self.is_active() {
+    /// Takes in the files and folders the user chose, with the vault
+    /// folder proposed for them (`None` for the vault's top level), and
+    /// asks the user to confirm where they go: nothing is copied before
+    /// [`confirm`](Self::confirm). Returns whether the question is asked;
+    /// it is not for nothing chosen, nor while another import is under way
+    /// or its report still shows.
+    pub(crate) fn propose(&mut self, sources: Vec<PathBuf>, into: Option<VaultPath>) -> bool {
+        if self.is_active() || sources.is_empty() {
+            return false;
+        }
+        self.into = into;
+        self.state = State::Confirming { sources };
+        true
+    }
+
+    /// Takes in the folder at `index` of [`file_form::folder_choices`] for
+    /// `tree`, as a dropdown reports the user's pick, while the user is
+    /// asked where the import goes; an index past the end changes nothing.
+    pub(crate) fn choose_folder(&mut self, tree: &Tree, index: usize) {
+        if !matches!(self.state, State::Confirming { .. }) {
+            return;
+        }
+        if let Some(folder) = file_form::folder_choices(tree, None).into_iter().nth(index) {
+            self.into = folder;
+        }
+    }
+
+    /// Begins the import the user confirmed, and gives the run of copying
+    /// to start with what to copy and the vault folder it goes into.
+    /// `None` when no question is waiting, and while the folder picked is
+    /// not among the folders of `tree`, such as one another program
+    /// removed since: the question keeps waiting for another folder.
+    pub(crate) fn confirm(
+        &mut self,
+        tree: &Tree,
+    ) -> Option<(Run, Vec<PathBuf>, Option<VaultPath>)> {
+        let State::Confirming { sources } = &mut self.state else {
+            return None;
+        };
+        let is_there = self
+            .into
+            .as_ref()
+            .is_none_or(|folder| tree.kind_of(folder) == Some(EntryKind::Folder));
+        if !is_there {
             return None;
         }
-        Some(self.copy_after(ImportReport::default()))
+        let sources = std::mem::take(sources);
+        let run = self.copy_after(ImportReport::default());
+        Some((run, sources, self.into.clone()))
     }
 
     /// Takes in how many files and folders the run `ticket` names has
@@ -249,9 +314,14 @@ impl ImportFlow {
         Some((self.copy_after(report), kept))
     }
 
-    /// Closes the report of an import that is over.
+    /// Closes what waits for the user with no copying behind it: the
+    /// question where an import goes, which gives the import up, or the
+    /// report of an import that is over.
     pub(crate) fn close(&mut self) {
-        if matches!(self.state, State::Finished { .. }) {
+        if matches!(
+            self.state,
+            State::Confirming { .. } | State::Finished { .. }
+        ) {
             self.state = State::Idle;
         }
     }

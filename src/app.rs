@@ -136,9 +136,14 @@ pub(crate) enum ImportEvent {
     ChooseFiles,
     /// Ask the user for a folder to bring into the folder they work in.
     ChooseFolder,
-    /// What the user chose, to go into the vault folder named or the
-    /// vault's top level; nothing when they chose nothing.
+    /// What the user chose, with the vault folder proposed for it (the
+    /// vault's top level for none); nothing when they chose nothing.
     Chosen(Option<VaultPath>, Vec<PathBuf>),
+    /// The folder the user picked for what they chose, by its place in
+    /// the dropdown.
+    Folder(usize),
+    /// Bring what was chosen into the folder shown.
+    Confirm,
     /// How many files and folders a run of copying has brought in so far.
     Progress(RunTicket, usize),
     /// A run of copying ended, with what it did.
@@ -149,7 +154,8 @@ pub(crate) enum ImportEvent {
     ForAll(bool),
     /// What to do with the file asked about, whose name is taken.
     Choice(ClashChoice),
-    /// Close the report.
+    /// Close the question where an import goes, importing nothing, or
+    /// the report.
     Close,
 }
 
@@ -692,8 +698,9 @@ impl cosmic::Application for Pothi {
                 PasswordEvent::Cancel,
             )))
         } else if self.import.is_active() {
-            // Only a report closes; copying stops by its button, and a
-            // question waits for its answer.
+            // The question where an import goes and a report close;
+            // copying stops by its button, and a question about a taken
+            // name waits for its answer.
             self.import.close();
             Task::none()
         } else if self.form.is_some() {
@@ -715,7 +722,11 @@ impl cosmic::Application for Pothi {
                 return Some(password_dialog(form));
             }
             if let Some(stage) = self.import.stage() {
-                return Some(import_dialog(&stage, self.has_encrypted_vault()));
+                return Some(import_dialog(
+                    &stage,
+                    self.explorer.tree(),
+                    self.has_encrypted_vault(),
+                ));
             }
         }
         match (self.session.prompt(), &self.form, &self.switcher) {
@@ -1146,11 +1157,16 @@ impl Pothi {
                 return self.ask_what_to_import(Wanted::Folder, into);
             }
             ImportEvent::Chosen(into, sources) => {
-                let run = (!sources.is_empty())
-                    .then(|| self.vault.clone())
-                    .flatten()
-                    .and_then(|vault| Some((vault, self.import.start()?)));
-                if let Some((vault, run)) = run {
+                if self.vault.is_some() {
+                    self.import.propose(sources, into);
+                }
+            }
+            ImportEvent::Folder(index) => self.import.choose_folder(self.explorer.tree(), index),
+            ImportEvent::Confirm => {
+                let Some(vault) = self.vault.clone() else {
+                    return Task::none();
+                };
+                if let Some((run, sources, into)) = self.import.confirm(self.explorer.tree()) {
                     return import_in_background(Import::of(vault, sources, into.as_ref()), run);
                 }
             }
@@ -1932,9 +1948,7 @@ impl Pothi {
                 match drag.released(self.explorer.tree())? {
                     TreeDrop::Move(change) => return self.session.change_files(change),
                     TreeDrop::Taken(path) => {
-                        let folder = path
-                            .parent()
-                            .map_or_else(|| fl!("vault-top"), |folder| folder.as_str().to_owned());
+                        let folder = folder_label(path.parent().as_ref());
                         self.session
                             .fail(fl!("drop-taken", name = path.name(), folder = folder));
                     }
@@ -2789,12 +2803,14 @@ const LEFT_OUT_LIST_HEIGHT: f32 = 200.0;
 /// copying is, the question about a file whose name is taken, or the
 /// report. `is_encrypted` says whether the vault is, so the report can say
 /// that the originals stay readable.
-fn import_dialog<'a>(stage: &Stage<'_>, is_encrypted: bool) -> Element<'a, Message> {
+fn import_dialog<'a>(stage: &Stage<'_>, tree: &Tree, is_encrypted: bool) -> Element<'a, Message> {
     match stage {
+        Stage::Confirming { sources, into } => import_confirm_dialog(sources, *into, tree),
         Stage::Copying {
             brought_in,
             is_stopping,
-        } => import_copying_dialog(*brought_in, *is_stopping),
+            into,
+        } => import_copying_dialog(*brought_in, *is_stopping, *into),
         Stage::Asking {
             clash,
             others,
@@ -2803,13 +2819,66 @@ fn import_dialog<'a>(stage: &Stage<'_>, is_encrypted: bool) -> Element<'a, Messa
         Stage::Finished {
             report,
             was_stopped,
-        } => import_report_dialog(report, *was_stopped, is_encrypted),
+            into,
+        } => import_report_dialog(report, *was_stopped, *into, is_encrypted),
     }
 }
 
-/// Tells how many files and folders an import has brought in so far, with
-/// a button that stops it; the button waits once the run `is_stopping`.
-fn import_copying_dialog<'a>(brought_in: usize, is_stopping: bool) -> Element<'a, Message> {
+/// Asks which folder of the vault `sources` go into, before anything is
+/// copied: a dropdown of the folders of `tree` with `into` picked, so an
+/// import never lands somewhere by surprise. Import waits while `into` is
+/// not among them.
+fn import_confirm_dialog<'a>(
+    sources: &[PathBuf],
+    into: Option<&VaultPath>,
+    tree: &Tree,
+) -> Element<'a, Message> {
+    let body = match sources {
+        [one] => {
+            let name = one.file_name().map_or_else(
+                || one.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            fl!("import-confirm-one", name = name)
+        }
+        several => {
+            let count: usize = several.len();
+            fl!("import-confirm-several", count = count)
+        }
+    };
+    let choices = file_form::folder_choices(tree, None);
+    let picked = choices.iter().position(|folder| folder.as_ref() == into);
+    let folders: Vec<String> = choices
+        .iter()
+        .map(|folder| folder_label(folder.as_ref()))
+        .collect();
+    let folder = widget::dropdown(folders, picked, |index| {
+        Message::Import(ImportEvent::Folder(index))
+    });
+    let mut fields = cosmic::iced::widget::Column::new().spacing(8).push(folder);
+    if picked.is_none() {
+        fields = fields.push(widget::text(fl!("import-folder-gone")));
+    }
+    let confirm = picked.map(|_| Message::Import(ImportEvent::Confirm));
+    widget::dialog()
+        .title(fl!("import-confirm-title"))
+        .body(body)
+        .control(fields)
+        .primary_action(button::suggested(fl!("import-confirm")).on_press_maybe(confirm))
+        .secondary_action(
+            button::standard(fl!("cancel")).on_press(Message::Import(ImportEvent::Close)),
+        )
+        .into()
+}
+
+/// Tells how many files and folders an import has brought into the folder
+/// `into` so far, with a button that stops it; the button waits once the
+/// run `is_stopping`.
+fn import_copying_dialog<'a>(
+    brought_in: usize,
+    is_stopping: bool,
+    into: Option<&VaultPath>,
+) -> Element<'a, Message> {
     let stop = if is_stopping {
         button::standard(fl!("import-stopping"))
     } else {
@@ -2818,6 +2887,7 @@ fn import_copying_dialog<'a>(brought_in: usize, is_stopping: bool) -> Element<'a
     widget::dialog()
         .title(fl!("importing"))
         .body(fl!("importing-progress", count = brought_in))
+        .control(text::body(fl!("import-into", folder = folder_label(into))))
         .primary_action(stop)
         .into()
 }
@@ -2847,12 +2917,14 @@ fn import_clash_dialog<'a>(clash: &Clash, others: usize, is_for_all: bool) -> El
     dialog.into()
 }
 
-/// Tells what an import did: what came in, that the originals remain
+/// Tells what an import did: what came in and into which folder (`into`,
+/// the vault's top level for `None`), that the originals remain
 /// (readable by other programs, when the vault `is_encrypted`), and the
 /// first files left out with the reason for each.
 fn import_report_dialog<'a>(
     report: &ImportReport,
     was_stopped: bool,
+    into: Option<&VaultPath>,
     is_encrypted: bool,
 ) -> Element<'a, Message> {
     let title = if was_stopped {
@@ -2867,6 +2939,7 @@ fn import_report_dialog<'a>(
     };
     let mut lines = cosmic::iced::widget::Column::new()
         .spacing(4)
+        .push(text::body(fl!("import-into", folder = folder_label(into))))
         .push(text::body(originals));
     let left_out = report.clashes.len() + report.left_out_count;
     if left_out > 0 {
@@ -2961,11 +3034,7 @@ fn form_fields<'a>(form: &'a FileForm, tree: &Tree) -> Element<'a, Message> {
     let folders: Vec<String> = form
         .folder_choices(tree)
         .iter()
-        .map(|folder| {
-            folder
-                .as_ref()
-                .map_or_else(|| fl!("vault-top"), |folder| folder.as_str().to_owned())
-        })
+        .map(|folder| folder_label(folder.as_ref()))
         .collect();
     let folder = widget::dropdown(folders, form.folder_index(tree), Message::FormFolder);
     let mut fields = cosmic::iced::widget::column![name, folder].spacing(8);
@@ -2973,6 +3042,12 @@ fn form_fields<'a>(form: &'a FileForm, tree: &Tree) -> Element<'a, Message> {
         fields = fields.push(widget::text(problem));
     }
     fields.into()
+}
+
+/// How a folder of the vault is named to the user: by its path, and the
+/// vault's top level (`None`) in words.
+fn folder_label(folder: Option<&VaultPath>) -> String {
+    folder.map_or_else(|| fl!("vault-top"), |folder| folder.as_str().to_owned())
 }
 
 /// What to tell the user about a name that can't be used. An empty or

@@ -3573,11 +3573,12 @@ fn outside() -> (TempDir, PathBuf) {
 }
 
 /// Brings `sources` into the vault folder `into`, as the chooser's answer
-/// does, and lets the copying finish.
+/// and the user's confirmation of that folder do, and lets the copying
+/// finish.
 fn import(pothi: &mut Pothi, into: Option<&str>, sources: Vec<PathBuf>) {
     let into = into.map(|folder| VaultPath::new(folder).unwrap());
-    let task = pothi.update(Message::Import(ImportEvent::Chosen(into, sources)));
-    drive(pothi, task);
+    send(pothi, Message::Import(ImportEvent::Chosen(into, sources)));
+    send(pothi, Message::Import(ImportEvent::Confirm));
 }
 
 /// Every entry the file tree lists, in its order.
@@ -3754,11 +3755,16 @@ fn an_import_shows_how_far_it_is_and_stops_when_asked() {
     let (_home, outside) = outside();
     let mut pothi = start(Some(folder.path().to_path_buf()));
 
-    let copying = pothi.update(Message::Import(ImportEvent::Chosen(
+    drop(pothi.update(Message::Import(ImportEvent::Chosen(
         None,
         vec![outside.join("Idea.md")],
-    )));
+    ))));
+    let copying = pothi.update(Message::Import(ImportEvent::Confirm));
     assert!(dialog_shows(&pothi, &fl!("importing")));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-into", folder = fl!("vault-top"))
+    ));
     assert!(dialog_shows(&pothi, &fl!("importing-progress", count = 0)));
     let stop = click_in_dialog(&pothi, &fl!("import-stop"));
     assert!(matches!(stop[..], [Message::Import(ImportEvent::Stop)]));
@@ -3771,7 +3777,8 @@ fn an_import_shows_how_far_it_is_and_stops_when_asked() {
     drop(pothi.update(Message::Import(ImportEvent::Close)));
 
     // A run's count shows as it arrives; another run's is ignored.
-    let run = pothi.import.start().unwrap();
+    assert!(pothi.import.propose(vec![outside.join("Idea.md")], None));
+    let (run, _, _) = pothi.import.confirm(&Tree::default()).unwrap();
     drop(pothi.update(Message::Import(ImportEvent::Progress(run.ticket, 5))));
     assert!(dialog_shows(&pothi, &fl!("importing-progress", count = 5)));
     let done = pothi.update(Message::Import(ImportEvent::Finished(
@@ -3812,16 +3819,104 @@ fn an_encrypted_vault_takes_an_import_and_locking_gives_one_up() {
     drop(pothi.update(Message::Import(ImportEvent::Close)));
 
     // Locked while a run copies: the run's end changes nothing.
-    let copying = pothi.update(Message::Import(ImportEvent::Chosen(
+    drop(pothi.update(Message::Import(ImportEvent::Chosen(
         None,
         vec![outside.join("Idea.md")],
-    )));
+    ))));
+    let copying = pothi.update(Message::Import(ImportEvent::Confirm));
     let lock = pothi.update(Message::EncryptedVault(EncryptedVaultEvent::Lock));
     drive(&mut pothi, lock);
     drive(&mut pothi, copying);
     assert!(!pothi.import.is_active());
     assert!(pothi.vault.is_none());
     assert!(dialog_shows(&pothi, &fl!("unlock-body")));
+}
+
+#[test]
+fn an_import_asks_which_folder_it_goes_into_and_lands_there() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let chosen = |into: Option<&str>, sources: Vec<PathBuf>| {
+        let into = into.map(|folder| VaultPath::new(folder).unwrap());
+        Message::Import(ImportEvent::Chosen(into, sources))
+    };
+
+    // What was chosen is named with the folder proposed, and nothing is
+    // copied before the user confirms.
+    send(&mut pothi, chosen(None, vec![outside.join("Idea.md")]));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-confirm-one", name = "Idea.md")
+    ));
+    assert!(!folder.path().join("Idea.md").exists());
+    // The user picks another folder in the dropdown and confirms.
+    send(&mut pothi, Message::Import(ImportEvent::Folder(1)));
+    let confirm = click_in_dialog(&pothi, &fl!("import-confirm"));
+    assert!(matches!(
+        confirm[..],
+        [Message::Import(ImportEvent::Confirm)]
+    ));
+    send(&mut pothi, Message::Import(ImportEvent::Confirm));
+    assert!(folder.path().join("projects/Idea.md").exists());
+    assert!(!folder.path().join("Idea.md").exists());
+    // The report says where it went.
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-into", folder = "projects")
+    ));
+    send(&mut pothi, Message::Import(ImportEvent::Close));
+
+    // Several files are counted, and Cancel imports none of them.
+    send(
+        &mut pothi,
+        chosen(
+            Some("projects"),
+            vec![outside.join("plan.md"), outside.join("album")],
+        ),
+    );
+    let count: usize = 2;
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("import-confirm-several", count = count)
+    ));
+    let cancel = click_in_dialog(&pothi, &fl!("cancel"));
+    assert!(matches!(cancel[..], [Message::Import(ImportEvent::Close)]));
+    send(&mut pothi, Message::Import(ImportEvent::Close));
+    assert!(!pothi.import.is_active());
+    assert!(!folder.path().join("projects/album").exists());
+
+    // Escape gives the question up too.
+    send(&mut pothi, chosen(None, vec![outside.join("album")]));
+    let escaped = pothi.on_escape();
+    drive(&mut pothi, escaped);
+    assert!(pothi.dialog().is_none());
+    assert!(!folder.path().join("album").exists());
+}
+
+#[test]
+fn an_import_into_a_folder_gone_from_the_vault_waits_for_another() {
+    let folder = notes();
+    let (_home, outside) = outside();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let gone = VaultPath::new("gone").unwrap();
+
+    send(
+        &mut pothi,
+        Message::Import(ImportEvent::Chosen(
+            Some(gone),
+            vec![outside.join("Idea.md")],
+        )),
+    );
+
+    assert!(dialog_shows(&pothi, &fl!("import-folder-gone")));
+    assert!(click_in_dialog(&pothi, &fl!("import-confirm")).is_empty());
+    send(&mut pothi, Message::Import(ImportEvent::Confirm));
+    assert!(!folder.path().join("gone").exists());
+    // With a folder the vault has, the import goes on.
+    send(&mut pothi, Message::Import(ImportEvent::Folder(0)));
+    send(&mut pothi, Message::Import(ImportEvent::Confirm));
+    assert!(folder.path().join("Idea.md").exists());
 }
 
 #[test]

@@ -184,13 +184,7 @@ impl FileForm {
             Purpose::Rename(entry) if entry.kind == EntryKind::Folder => Some(&entry.path),
             _ => None,
         };
-        let folders = tree.entries().iter().filter(|entry| {
-            entry.kind == EntryKind::Folder
-                && !moving.is_some_and(|moved| entry.path.is_within(moved))
-        });
-        iter::once(None)
-            .chain(folders.map(|entry| Some(entry.path.clone())))
-            .collect()
+        folder_choices(tree, moving)
     }
 
     /// The path the entry would have, or why the name can't be used. The
@@ -226,6 +220,19 @@ impl FileForm {
         }
         .map_err(|_| Problem::Control)
     }
+}
+
+/// The folders of `tree` an entry can go in, for a dropdown: the vault's top
+/// level (`None`) first, then every folder in tree order. With `moving`, a
+/// folder on its way to another place, that folder and the folders within
+/// it are left out, since a folder can't go inside itself.
+pub(crate) fn folder_choices(tree: &Tree, moving: Option<&VaultPath>) -> Vec<Option<VaultPath>> {
+    let folders = tree.entries().iter().filter(|entry| {
+        entry.kind == EntryKind::Folder && !moving.is_some_and(|moved| entry.path.is_within(moved))
+    });
+    iter::once(None)
+        .chain(folders.map(|entry| Some(entry.path.clone())))
+        .collect()
 }
 
 /// The folder a new note or folder made from `entry`'s menu goes in: the
