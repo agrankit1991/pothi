@@ -15,6 +15,29 @@ use std::path::Path;
 
 const WELCOME: &str = include_str!("../../../resources/welcome.md");
 
+/// A note of tables (D71): alignments, markup in cells, a cell that wraps,
+/// a short row, another script, and a table too wide for the window.
+const TABLES: &str = "\
+# Tables
+
+| Feature | State | Notes |
+|:--|:-:|--:|
+| **Grid** | done | drawn away from the caret |
+| Editing in cells | *next* | the caret will sit inside a cell, and pipes never show while it does; this cell is long enough to wrap onto more rows |
+| `code` and [[Links\\|a link]] | ~~old~~ | 12 |
+| short row |
+
+Text between the tables.
+
+| नाम | शहर |
+|---|---|
+| आशा | पुणे |
+
+| a | b | c | d | e | f | g | h | i | j | k | l | m | n | o | p | q | r | s | t | u | v | w | x | y | z |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| one | two | three | four | five | six | seven | eight | nine | ten | eleven | twelve | thirteen | fourteen | fifteen | sixteen | seventeen | eighteen | nineteen | twenty | twenty-one | twenty-two | twenty-three | twenty-four | twenty-five | twenty-six |
+";
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
     if directory.exists() {
@@ -37,6 +60,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 1000.0), element);
         // Dark only: the widget takes its colours from libcosmic's active
         // theme, which only the app runtime can change.
+        ui.snapshot(&cosmic::Theme::dark())?
+            .matches_image(directory.join(name))?;
+    }
+    for (name, line) in [("table-as-a-grid", 0), ("table-with-the-caret-in-it", 4)] {
+        let mut document = Document::new(TABLES);
+        document.perform(Action::MoveTo {
+            position: Position::new(line, 0),
+            select: false,
+        });
+        let element: Element<'_, Action> = live_preview(&document).into();
+        let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 700.0), element);
         ui.snapshot(&cosmic::Theme::dark())?
             .matches_image(directory.join(name))?;
     }

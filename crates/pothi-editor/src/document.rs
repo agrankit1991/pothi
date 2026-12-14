@@ -6,7 +6,7 @@
 use crate::folds::{self, Folds};
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
-use crate::markdown::{self, CodeLine, Styling, TextStyle};
+use crate::markdown::{self, CodeLine, Styling, Table, TableRow, TextStyle};
 use pothi_highlight::CodeHighlights;
 use pothi_markdown::Embed;
 use std::ops::Range;
@@ -310,6 +310,18 @@ impl Document {
     /// If `index >= line_count()`.
     pub(crate) fn code_line(&self, index: usize) -> Option<CodeLine> {
         self.styling.code_lines[index]
+    }
+
+    /// The table row line `index` holds and the table it belongs to, when
+    /// the line is part of a table at the note's own level (D71), so the
+    /// widget draws it as a row of the table's grid.
+    ///
+    /// # Panics
+    ///
+    /// If `index >= line_count()`.
+    pub(crate) fn table_row(&self, index: usize) -> Option<(&TableRow, &Table)> {
+        let row = self.styling.rows[index].as_ref()?;
+        Some((row, self.styling.tables.get(row.table)?))
     }
 
     /// The caret, which is the moving end of the selection; edits and

@@ -1859,3 +1859,283 @@ fn a_folded_line_asked_for_shows_the_heading_it_is_under() {
     window.reveal = Some(Reveal::new(&window.document, 180));
     assert_eq!(window.first_shown().line, 121);
 }
+
+/// A note with a table on lines 2 to 4, under a line of text and a blank
+/// line.
+const TABLE: &str = "intro\n\n| Name | Age |\n|---|---|\n| Asha | 31 |\n\nafter";
+
+/// The vertical middles of the first rows of a grid whose header is on
+/// line `line` under plain lines: the header, and the two rows under it.
+/// A header takes its row of text, 4 pixels above and below it and a rule
+/// on each side; a row under it takes one rule less.
+fn grid_rows(line: u16) -> [f32; 3] {
+    let top = 16.0 + 24.0 * f32::from(line);
+    [top + 17.0, top + 34.0 + 16.0, top + 34.0 + 33.0 + 16.0]
+}
+
+/// Where a click at `point` puts the caret.
+fn clicked(document: &Document, point: Point) -> Position {
+    let mut ui = editor(document);
+    ui.point_at(point);
+    ui.simulate(simulator::click());
+    match ui.into_messages().next() {
+        Some(Action::MoveTo { position, .. }) => position,
+        other => panic!("a click moves the caret, got {other:?}"),
+    }
+}
+
+/// `document` with the caret moved to `line` and `byte`.
+fn with_caret(mut document: Document, line: usize, byte: usize) -> Document {
+    document.perform(Action::MoveTo {
+        position: Position::new(line, byte),
+        select: false,
+    });
+    document
+}
+
+#[test]
+fn a_click_in_a_cell_of_a_grid_lands_in_that_cells_text() {
+    let document = Document::new(TABLE);
+    let [header, body, _] = grid_rows(2);
+    // The first cell's text starts past the grid's rule and the cell's
+    // padding; the last cell's ends before its closing pipe.
+    assert_eq!(
+        clicked(&document, Point::new(28.0, header)),
+        Position::new(2, 2)
+    );
+    assert_eq!(
+        clicked(&document, Point::new(700.0, header)),
+        Position::new(2, 12)
+    );
+    assert_eq!(
+        clicked(&document, Point::new(17.0, body)),
+        Position::new(4, 2)
+    );
+    assert_eq!(
+        clicked(&document, Point::new(700.0, body)),
+        Position::new(4, 11)
+    );
+    // The `|---|` row takes no room: under the last row come the blank
+    // line and the text after the table.
+    let after = 16.0 + 48.0 + 34.0 + 33.0 + 24.0 + 12.0;
+    assert_eq!(
+        clicked(&document, Point::new(700.0, after)),
+        Position::new(6, 5)
+    );
+}
+
+#[test]
+fn a_table_shows_its_source_while_the_caret_or_the_selection_is_in_it() {
+    // As source every row is a line of text, the `|---|` row too, and a
+    // click at a line's start lands before its first pipe.
+    let document = with_caret(Document::new(TABLE), 4, 3);
+    assert_eq!(
+        clicked(&document, Point::new(17.0, row(2))),
+        Position::new(2, 0)
+    );
+    assert_eq!(
+        clicked(&document, Point::new(700.0, row(3))),
+        Position::new(3, 9)
+    );
+    // A selection that reaches the table's first row from above does the
+    // same for all of its rows.
+    let mut document = Document::new(TABLE);
+    document.perform(Action::MoveTo {
+        position: Position::new(2, 1),
+        select: true,
+    });
+    assert_eq!(
+        clicked(&document, Point::new(700.0, row(4))),
+        Position::new(4, 13)
+    );
+}
+
+#[test]
+fn up_and_down_step_into_a_grid_through_its_cells() {
+    let above = with_caret(Document::new(TABLE), 1, 0);
+    assert_eq!(
+        actions(&above, [press(Named::ArrowDown, Modifiers::empty())]),
+        [moved_to(2, 2, false)]
+    );
+    let below = with_caret(Document::new(TABLE), 5, 0);
+    assert_eq!(
+        actions(&below, [press(Named::ArrowUp, Modifiers::empty())]),
+        [moved_to(4, 2, false)]
+    );
+    // A table with no row under its `|---|` row is entered on that row.
+    let bare = with_caret(Document::new("| a |\n|---|\n\nx"), 2, 0);
+    assert_eq!(
+        actions(&bare, [press(Named::ArrowUp, Modifiers::empty())]),
+        [moved_to(1, 0, false)]
+    );
+}
+
+/// Every sixth pixel across the editor at height `y` where a click follows
+/// a link, with the place the link leads from. One window takes every
+/// click, so the note is laid out once.
+fn link_hits(document: &Document, y: f32) -> Vec<(f32, Position)> {
+    let mut renderer = headless_renderer();
+    let mut cache = user_interface::Cache::default();
+    let click: Vec<Event> = simulator::click().collect();
+    let mut hits = Vec::new();
+    for x in (0..130_u16).map(|step| 16.0 + 6.0 * f32::from(step)) {
+        let element: Element<'_, Published> = live_preview(document)
+            .on_action(Published::Edit)
+            .on_follow(Published::Follow)
+            .into();
+        let mut ui = UserInterface::build(element, SIZE, cache, &mut renderer);
+        let mut published = Vec::new();
+        ui.update(
+            &click,
+            mouse::Cursor::Available(Point::new(x, y)),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut published,
+        );
+        cache = ui.into_cache();
+        if let [Published::Follow(position)] = published[..] {
+            hits.push((x, position));
+        }
+    }
+    hits
+}
+
+#[test]
+fn links_in_cells_are_followed_and_columns_line_up_across_rows() {
+    let document = Document::new(
+        "intro\n\n| A | B |\n|---|---|\n| a much longer cell | [[One]] |\n| x | [[Two]] |",
+    );
+    let [_, first, second] = grid_rows(2);
+    let in_first = link_hits(&document, first);
+    let in_second = link_hits(&document, second);
+    assert!(!in_first.is_empty() && !in_second.is_empty());
+    assert!(
+        in_first
+            .iter()
+            .all(|(_, link)| *link == Position::new(4, 25))
+    );
+    assert!(
+        in_second
+            .iter()
+            .all(|(_, link)| *link == Position::new(5, 8))
+    );
+    // Both links start their column, which the longer first cell of the
+    // row above pushed right for both rows.
+    assert_eq!(in_first[0].0, in_second[0].0);
+    assert!(in_first[0].0 > 150.0);
+}
+
+#[test]
+fn a_columns_alignment_places_the_text_in_its_cells() {
+    let first_hit = |rule: &str| {
+        let document = Document::new(&format!(
+            "intro\n\n| A | B |\n|---|{rule}|\n| a | a cell far wider than its link |\n| x | [[Two]] |"
+        ));
+        link_hits(&document, grid_rows(2)[2])[0].0
+    };
+    let (plain, left, centre, right) = (
+        first_hit("---"),
+        first_hit(":--"),
+        first_hit(":-:"),
+        first_hit("--:"),
+    );
+    assert_eq!(plain, left);
+    assert!(left < centre && centre < right);
+}
+
+#[test]
+fn the_pointer_is_a_hand_over_a_link_in_a_cell() {
+    let document = Document::new("intro\n\n| A |\n|---|\n| [[One]] |");
+    let over = Point::new(30.0, grid_rows(2)[1]);
+    let mut renderer = headless_renderer();
+    let element: Element<'_, Published> = live_preview(&document)
+        .on_action(Published::Edit)
+        .on_follow(Published::Follow)
+        .into();
+    let mut ui = UserInterface::build(
+        element,
+        SIZE,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let (state, _) = ui.update(
+        &[Event::Mouse(mouse::Event::CursorMoved { position: over })],
+        mouse::Cursor::Available(over),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    assert!(matches!(
+        state,
+        user_interface::State::Updated {
+            mouse_interaction: mouse::Interaction::Pointer,
+            ..
+        }
+    ));
+}
+
+/// Where a click at `point` in `window` puts the caret, the caret staying
+/// where it is.
+fn clicked_in(window: &mut Window, point: Point) -> Position {
+    match window.events(point, simulator::click()).first() {
+        Some(Action::MoveTo { position, .. }) => *position,
+        other => panic!("a click moves the caret, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_grid_is_kept_through_other_edits_and_follows_its_tables_text() {
+    let mut window = Window::new(Document::new(
+        "intro\n\n| A | B |\n|---|---|\n| a | b |\n\nafter",
+    ));
+    let [header, body, _] = grid_rows(2);
+    // The second column starts right after the narrow first one.
+    let second = Point::new(120.0, body);
+    assert_eq!(clicked_in(&mut window, second), Position::new(4, 7));
+    // Text typed elsewhere leaves the table as it was.
+    window.document.perform(Action::Insert("more ".into()));
+    assert_eq!(clicked_in(&mut window, second), Position::new(4, 7));
+    // Another program widens the first column: the same point is now in
+    // it, and the header's cells follow.
+    window.document.perform(Action::Reread(
+        "more intro\n\n| A wider first column | B |\n|---|---|\n| a | b |\n\nafter".into(),
+    ));
+    assert_eq!(clicked_in(&mut window, second), Position::new(4, 3));
+    assert_eq!(
+        clicked_in(&mut window, Point::new(700.0, header)),
+        Position::new(2, 26)
+    );
+}
+
+#[test]
+fn a_grid_draws_its_rules_and_what_its_cells_hold() {
+    let note = "intro\n\n| Name | `code` |\n|---|--:|\n| [[Asha]] | ~~31~~ |\n\nafter";
+    let grid = render(&Document::new(note), "table-grid");
+    // The same table with the caret in it draws as text.
+    let source = with_caret(Document::new(note), 4, 0);
+    let element: Element<'_, Action> = live_preview(&source).into();
+    let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(&grid)
+        .expect("the snapshot is compared");
+    assert!(!matches, "a grid looks different from its source");
+}
+
+#[test]
+fn a_link_dragged_under_a_table_that_ends_the_note_is_marked_there() {
+    // The note ends on a table's `|---|` row, which takes no room in the
+    // grid: a link dragged below the table lands at that row's start.
+    let document = Document::new("intro\n\n| a |\n|---|");
+    let mut ui = taking_a_link(&document);
+    let below = Point::new(40.0, 400.0);
+    ui.point_at(below);
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: below })]);
+    ui.snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders with the mark");
+    release_at(&mut ui, below);
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [Dragged::Dropped(Position::new(3, 0))]
+    );
+}

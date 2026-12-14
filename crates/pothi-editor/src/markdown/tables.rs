@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Tables: which lines are a table's rows and where each cell's text sits
+//! in its line, kept so the widget draws a table as a grid (D71).
+
+use super::{TextStyle, line_end, line_of};
+use pothi_markdown::pulldown_cmark::{Alignment, Tag};
+use std::ops::Range;
+
+/// The most columns a table can have and still show as a grid. A wider
+/// one, which no screen shows whole, stays text, so a hostile note can't
+/// ask for thousands of cells per row.
+pub(crate) const MAX_COLUMNS: usize = 64;
+
+/// A table found while parsing, kept until the whole note is read.
+struct FoundTable {
+    alignments: Vec<Alignment>,
+    /// The header row, then every row under the `|---|` row.
+    rows: Vec<FoundRow>,
+}
+
+/// A row found while parsing: where it starts, and each cell's source
+/// between its pipes, padding included.
+struct FoundRow {
+    start: usize,
+    cells: Vec<Range<usize>>,
+}
+
+/// Collects the tables at the note's own level from the parser's events.
+/// Tables inside quotes and list items are passed over: their lines start
+/// with the quote's or the item's own syntax, and they stay text.
+#[derive(Default)]
+pub(super) struct TableFinder {
+    found: Vec<FoundTable>,
+    /// Whether the events now read belong to the last found table.
+    is_open: bool,
+}
+
+impl TableFinder {
+    /// Takes in an element that starts at `range`; `is_top_level` tells
+    /// whether no other element is open around it.
+    pub(super) fn start(&mut self, tag: &Tag<'_>, range: &Range<usize>, is_top_level: bool) {
+        match tag {
+            Tag::Table(alignments) if is_top_level => {
+                self.found.push(FoundTable {
+                    alignments: alignments.clone(),
+                    rows: Vec::new(),
+                });
+                self.is_open = true;
+            }
+            Tag::TableHead | Tag::TableRow if self.is_open => {
+                if let Some(table) = self.found.last_mut() {
+                    table.rows.push(FoundRow {
+                        start: range.start,
+                        cells: Vec::new(),
+                    });
+                }
+            }
+            Tag::TableCell if self.is_open => {
+                if let Some(row) = self
+                    .found
+                    .last_mut()
+                    .and_then(|table| table.rows.last_mut())
+                {
+                    row.cells.push(range.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes in the end of an element; `is_top_level` tells whether no
+    /// element is left open, which is where a table at that level ends.
+    pub(super) fn end(&mut self, is_top_level: bool) {
+        if is_top_level {
+            self.is_open = false;
+        }
+    }
+
+    /// Dims what is no cell's text in every found table (its pipes, its
+    /// `|---|` row, and whatever a row holds past its last cell) and
+    /// returns the tables with, for each line, the row it holds.
+    ///
+    /// `text` is the note with its lines joined, `starts` where each line
+    /// starts in it, `styles` one style per byte of it.
+    pub(super) fn mark(
+        self,
+        text: &str,
+        starts: &[usize],
+        styles: &mut [TextStyle],
+    ) -> (Vec<Table>, Vec<Option<TableRow>>) {
+        let mut tables = Vec::new();
+        let mut rows: Vec<Option<TableRow>> = vec![None; starts.len()];
+        for found in self.found {
+            let columns = found.alignments.len();
+            let Some(header) = found.rows.first() else {
+                continue;
+            };
+            let first_line = line_of(starts, header.start);
+            // The `|---|` row is the line under the header.
+            let rule_line = first_line + 1;
+            if columns == 0 || columns > MAX_COLUMNS || rule_line >= starts.len() {
+                continue;
+            }
+            let table = tables.len();
+            let mut last_line = rule_line;
+            for (index, row) in found.rows.iter().enumerate() {
+                let line = line_of(starts, row.start);
+                let within = starts[line]..line_end(text, starts[line]);
+                let cells = cells_of(text, &within, &row.cells, columns);
+                dim_between(styles, &within, &cells);
+                let kind = if index == 0 {
+                    for cell in &cells {
+                        for style in &mut styles[cell.clone()] {
+                            style.table = TablePart::Header;
+                        }
+                    }
+                    RowKind::Header
+                } else {
+                    RowKind::Body
+                };
+                rows[line] = Some(TableRow {
+                    table,
+                    kind,
+                    cells: cells
+                        .into_iter()
+                        .map(|cell| cell.start - within.start..cell.end - within.start)
+                        .collect(),
+                });
+                last_line = last_line.max(line);
+            }
+            let rule = starts[rule_line]..line_end(text, starts[rule_line]);
+            dim_between(styles, &rule, &[]);
+            rows[rule_line] = Some(TableRow {
+                table,
+                kind: RowKind::Rule,
+                cells: Vec::new(),
+            });
+            tables.push(Table {
+                first_line,
+                last_line,
+                columns: found
+                    .alignments
+                    .iter()
+                    .map(|alignment| CellAlignment::of(*alignment))
+                    .collect(),
+            });
+        }
+        (tables, rows)
+    }
+}
+
+/// The text of each of a row's `columns` cells, in the joined text: the
+/// parser's cell `found` without the spaces around its text, kept within
+/// the row's line `within`. A cell the row lacks is empty at the line's
+/// end.
+fn cells_of(
+    text: &str,
+    within: &Range<usize>,
+    found: &[Range<usize>],
+    columns: usize,
+) -> Vec<Range<usize>> {
+    let mut after = within.start;
+    (0..columns)
+        .map(|column| {
+            let cell = found
+                .get(column)
+                .filter(|cell| cell.start >= after && cell.start < within.end)
+                .map_or(within.end..within.end, |cell| {
+                    trimmed(text, cell.start..cell.end.min(within.end))
+                });
+            after = cell.end;
+            cell
+        })
+        .collect()
+}
+
+/// `cell` without the spaces and tabs around its text. A cell of spaces
+/// alone is empty one space in, where typed text keeps a space on its left
+/// as in `| x |`.
+fn trimmed(text: &str, cell: Range<usize>) -> Range<usize> {
+    let source = &text[cell.clone()];
+    let is_blank = |character: char| matches!(character, ' ' | '\t');
+    let inner = source.trim_start_matches(is_blank);
+    if inner.is_empty() {
+        let at = cell.start + usize::from(!source.is_empty());
+        return at..at;
+    }
+    let start = cell.start + (source.len() - inner.len());
+    start..start + inner.trim_end_matches(is_blank).len()
+}
+
+/// Dims every byte of the line `within` that none of `cells` covers.
+/// `cells` are in order and lie within the line.
+fn dim_between(styles: &mut [TextStyle], within: &Range<usize>, cells: &[Range<usize>]) {
+    let mut position = within.start;
+    for cell in cells {
+        for style in &mut styles[position..cell.start] {
+            style.table = TablePart::Rule;
+        }
+        position = cell.end;
+    }
+    for style in &mut styles[position..within.end] {
+        style.table = TablePart::Rule;
+    }
+}
+
+/// What a byte is in a table's line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub(crate) enum TablePart {
+    /// A cell's text under the header, or a byte outside any table.
+    #[default]
+    None,
+    /// No cell's text: a pipe, the `|---|` row, or what a row holds past
+    /// its last cell. Dimmed when the line shows its source; the grid
+    /// draws none of it.
+    Rule,
+    /// A header cell's text, shown bold.
+    Header,
+}
+
+/// A table at the note's own level (D71).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Table {
+    /// The line of the header row.
+    pub(crate) first_line: usize,
+    /// The line of the last row: the `|---|` row's when no row follows it.
+    pub(crate) last_line: usize,
+    /// How each column's cells are aligned, one entry per column.
+    pub(crate) columns: Vec<CellAlignment>,
+}
+
+/// Where a column's text sits in its cells, as the `|---|` row says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CellAlignment {
+    /// `---`: no alignment asked for; text starts at the cell's start.
+    Default,
+    /// `:--`.
+    Left,
+    /// `:-:`.
+    Center,
+    /// `--:`.
+    Right,
+}
+
+impl CellAlignment {
+    fn of(alignment: Alignment) -> Self {
+        match alignment {
+            Alignment::None => Self::Default,
+            Alignment::Left => Self::Left,
+            Alignment::Center => Self::Center,
+            Alignment::Right => Self::Right,
+        }
+    }
+}
+
+/// What a table's line is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    /// The first row, which names the columns.
+    Header,
+    /// The `|---|` row under the header: a rule in the grid, with no cells.
+    Rule,
+    /// Any row under the rule.
+    Body,
+}
+
+/// One line of a table: which table it belongs to and where its cells are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableRow {
+    /// The table's index among the note's tables.
+    pub(crate) table: usize,
+    /// What the line is in its table.
+    pub(crate) kind: RowKind,
+    /// Each cell's text in the line, without the spaces around it, in
+    /// order: one per column of the table, none for the rule. An empty
+    /// cell is an empty range where its text would go.
+    pub(crate) cells: Vec<Range<usize>>,
+}
+
+#[cfg(test)]
+mod tests;

@@ -70,4 +70,24 @@ fn main() {
         "wheel scroll, {steps} steps of 3 rows: {:?} per step on average, slowest {slowest:?}",
         started.elapsed() / steps
     );
+
+    // Tables (D71): a grid measures its first rows once, then lays out
+    // the rows in view.
+    for (name, columns, rows) in [
+        ("a table of 5 columns and 20 rows", 5, 20),
+        ("a table of 8 columns and 5000 rows", 8, 5000),
+        ("a table of 64 columns and 5000 rows", 64, 5000),
+    ] {
+        let header = "| column ".repeat(columns) + "|\n" + &"|---".repeat(columns) + "|\n";
+        let row = "| some **text** ".repeat(columns) + "|\n";
+        let document = Document::new(&format!("intro\n\n{header}{}", row.repeat(rows)));
+        let started = Instant::now();
+        let element: Element<'_, Action> = live_preview(&document).into();
+        drop(Simulator::with_size(
+            Settings::default(),
+            Size::new(900.0, 760.0),
+            element,
+        ));
+        println!("first layout of {name}: {:?}", started.elapsed());
+    }
 }

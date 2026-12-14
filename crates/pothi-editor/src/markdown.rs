@@ -8,14 +8,17 @@
 //! one style per byte per line, which is what the display layer works in.
 
 mod list_items;
+mod tables;
 
 pub(crate) use list_items::{ListItem, indentation};
+pub(crate) use tables::{CellAlignment, RowKind, Table, TablePart, TableRow};
 
 use list_items::FoundItem;
 use pothi_highlight::{CodeBlock, CodeHighlights, TokenKind};
 use pothi_markdown::pulldown_cmark::{CodeBlockKind, Event, LinkType, Tag};
 use pothi_markdown::{Embed, embed};
 use std::ops::Range;
+use tables::TableFinder;
 
 /// How one byte of the source text is styled.
 ///
@@ -60,6 +63,8 @@ pub(crate) struct TextStyle {
     /// Markdown syntax (`**`, `# `, `[[`, a link's target...): hidden in
     /// preview, dimmed when the line shows its source.
     pub markup: bool,
+    /// What the byte is in a table's line (D71).
+    pub table: TablePart,
 }
 
 /// What kind of list marker a byte belongs to.
@@ -164,6 +169,10 @@ pub(crate) struct Styling {
     /// level, outside quotes and lists. These are the headings a section
     /// folds under (D58).
     pub(crate) headings: Vec<Option<Heading>>,
+    /// The tables at the note's own level, in order (D71).
+    pub(crate) tables: Vec<Table>,
+    /// One entry per line: the table row it holds, if any.
+    pub(crate) rows: Vec<Option<TableRow>>,
 }
 
 /// A heading as folding sees it: how high it ranks and where it ends.
@@ -220,10 +229,12 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     // Where the open images sit in `open`, innermost last, so a text event
     // finds its image in one step however deeply other elements nest.
     let mut open_images: Vec<usize> = Vec::new();
+    let mut found_tables = TableFinder::default();
 
     for (event, range) in pothi_markdown::parse(&text) {
         let finished = match event {
             Event::Start(tag) => {
+                found_tables.start(&tag, &range, open.is_empty());
                 if let (Tag::Heading { level, .. }, true) = (&tag, open.is_empty()) {
                     headings[line_of(&starts, range.start)] =
                         Some(heading(*level as u8, &range, &starts));
@@ -252,20 +263,12 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
                 range
             }
             Event::Text(words) => {
-                // An image's text is its label: a width, a caption or alt
-                // text, never shown in place of the image.
-                if let Some(&image) = open_images.last()
-                    && let Some(OpenElement {
-                        role: Role::Image { label, .. },
-                        ..
-                    }) = open.get_mut(image)
-                {
-                    label.push_str(&words);
-                }
+                label_open_image(&mut open, &open_images, &words);
                 range
             }
             Event::End(_) => {
                 let Some(element) = open.pop() else { continue };
+                found_tables.end(open.is_empty());
                 if open_images.last() == Some(&open.len()) {
                     open_images.pop();
                 }
@@ -309,12 +312,29 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     let items = list_items::mark(&text, &starts, &found_items, &mut styles);
     let code_lines = mark_code_blocks(&text, &starts, &blocks, &mut styles);
     highlight_code(&text, &starts, &blocks, highlights, &mut styles);
+    let (tables, rows) = found_tables.mark(&text, &starts, &mut styles);
     Styling {
         bytes: split_into_lines(lines, &styles),
         code_lines,
         items,
         embeds,
         headings,
+        tables,
+        rows,
+    }
+}
+
+/// Adds `words` to the label of the innermost open image, the last of
+/// `open_images` (each a place in `open`). An image's text is its label: a
+/// width, a caption or alt text, never shown in place of the image.
+fn label_open_image(open: &mut [OpenElement], open_images: &[usize], words: &str) {
+    if let Some(&image) = open_images.last()
+        && let Some(OpenElement {
+            role: Role::Image { label, .. },
+            ..
+        }) = open.get_mut(image)
+    {
+        label.push_str(words);
     }
 }
 

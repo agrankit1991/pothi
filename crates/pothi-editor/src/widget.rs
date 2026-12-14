@@ -12,10 +12,13 @@
 use crate::display::{DisplayLine, LineView, TASK_BOX};
 use crate::document::{Action, Document, DocumentId, Fold, Motion, Position};
 use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
-use crate::markdown::{CodeLine, ListMarker, TaskBox, TextStyle};
+use crate::markdown::{
+    CellAlignment, CodeLine, ListMarker, RowKind, Table, TablePart, TableRow, TaskBox, TextStyle,
+};
 use crate::reveal::Reveal;
 use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
+use crate::table_grid::{Grid, Spacing};
 use cosmic::iced::advanced::Shell;
 use cosmic::iced::advanced::clipboard::{self, Clipboard};
 use cosmic::iced::advanced::image::{self, Renderer as _};
@@ -35,6 +38,9 @@ use cosmic::iced::{
 use pothi_highlight::TokenKind;
 use pothi_keymap::Chord;
 use pothi_markdown::Embed;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
 
 /// The paragraph type of libcosmic's renderer.
 type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
@@ -235,8 +241,8 @@ impl<'a, Message> LivePreview<'a, Message> {
 
     /// Draws what line `index`, laid out as `laid` with its top-left corner
     /// at `origin`, shows behind its text: the box of the code block it
-    /// belongs to, a task's checkbox (D51), and the background of its
-    /// inline code.
+    /// belongs to, the grid of its table (D71), a task's checkbox (D51),
+    /// and the background of its inline code.
     fn draw_code_backgrounds(
         &self,
         renderer: &mut cosmic::Renderer,
@@ -254,23 +260,26 @@ impl<'a, Message> LivePreview<'a, Message> {
                 code_corners(code_line),
             );
         }
-        if let Some((span, task)) = task_box_of(laid)
-            && let Some(rect) = laid.paragraph.span_bounds(span).first()
-        {
-            let at = Rectangle::new(
+        if let Some(row) = &laid.row {
+            draw_grid_row(renderer, row, origin, look);
+        }
+        let at = |rect: Rectangle| {
+            Rectangle::new(
                 Point::new(origin.x + rect.x, origin.y + rect.y),
                 rect.size(),
-            );
-            draw_task_box(renderer, look, at, task);
+            )
+        };
+        if let Some((piece, span, task)) = task_box_of(laid)
+            && let Some(rect) = piece.paragraph.span_bounds(span).first()
+        {
+            draw_task_box(renderer, look, at(piece.placed(*rect)), task);
         }
-        for (span, run) in laid.display.runs().iter().enumerate() {
-            if run.style.code && !run.style.markup {
-                for rect in laid.paragraph.span_bounds(span) {
-                    let at = Rectangle::new(
-                        Point::new(origin.x + rect.x, origin.y + rect.y),
-                        rect.size(),
-                    );
-                    fill(renderer, at, look.code_background);
+        for piece in &laid.pieces {
+            for (span, run) in piece.display.runs().iter().enumerate() {
+                if run.style.code && !run.style.markup {
+                    for rect in piece.paragraph.span_bounds(span) {
+                        fill(renderer, at(piece.placed(rect)), look.code_background);
+                    }
                 }
             }
         }
@@ -284,31 +293,34 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// Decides whether a line shows its source: it does when the caret or the
-    /// selection touches it.
+    /// selection touches it, or any line of the table it is a row of (D71).
     fn view_of(&self, line: usize) -> LineView {
         let head = self.document.head();
         let (start, end) = self.document.selection().unwrap_or((head, head));
-        if (start.line..=end.line).contains(&line) {
+        let (first, last) = self
+            .document
+            .table_row(line)
+            .map_or((line, line), |(_, table)| {
+                (table.first_line, table.last_line)
+            });
+        if start.line <= last && end.line >= first {
             LineView::Source
         } else {
             LineView::Rendered
         }
     }
 
-    /// Makes sure line `index` is laid out for its current text and view,
-    /// reusing the cached layout while its inputs are unchanged.
-    fn lay_out(&self, state: &mut State, index: usize) {
-        let Some(look) = state.look else { return };
-        if state.lines.len() != self.document.line_count() {
-            state.lines.resize_with(self.document.line_count(), || None);
-        }
-        let display = DisplayLine::new(
-            self.document.line(index),
-            self.document.line_styles(index),
-            self.view_of(index),
-        );
-        let views: Vec<(EmbedView, Option<u32>)> = self
-            .document
+    /// The table row line `index` draws as in its table's grid (D71): its
+    /// own, while the table shows rendered.
+    fn grid_row(&self, index: usize) -> Option<(&TableRow, &Table)> {
+        self.document
+            .table_row(index)
+            .filter(|_| self.view_of(index) == LineView::Rendered)
+    }
+
+    /// What each embed of line `index` shows, with the width it asks for.
+    fn embed_views(&self, index: usize) -> Vec<(EmbedView, Option<u32>)> {
+        self.document
             .line_embeds(index)
             .iter()
             .map(|embed| {
@@ -318,13 +330,170 @@ impl<'a, Message> LivePreview<'a, Message> {
                     .map_or(EmbedView::Pending, |view| view(embed));
                 (view, embed.width)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The grid of the table numbered `index` among the note's tables
+    /// (D71), worked out from the text of its rows and kept while that
+    /// text stays the same. Rows past the first [`MEASURED_ROWS`] take the
+    /// widths the measured ones gave.
+    fn grid_of(&self, state: &mut State, index: usize, table: &Table, look: &Look) -> Grid {
+        let revision = self.document.revision();
+        let measured = table.first_line..=table.last_line.min(table.first_line + MEASURED_ROWS);
+        let key = match state.grids.get_mut(&index) {
+            Some(kept) if kept.revision == revision => return kept.grid.clone(),
+            kept => {
+                let mut hasher = std::hash::DefaultHasher::new();
+                for line in measured.clone() {
+                    self.document.line(line).hash(&mut hasher);
+                    self.document.line_styles(line).hash(&mut hasher);
+                }
+                let key = hasher.finish();
+                if let Some(kept) = kept.filter(|kept| kept.key == key) {
+                    kept.revision = revision;
+                    return kept.grid.clone();
+                }
+                key
+            }
+        };
+        let mut natural = vec![0.0_f32; table.columns.len()];
+        for line in measured {
+            let Some((row, _)) = self.document.table_row(line) else {
+                continue;
+            };
+            for (width, display) in natural.iter_mut().zip(self.cell_displays(line, row)) {
+                let needed = shape(&display, look, state.text_width).min_bounds().width;
+                *width = width.max(needed.ceil());
+            }
+        }
+        let grid = Grid::new(&natural, state.text_width, look.table_spacing());
+        state.grids.insert(
+            index,
+            KeptGrid {
+                revision,
+                key,
+                grid: grid.clone(),
+            },
+        );
+        grid
+    }
+
+    /// What each cell of `row`, the table row on line `index`, shows.
+    fn cell_displays(&self, index: usize, row: &TableRow) -> Vec<DisplayLine> {
+        let line = self.document.line(index);
+        let styles = self.document.line_styles(index);
+        row.cells
+            .iter()
+            .map(|cell| {
+                DisplayLine::new(
+                    &line[cell.clone()],
+                    &styles[cell.clone()],
+                    LineView::Rendered,
+                )
+            })
+            .collect()
+    }
+
+    /// Lays out line `index` as `row` of `table`'s grid (D71): each cell's
+    /// text in its column, the `|---|` row as nothing at all.
+    fn lay_out_row(
+        &self,
+        state: &mut State,
+        index: usize,
+        (row, table): (&TableRow, &Table),
+        look: &Look,
+    ) {
+        let grid = self.grid_of(state, row.table, table, look);
+        let displays = self.cell_displays(index, row);
+        let views = self.embed_views(index);
         let embed_keys: Vec<EmbedKey> = views
             .iter()
             .map(|(view, asked)| EmbedKey::of(view, *asked))
             .collect();
         if matches!(&state.lines[index], Some(laid)
-            if laid.display == display && laid.embed_keys == embed_keys)
+        if laid.embed_keys == embed_keys
+            && laid.row.as_ref().is_some_and(|laid| laid.kind == row.kind && laid.grid == grid)
+            && laid.pieces.len() == displays.len()
+            && laid.pieces.iter().zip(displays.iter().zip(&row.cells)).all(
+                |(piece, (display, cell))| piece.display == *display && piece.source == *cell
+            ))
+        {
+            return;
+        }
+        let spacing = look.table_spacing();
+        let top = match row.kind {
+            RowKind::Header => spacing.rule + look.cell_pad_y(),
+            RowKind::Body | RowKind::Rule => look.cell_pad_y(),
+        };
+        let pieces: Vec<TextPiece> = displays
+            .into_iter()
+            .zip(&row.cells)
+            .zip(grid.columns().iter().zip(&table.columns))
+            .map(|((display, cell), (column, alignment))| {
+                let paragraph = shape(&display, look, column.width);
+                let spare = (column.width - paragraph.min_bounds().width).max(0.0);
+                let shift = match alignment {
+                    CellAlignment::Default | CellAlignment::Left => 0.0,
+                    CellAlignment::Center => spare / 2.0,
+                    CellAlignment::Right => spare,
+                };
+                TextPiece {
+                    source: cell.clone(),
+                    display,
+                    paragraph,
+                    corner: Point::new(column.left + shift, top),
+                }
+            })
+            .collect();
+        let text_height = if row.kind == RowKind::Rule {
+            0.0
+        } else {
+            let tallest = pieces
+                .iter()
+                .map(|piece| piece.paragraph.min_bounds().height)
+                .fold(look.row_height(), f32::max);
+            top + tallest + look.cell_pad_y() + spacing.rule
+        };
+        let (embeds, height) =
+            embed_view::lay_out(&views, text_height, state.text_width, look.text_size);
+        state.lines[index] = Some(LaidOutLine {
+            pieces,
+            row: Some(GridRow {
+                grid,
+                kind: row.kind,
+                height: text_height,
+            }),
+            text_height,
+            embed_keys,
+            embeds,
+            height,
+        });
+    }
+
+    /// Makes sure line `index` is laid out for its current text and view,
+    /// reusing the cached layout while its inputs are unchanged.
+    fn lay_out(&self, state: &mut State, index: usize) {
+        let Some(look) = state.look else { return };
+        if state.lines.len() != self.document.line_count() {
+            state.lines.resize_with(self.document.line_count(), || None);
+        }
+        if let Some(row) = self.grid_row(index) {
+            self.lay_out_row(state, index, row, &look);
+            return;
+        }
+        let display = DisplayLine::new(
+            self.document.line(index),
+            self.document.line_styles(index),
+            self.view_of(index),
+        );
+        let views = self.embed_views(index);
+        let embed_keys: Vec<EmbedKey> = views
+            .iter()
+            .map(|(view, asked)| EmbedKey::of(view, *asked))
+            .collect();
+        if matches!(&state.lines[index], Some(laid)
+            if laid.embed_keys == embed_keys
+                && laid.whole().is_some_and(|piece| piece.display == display))
         {
             return;
         }
@@ -341,8 +510,13 @@ impl<'a, Message> LivePreview<'a, Message> {
         let (embeds, height) =
             embed_view::lay_out(&views, text_height, state.text_width, look.text_size);
         state.lines[index] = Some(LaidOutLine {
-            display,
-            paragraph,
+            pieces: vec![TextPiece {
+                source: 0..self.document.line(index).len(),
+                display,
+                paragraph,
+                corner: Point::ORIGIN,
+            }],
+            row: None,
             text_height,
             embed_keys,
             embeds,
@@ -965,6 +1139,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         // Sub-pixel width changes don't change wrapping enough to re-shape.
         if (state.text_width - text_width).abs() >= 0.5 || state.look != Some(look) {
             state.lines.clear();
+            state.grids.clear();
             state.text_width = text_width;
             state.look = Some(look);
         }
@@ -1155,22 +1330,24 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 if let Some((start, end)) = selection
                     && (start.line..=end.line).contains(&index)
                 {
-                    let from = if index == start.line {
-                        laid.display.to_display(start.byte)
-                    } else {
-                        0
-                    };
-                    let to = if index == end.line {
-                        laid.display.to_display(end.byte)
-                    } else {
-                        laid.display.text().len()
-                    };
-                    for rect in laid.paragraph.highlight(
-                        0,
-                        (from, text::Affinity::After),
-                        (to, text::Affinity::Before),
-                    ) {
-                        fill(renderer, at(rect), look.selection);
+                    for piece in &laid.pieces {
+                        let from = if index == start.line {
+                            piece.shown_at(start.byte)
+                        } else {
+                            0
+                        };
+                        let to = if index == end.line {
+                            piece.shown_at(end.byte)
+                        } else {
+                            piece.display.text().len()
+                        };
+                        for rect in piece.paragraph.highlight(
+                            0,
+                            (from, text::Affinity::After),
+                            (to, text::Affinity::Before),
+                        ) {
+                            fill(renderer, at(piece.placed(rect)), look.selection);
+                        }
                     }
                     if index < end.line {
                         // Show that the line break is selected too.
@@ -1182,7 +1359,14 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     }
                 }
 
-                renderer.fill_paragraph(&laid.paragraph, origin, defaults.text_color, text_area);
+                for piece in &laid.pieces {
+                    renderer.fill_paragraph(
+                        &piece.paragraph,
+                        origin + (piece.corner - Point::ORIGIN),
+                        defaults.text_color,
+                        text_area,
+                    );
+                }
 
                 draw_text_lines(renderer, laid, origin, &look, defaults.text_color);
 
@@ -1296,6 +1480,9 @@ struct State {
     /// Laid-out lines by line index; `None` marks a line outside the
     /// laid-out window.
     lines: Vec<Option<LaidOutLine>>,
+    /// The grids of the tables laid out, by each table's number among the
+    /// note's tables (D71).
+    grids: HashMap<usize, KeptGrid>,
     /// Width the lines were laid out for.
     text_width: f32,
     /// Height of the text area.
@@ -1351,12 +1538,76 @@ struct ScrollTop {
     offset: f32,
 }
 
-/// A line shaped for drawing, kept with the display form it was shaped from.
-struct LaidOutLine {
+/// How many rows of a table are measured for its columns' widths (D71), so
+/// a table of any length costs a bounded amount of shaping.
+const MEASURED_ROWS: usize = 100;
+
+/// A table's grid as last worked out, kept while its rows' text is the
+/// same.
+struct KeptGrid {
+    /// The document's revision the grid was last checked against.
+    revision: u64,
+    /// What the grid was measured from: a hash of its measured rows' text
+    /// and styles.
+    key: u64,
+    grid: Grid,
+}
+
+/// A piece of a line's text shaped on its own: the whole line, or one cell
+/// of a table row (D71). Kept with the display form it was shaped from.
+struct TextPiece {
+    /// The piece's bytes in its line.
+    source: Range<usize>,
     display: DisplayLine,
     paragraph: Paragraph,
+    /// The piece's top-left corner within its line.
+    corner: Point,
+}
+
+impl TextPiece {
+    /// The shown byte, within the piece, of the line's source byte `byte`;
+    /// a byte outside the piece counts as the piece's nearer end.
+    fn shown_at(&self, byte: usize) -> usize {
+        let within = byte.clamp(self.source.start, self.source.end);
+        self.display.to_display(within - self.source.start)
+    }
+
+    /// The line's source byte that shown byte `shown` of the piece shows.
+    fn source_at(&self, shown: usize) -> usize {
+        self.source.start + self.display.to_source(shown)
+    }
+
+    /// `rect`, given within the piece, as it lies within the line.
+    fn placed(&self, rect: Rectangle) -> Rectangle {
+        Rectangle::new(
+            Point::new(self.corner.x + rect.x, self.corner.y + rect.y),
+            rect.size(),
+        )
+    }
+
+    /// `point`, given within the line, as it lies within the piece.
+    fn local(&self, point: Point) -> Point {
+        Point::new(point.x - self.corner.x, point.y - self.corner.y)
+    }
+}
+
+/// The grid a line is a row of, when it draws as one (D71).
+struct GridRow {
+    grid: Grid,
+    kind: RowKind,
+    /// The row's height in the grid, without what shows under it.
+    height: f32,
+}
+
+/// A line shaped for drawing.
+struct LaidOutLine {
+    /// The line's text: one piece for a whole line, one per cell for a row
+    /// of a grid, none for a grid's `|---|` row.
+    pieces: Vec<TextPiece>,
+    /// The grid the line is a row of, when it draws as one.
+    row: Option<GridRow>,
     /// The height of the line's text at its top: none for a rendered line
-    /// that shows only embeds.
+    /// that shows only embeds, the whole row for a row of a grid.
     text_height: f32,
     /// What each of the line's embeds showed when it was laid out.
     embed_keys: Vec<EmbedKey>,
@@ -1364,6 +1615,35 @@ struct LaidOutLine {
     embeds: Vec<LaidEmbed>,
     /// The whole line's height: its text and its embeds.
     height: f32,
+}
+
+impl LaidOutLine {
+    /// The line's one piece, when it is laid out whole.
+    fn whole(&self) -> Option<&TextPiece> {
+        match self.row {
+            Some(_) => None,
+            None => self.pieces.first(),
+        }
+    }
+
+    /// The piece that holds source byte `byte` of the line: the last that
+    /// starts at or before it, else the first.
+    fn piece_of(&self, byte: usize) -> Option<&TextPiece> {
+        self.pieces
+            .iter()
+            .rev()
+            .find(|piece| piece.source.start <= byte)
+            .or(self.pieces.first())
+    }
+
+    /// The piece a point `x` pixels from the line's left edge belongs to:
+    /// the cell of the column it is in, or the whole line.
+    fn piece_at(&self, x: f32) -> Option<&TextPiece> {
+        match &self.row {
+            Some(row) => self.pieces.get(row.grid.column_at(x)?),
+            None => self.pieces.first(),
+        }
+    }
 }
 
 /// The colours and text size baked into laid-out lines, from the theme.
@@ -1382,6 +1662,8 @@ struct Look {
     task_border: Color,
     task_fill: Color,
     task_tick: Color,
+    /// The rules of a table's grid (D71).
+    table_rule: Color,
 }
 
 /// The colour of each kind of highlighted code, from the COSMIC palette's
@@ -1456,7 +1738,22 @@ impl Look {
             task_border: Color { a: 0.6, ..text },
             task_fill: accent,
             task_tick: Color::from(palette.on_accent_color()),
+            table_rule: Color { a: 0.2, ..text },
         }
+    }
+
+    /// The sizes of a table's grid (D71), in step with the text size.
+    fn table_spacing(&self) -> Spacing {
+        Spacing {
+            pad: (self.text_size * 0.6).round(),
+            rule: 1.0,
+            least: (self.text_size * 4.0).round(),
+        }
+    }
+
+    /// The space above and below a table cell's text.
+    fn cell_pad_y(&self) -> f32 {
+        (self.text_size * 0.25).round()
     }
 
     /// Height of one row of body text.
@@ -1509,7 +1806,11 @@ fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, 
     } else {
         cosmic::font::default()
     };
-    if style.strong || style.heading > 0 || style.token == TokenKind::Heading {
+    if style.strong
+        || style.heading > 0
+        || style.token == TokenKind::Heading
+        || style.table == TablePart::Header
+    {
         font.weight = font::Weight::Bold;
     }
     if style.emphasis || style.token == TokenKind::Comment {
@@ -1519,7 +1820,11 @@ fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, 
     if style.heading > 0 {
         span = span.size(look.size_of(style));
     }
-    if style.markup || style.fence_info || style.task_done || style.list_marker != ListMarker::None
+    if style.markup
+        || style.fence_info
+        || style.task_done
+        || style.table == TablePart::Rule
+        || style.list_marker != ListMarker::None
     {
         span = span.color(look.syntax);
     } else if style.link {
@@ -1537,14 +1842,30 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
         return Position::new(index, 0);
     };
     // Below the text, on the line's embeds, is the end of the line.
-    let shown = if local.y >= laid.text_height {
-        laid.display.text().len()
+    let is_below = local.y >= laid.text_height;
+    let piece = if is_below {
+        laid.pieces.last()
     } else {
-        laid.paragraph
-            .hit_test(local)
-            .map_or(laid.display.text().len(), text::Hit::cursor)
+        laid.piece_at(local.x)
     };
-    Position::new(index, laid.display.to_source(shown))
+    let Some(piece) = piece else {
+        return Position::new(index, 0);
+    };
+    let end = piece.display.text().len();
+    let shown = if is_below {
+        end
+    } else {
+        // A cell's text is shorter than its row when the padding or a
+        // taller cell beside it makes the row: a point above or below the
+        // text counts as on its first or last row.
+        let within = piece.local(local);
+        let last_row = (piece.paragraph.min_bounds().height - 1.0).max(0.0);
+        piece
+            .paragraph
+            .hit_test(Point::new(within.x, within.y.clamp(0.0, last_row)))
+            .map_or(end, text::Hit::cursor)
+    };
+    Position::new(index, piece.source_at(shown))
 }
 
 /// The laid-out line of `document` under `point` (relative to the text
@@ -1572,19 +1893,23 @@ fn laid_line_at(state: &State, document: &Document, point: Point) -> Option<(usi
 /// link, or on a wrapped row's other end, is not on it.
 fn link_under(state: &State, index: usize, local: Point) -> Option<Position> {
     let laid = state.lines.get(index)?.as_ref()?;
-    laid.display
-        .runs()
-        .iter()
-        .enumerate()
-        .find(|(span, run)| {
-            run.style.link
-                && laid
-                    .paragraph
-                    .span_bounds(*span)
-                    .iter()
-                    .any(|rect| rect.contains(local))
-        })
-        .map(|(_, run)| Position::new(index, laid.display.to_source(run.range.start)))
+    laid.pieces.iter().find_map(|piece| {
+        let within = piece.local(local);
+        piece
+            .display
+            .runs()
+            .iter()
+            .enumerate()
+            .find(|(span, run)| {
+                run.style.link
+                    && piece
+                        .paragraph
+                        .span_bounds(*span)
+                        .iter()
+                        .any(|rect| rect.contains(within))
+            })
+            .map(|(_, run)| Position::new(index, piece.source_at(run.range.start)))
+    })
 }
 
 /// How many body rows Page Up/Down moves: a view's worth less one row of
@@ -1603,13 +1928,19 @@ fn rows_per_page(view_height: f32, look: &Look) -> usize {
 /// Returns the caret's top-left corner relative to its line's top-left corner,
 /// and the caret's height, for source byte `byte` of a laid-out line.
 fn caret_in_line(laid: &LaidOutLine, byte: usize, look: &Look) -> (Point, f32) {
-    let shown = laid.display.to_display(byte);
-    let corner = laid
+    let Some(piece) = laid.piece_of(byte) else {
+        return (Point::ORIGIN, look.row_height());
+    };
+    let shown = piece.shown_at(byte);
+    let corner = piece
         .paragraph
         .cursor_position(0, shown, text::Affinity::Before)
         .unwrap_or(Point::ORIGIN);
-    let height = look.size_of(laid.display.style_before(shown)) * LINE_HEIGHT;
-    (corner, height)
+    let height = look.size_of(piece.display.style_before(shown)) * LINE_HEIGHT;
+    (
+        piece.placed(Rectangle::new(corner, Size::ZERO)).position(),
+        height,
+    )
 }
 
 /// Draws a line's `embeds` under its text, the line's top-left corner at
@@ -1671,19 +2002,21 @@ fn code_corners(line: CodeLine) -> cosmic::iced::border::Radius {
 }
 
 /// Fills `bounds` with `color`, its corners rounded by `radius`.
-/// The run of `laid` that shows a task's checkbox, by its span index,
-/// with the task's state; `None` on a line without one or showing its
-/// source.
-fn task_box_of(laid: &LaidOutLine) -> Option<(usize, TaskBox)> {
-    let text = laid.display.text();
-    laid.display
+/// The run of `laid` that shows a task's checkbox, by its piece and span
+/// index, with the task's state; `None` on a line without one or showing
+/// its source.
+fn task_box_of(laid: &LaidOutLine) -> Option<(&TextPiece, usize, TaskBox)> {
+    let piece = laid.whole()?;
+    let text = piece.display.text();
+    piece
+        .display
         .runs()
         .iter()
         .enumerate()
         .find(|(_, run)| {
             run.style.task != TaskBox::None && text[run.range.clone()].starts_with(TASK_BOX)
         })
-        .map(|(span, run)| (span, run.style.task))
+        .map(|(span, run)| (piece, span, run.style.task))
 }
 
 /// Whether `local`, relative to line `index`'s top-left corner, lies on
@@ -1692,8 +2025,9 @@ fn task_box_under(state: &State, index: usize, local: Point) -> bool {
     let Some(Some(laid)) = state.lines.get(index) else {
         return false;
     };
-    task_box_of(laid).is_some_and(|(span, _)| {
-        laid.paragraph
+    task_box_of(laid).is_some_and(|(piece, span, _)| {
+        piece
+            .paragraph
             .span_bounds(span)
             .iter()
             .any(|rect| rect.contains(local))
@@ -1752,28 +2086,67 @@ fn draw_text_lines(
     look: &Look,
     text_color: Color,
 ) {
-    for (span, run) in laid.display.runs().iter().enumerate() {
-        if run.style.markup || !(run.style.link || run.style.strikethrough || run.style.task_done) {
-            continue;
-        }
-        let (height_share, color) = if run.style.link {
-            (0.78, look.link)
-        } else if run.style.task_done {
-            (0.52, look.syntax)
-        } else {
-            (0.52, text_color)
-        };
-        for rect in laid.paragraph.span_bounds(span) {
-            let line = Rectangle::new(
-                Point::new(
-                    origin.x + rect.x,
-                    origin.y + rect.y + rect.height * height_share,
-                ),
-                Size::new(rect.width, 1.0),
-            );
-            fill(renderer, line, color);
+    for piece in &laid.pieces {
+        for (span, run) in piece.display.runs().iter().enumerate() {
+            if run.style.markup
+                || !(run.style.link || run.style.strikethrough || run.style.task_done)
+            {
+                continue;
+            }
+            let (height_share, color) = if run.style.link {
+                (0.78, look.link)
+            } else if run.style.task_done {
+                (0.52, look.syntax)
+            } else {
+                (0.52, text_color)
+            };
+            for rect in piece.paragraph.span_bounds(span) {
+                let rect = piece.placed(rect);
+                let line = Rectangle::new(
+                    Point::new(
+                        origin.x + rect.x,
+                        origin.y + rect.y + rect.height * height_share,
+                    ),
+                    Size::new(rect.width, 1.0),
+                );
+                fill(renderer, line, color);
+            }
         }
     }
+}
+
+/// Draws the part of a table's grid that the row `row` holds, the row's
+/// top-left corner at `origin` (D71): the rules beside each cell and under
+/// the row, and for the header its shade and the rule over it. The `|---|`
+/// row draws nothing.
+fn draw_grid_row(renderer: &mut cosmic::Renderer, row: &GridRow, origin: Point, look: &Look) {
+    if row.kind == RowKind::Rule {
+        return;
+    }
+    let rule = look.table_spacing().rule;
+    let width = row.grid.width();
+    let height = row.height;
+    if row.kind == RowKind::Header {
+        let shade = Rectangle::new(origin, Size::new(width, height));
+        fill(renderer, shade, look.code_background);
+        fill(
+            renderer,
+            Rectangle::new(origin, Size::new(width, rule)),
+            look.table_rule,
+        );
+    }
+    for left in row.grid.rules() {
+        let beside = Rectangle::new(
+            Point::new(origin.x + left, origin.y),
+            Size::new(rule, height),
+        );
+        fill(renderer, beside, look.table_rule);
+    }
+    let under = Rectangle::new(
+        Point::new(origin.x, origin.y + height - rule),
+        Size::new(width, rule),
+    );
+    fill(renderer, under, look.table_rule);
 }
 
 /// Draws what folding adds to a heading's line `laid`, whose corner is at

@@ -24,6 +24,7 @@ mod markdown;
 mod reveal;
 mod shortcuts;
 mod suggestions;
+mod table_grid;
 mod widget;
 
 pub use document::{Action, Document, DocumentId, Fold, Motion, Position, TextId};
