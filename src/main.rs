@@ -9,7 +9,9 @@
 
 mod app;
 mod app_command;
+mod command_names;
 mod comparison;
+mod config_change;
 mod config_file;
 mod context_sections;
 mod copied_secret;
@@ -17,6 +19,7 @@ mod destination;
 mod diagnostic_log;
 mod drag_label;
 mod editor_menu;
+mod editor_settings;
 mod explorer;
 mod file_change;
 mod file_drag;
@@ -44,6 +47,7 @@ mod quick_switcher;
 mod recent_notes;
 mod secret_text;
 mod session;
+mod settings_screen;
 mod single_flight;
 mod state_file;
 mod table_menu;

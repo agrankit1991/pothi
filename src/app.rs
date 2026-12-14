@@ -9,12 +9,14 @@
 
 use crate::app_command::{AppCommand, Command, is_known};
 use crate::comparison::{Comparison, Row};
-use crate::config_file::Config;
+use crate::config_change::ConfigChange;
+use crate::config_file::{self, Config};
 use crate::context_sections::{ContextSection, ContextSections};
 use crate::copied_secret::{self, CopiedSecret};
 use crate::destination::{Destination, destination};
 use crate::drag_label::drag_label;
 use crate::editor_menu;
+use crate::editor_settings::TEXT_SIZES;
 use crate::explorer::Explorer;
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
@@ -36,6 +38,9 @@ use crate::private_memory;
 use crate::quick_switcher::QuickSwitcher;
 use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
+use crate::settings_screen::{
+    self, SettingsEvent, SettingsNotice, SettingsScreen, ShortcutRow, shortcut_groups,
+};
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
@@ -253,8 +258,14 @@ pub(crate) struct Pothi {
     key_binds: HashMap<menu::KeyBind, Command>,
     /// Whether the dialog that says what Pothi is shows.
     shows_about: bool,
-    /// The config file's place, shown in that dialog.
+    /// The config file's place, shown in that dialog and written by the
+    /// settings screen.
     config_file: Option<PathBuf>,
+    /// The settings in use, as the config file holds them (D44).
+    config: Config,
+    /// The settings screen, while it shows in the Context panel's place
+    /// (D73).
+    settings: Option<SettingsScreen>,
     /// Where the vault and note open are remembered (D49).
     state_file: Option<PathBuf>,
     /// The place last remembered there, or read from there at start.
@@ -343,6 +354,48 @@ pub(crate) enum WindowEvent {
     ToggleFileTree,
     /// Shows or closes the dialog that says what Pothi is.
     ShowAbout(bool),
+    /// Shows the settings screen in the Context panel's place, or closes
+    /// it (D73).
+    ShowSettings(bool),
+}
+
+/// One command of the settings screen with its shortcuts and the buttons
+/// that change them; while `recording` is this command, the wait for its
+/// new shortcut.
+fn shortcut_row<'a>(row: ShortcutRow, recording: Option<Command>) -> Element<'a, Message> {
+    let command = row.command;
+    let event = |event: SettingsEvent| Message::Settings(event);
+    if recording == Some(command) {
+        let cancel = button::text(fl!("cancel")).on_press(event(SettingsEvent::StopRecording));
+        return widget::settings::item::builder(row.name)
+            .description(fl!("settings-recording"))
+            .control(cancel)
+            .into();
+    }
+    let has_shortcut = !row.chords.is_empty();
+    let chords = if has_shortcut {
+        row.chords.join(", ")
+    } else {
+        fl!("settings-no-shortcut")
+    };
+    let change =
+        button::text(fl!("settings-change")).on_press(event(SettingsEvent::Record(command)));
+    let remove = button::icon(icon::from_name("edit-delete-symbolic"))
+        .on_press_maybe(has_shortcut.then(|| event(SettingsEvent::Unbind(command))));
+    let reset = button::icon(icon::from_name("edit-undo-symbolic")).on_press_maybe(
+        row.is_users
+            .then(|| event(SettingsEvent::UsePreset(command))),
+    );
+    let buttons = cosmic::iced::widget::row![
+        change,
+        with_tooltip(remove, fl!("settings-remove")),
+        with_tooltip(reset, fl!("settings-reset")),
+    ]
+    .align_y(Alignment::Center);
+    widget::settings::item::builder(row.name)
+        .description(chords)
+        .control(buttons)
+        .into()
 }
 
 /// How wide the menu bar's menus and the editor's menu are drawn, in
@@ -466,6 +519,8 @@ pub(crate) enum Message {
     ShowContext(bool),
     /// The user did something in the Context panel's sections (D59).
     Context(ContextEvent),
+    /// The user did something in the settings screen (D73).
+    Settings(SettingsEvent),
     /// Something happened to the version history (D53).
     History(HistoryEvent),
     /// Show the quick switcher.
@@ -555,6 +610,8 @@ impl cosmic::Application for Pothi {
             key_binds: HashMap::new(),
             shows_about: false,
             config_file: flags.config_file,
+            config: Config::default(),
+            settings: None,
             state_file: flags.state_file,
             place_kept: flags.last_place.clone(),
             history: VersionHistory::default(),
@@ -570,7 +627,15 @@ impl cosmic::Application for Pothi {
             idle_lock: IdleLock::default(),
             stretching: Stretching::Full,
         };
-        pothi.apply_config(&flags.config, flags.config_problem);
+        let problems: Vec<String> = flags
+            .config_problem
+            .into_iter()
+            .inspect(|problem| tracing::warn!(target: "pothi::config", "{problem}"))
+            .chain(pothi.apply_config(flags.config))
+            .collect();
+        if let Some(first) = problems.into_iter().next() {
+            pothi.session.fail(fl!("config-problem", problem = first));
+        }
         let work = match (flags.path, flags.last_place) {
             (Some(path), _) => pothi.start_at(&path),
             (None, Some(place)) => pothi.resume(place),
@@ -595,6 +660,12 @@ impl cosmic::Application for Pothi {
     }
 
     fn context_drawer(&self) -> ContextDrawer<'_, Message> {
+        if let Some(settings) = &self.settings {
+            let close = Message::Window(WindowEvent::ShowSettings(false));
+            return context_drawer(self.settings_view(), close)
+                .title(fl!("settings"))
+                .footer(self.settings_footer(settings));
+        }
         context_drawer(self.context_panel(), Message::ShowContext(false))
             .title(fl!("context-panel"))
     }
@@ -629,7 +700,7 @@ impl cosmic::Application for Pothi {
             .push(text::caption(caret))
             .push(text::caption(words));
         if self.vault.is_some() {
-            let shown = self.core.show_context();
+            let shown = self.shows_context_panel();
             let mut panel_icon = icon::from_svg_bytes(CONTEXT_PANEL_ICON);
             panel_icon.symbolic = true;
             let button = button::icon(panel_icon)
@@ -713,6 +784,8 @@ impl cosmic::Application for Pothi {
     fn on_escape(&mut self) -> Task<Message> {
         if self.file_drag.take().is_some() {
             Task::none()
+        } else if self.records_a_shortcut() {
+            self.update(Message::Settings(SettingsEvent::StopRecording))
         } else if self.session.prompt().is_some() {
             self.update(Message::Answer(Answer::Cancel))
         } else if self.shows_about {
@@ -830,7 +903,9 @@ impl cosmic::Application for Pothi {
             )
             .shortcuts(&self.shortcuts)
             .reveal(self.reveal)
-            .covered(self.dialog().is_some());
+            .text_size(f32::from(self.config.editor.text_size().0))
+            // While a shortcut is recorded the keys are the settings screen's.
+            .covered(self.dialog().is_some() || self.records_a_shortcut());
         // A dragged note can only be linked from an open note (D38).
         let is_linking = self.session.note().is_some()
             && self
@@ -881,7 +956,7 @@ impl cosmic::Application for Pothi {
         // Any message may change the note's headings or bring the outline
         // into view, and the view only borrows, so the outline is read
         // here; it costs nothing while the text stays as it is (D59).
-        if self.core.show_context() && self.sections.is_open(ContextSection::Outline) {
+        if self.shows_context_panel() && self.sections.is_open(ContextSection::Outline) {
             self.outline.refresh(self.session.document());
         }
         // Any message may add, resolve or drop an embed (an edit, another
@@ -959,11 +1034,16 @@ impl Pothi {
             Message::Follow(position) => return self.follow(position),
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
             Message::ShowContext(show) => {
+                self.settings = None;
                 self.core.set_show_context(show);
                 return self.list_versions();
             }
             Message::Context(event) => {
                 self.context_event(event);
+                None
+            }
+            Message::Settings(event) => {
+                self.settings_event(event);
                 None
             }
             Message::History(event) => return self.history_event(event),
@@ -1570,7 +1650,7 @@ impl Pothi {
     /// after a save, a load or a change on disk, any of which may add a
     /// version or open another note.
     fn list_versions(&mut self) -> Task<Message> {
-        if !self.core.show_context() {
+        if !self.shows_context_panel() {
             return Task::none();
         }
         let work = self.history.list(self.session.note());
@@ -1618,6 +1698,66 @@ impl Pothi {
     /// in sections: its headings (D59), the notes that link to it, and its
     /// earlier versions (D53). A version opened to compare takes the
     /// panel's place.
+    /// What stays in view under the settings screen's list: what went
+    /// wrong with the last change, or else where changes are saved.
+    fn settings_footer(&self, settings: &SettingsScreen) -> Element<'_, Message> {
+        if let Some(notice) = settings.notice() {
+            return widget::warning(notice.text())
+                .on_close(Message::Settings(SettingsEvent::DismissNotice))
+                .into();
+        }
+        let file = match &self.config_file {
+            Some(file) => fl!("settings-file", path = file.display().to_string()),
+            None => fl!("settings-no-file"),
+        };
+        text::caption(file).into()
+    }
+
+    /// The settings screen (D73): the note's text size, when an encrypted
+    /// vault left alone locks, and every command with its shortcuts. Each
+    /// change is saved into the config file as it is made.
+    fn settings_view(&self) -> Element<'_, Message> {
+        let recording = self.settings.as_ref().and_then(SettingsScreen::recording);
+        let size = self.config.editor.text_size().0;
+        let text_size = widget::spin_button(
+            size.to_string(),
+            fl!("settings-text-size"),
+            size,
+            1,
+            *TEXT_SIZES.start(),
+            *TEXT_SIZES.end(),
+            |size| Message::Settings(SettingsEvent::TextSize(size)),
+        );
+        let minutes = self.idle_lock.minutes();
+        let choices = settings_screen::lock_choices(minutes);
+        let selected = choices.iter().position(|each| *each == minutes);
+        let labels: Vec<String> = choices
+            .into_iter()
+            .map(|count| fl!("settings-minutes", count = count))
+            .collect();
+        let lock = widget::dropdown(labels, selected, |index| {
+            Message::Settings(SettingsEvent::LockAfter(index))
+        });
+        let mut sections: Vec<Element<'_, Message>> = vec![
+            widget::settings::section()
+                .title(fl!("settings-editor"))
+                .add(widget::settings::item(fl!("settings-text-size"), text_size))
+                .into(),
+            widget::settings::section()
+                .title(fl!("settings-encrypted-vaults"))
+                .add(widget::settings::item(fl!("settings-lock-after"), lock))
+                .into(),
+        ];
+        for group in shortcut_groups(&self.keymap, &self.config) {
+            let section = group.rows.into_iter().fold(
+                widget::settings::section().title(group.title),
+                |section, row| section.add(shortcut_row(row, recording)),
+            );
+            sections.push(section.into());
+        }
+        widget::settings::view_column(sections).into()
+    }
+
     fn context_panel(&self) -> Element<'_, Message> {
         if let Some(opened) = self.history.opened() {
             return self.version_view(opened);
@@ -1872,6 +2012,10 @@ impl Pothi {
             }
             WindowEvent::ToggleFileTree => self.core.nav_bar_toggle(),
             WindowEvent::ShowAbout(shows) => self.shows_about = shows,
+            WindowEvent::ShowSettings(shows) => {
+                self.settings = shows.then(SettingsScreen::default);
+                self.core.set_show_context(shows);
+            }
         }
         Task::none()
     }
@@ -1980,26 +2124,72 @@ impl Pothi {
         self.list_in_background(scanned.next)
     }
 
-    /// Builds the keymap the config describes (D43, D44). What can't be
-    /// used is logged, and the first of it shown to the user.
-    fn apply_config(&mut self, config: &Config, problem: Option<String>) {
+    /// Takes `config` into use (D43, D44): the keymap it describes, when a
+    /// vault left alone locks, the note's text size. What it holds that
+    /// can't be used is logged and given back, for the caller to tell the
+    /// user.
+    fn apply_config(&mut self, config: Config) -> Vec<String> {
         let (keymap, keymap_problems) = pothi_keymap::keymap(&config.keymap, is_known);
         self.shortcuts = Shortcuts::new(&keymap);
         self.key_binds = menu_shortcuts::key_binds(&keymap);
         self.keymap = keymap;
         let (idle_lock, idle_problem) = IdleLock::new(&config.encrypted_vaults);
-        self.idle_lock = idle_lock;
-        let problems: Vec<String> = problem
-            .into_iter()
-            .chain(keymap_problems.iter().map(ToString::to_string))
+        self.idle_lock = idle_lock.since(&self.idle_lock);
+        let (_, text_problem) = config.editor.text_size();
+        self.config = config;
+        let problems: Vec<String> = keymap_problems
+            .iter()
+            .map(ToString::to_string)
             .chain(idle_problem)
+            .chain(text_problem)
             .collect();
         for problem in &problems {
             tracing::warn!(target: "pothi::config", "{problem}");
         }
-        if let Some(first) = problems.into_iter().next() {
-            self.session.fail(fl!("config-problem", problem = first));
+        problems
+    }
+
+    /// Makes `change` in the config file and takes the settings the file
+    /// then holds into use (D73), telling the settings screen how it went.
+    /// The file is a few lines and is written here, so two changes made
+    /// one after the other reach it in that order.
+    fn change_config(&mut self, change: &ConfigChange) {
+        let outcome = match &self.config_file {
+            None => Err(SettingsNotice::NoFile),
+            Some(file) => config_file::change(file, change).map_err(SettingsNotice::NotSaved),
+        };
+        let outcome = outcome.map(|config| self.apply_config(config));
+        if let Some(settings) = &mut self.settings {
+            settings.changed(outcome);
         }
+    }
+
+    /// Takes in something done in the settings screen, and makes the
+    /// change it asks for. Events for a screen already closed change
+    /// nothing.
+    fn settings_event(&mut self, event: SettingsEvent) {
+        let minutes = self.idle_lock.minutes();
+        let change = self
+            .settings
+            .as_mut()
+            .and_then(|settings| settings.follow(event, minutes));
+        if let Some(change) = change {
+            self.change_config(&change);
+        }
+    }
+
+    /// Whether the Context panel shows: the drawer open on the open
+    /// note's context, which the settings screen shares the place of.
+    fn shows_context_panel(&self) -> bool {
+        self.core.show_context() && self.settings.is_none()
+    }
+
+    /// Whether a command in the settings screen waits for its new
+    /// shortcut, so key presses are the screen's.
+    fn records_a_shortcut(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|settings| settings.recording().is_some())
     }
 
     /// The message that carries out `command`.
@@ -2014,12 +2204,15 @@ impl Pothi {
             AppCommand::ImportFiles => Message::Import(ImportEvent::ChooseFiles),
             AppCommand::ImportFolder => Message::Import(ImportEvent::ChooseFolder),
             AppCommand::OpenSwitcher => Message::OpenSwitcher,
-            AppCommand::ToggleContextPanel => Message::ShowContext(!self.core.show_context()),
+            AppCommand::ToggleContextPanel => Message::ShowContext(!self.shows_context_panel()),
             AppCommand::GoBack => Message::Go(Direction::Back),
             AppCommand::GoForward => Message::Go(Direction::Forward),
             AppCommand::ToggleFileTree => Message::Window(WindowEvent::ToggleFileTree),
             AppCommand::ShowAbout => Message::Window(WindowEvent::ShowAbout(true)),
             AppCommand::Quit => Message::CloseRequested,
+            AppCommand::OpenSettings => {
+                Message::Window(WindowEvent::ShowSettings(self.settings.is_none()))
+            }
         }
     }
 
@@ -2081,7 +2274,7 @@ impl Pothi {
             can_go_back: navigation.can_go(Direction::Back),
             can_go_forward: navigation.can_go(Direction::Forward),
             shows_file_tree: self.core.nav_bar_active(),
-            shows_context_panel: self.core.show_context(),
+            shows_context_panel: self.shows_context_panel(),
         }
     }
 
@@ -2236,6 +2429,16 @@ impl Pothi {
         else {
             return Task::none();
         };
+        if self.records_a_shortcut() {
+            let change = Chord::of_press(key, *physical_key, *modifiers).and_then(|chord| {
+                let settings = self.settings.as_mut()?;
+                settings.pressed(chord, &self.keymap)
+            });
+            if let Some(change) = change {
+                self.change_config(&change);
+            }
+            return Task::none();
+        }
         let command = Chord::of_press(key, *physical_key, *modifiers)
             .filter(Chord::is_shortcut)
             .and_then(|chord| self.keymap.command(&chord))

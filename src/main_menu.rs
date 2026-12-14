@@ -83,7 +83,7 @@ fn editor(label: String, command: EditorCommand, applies: bool) -> MenuEntry<Com
 }
 
 /// The File menu: notes and folders made, a folder opened as the vault,
-/// files brought in, the note saved, Pothi closed.
+/// files brought in, the note saved, the settings, Pothi closed.
 fn file(state: MenuState) -> Vec<MenuEntry<Command>> {
     vec![
         app(fl!("new-note"), AppCommand::NewNote, state.has_vault),
@@ -104,6 +104,7 @@ fn file(state: MenuState) -> Vec<MenuEntry<Command>> {
         MenuEntry::Divider,
         app(fl!("save"), AppCommand::SaveNote, state.can_save),
         MenuEntry::Divider,
+        app(fl!("settings"), AppCommand::OpenSettings, true),
         app(fl!("quit"), AppCommand::Quit, true),
     ]
 }

@@ -135,6 +135,9 @@ toml = { version = "1.2", default-features = false, features = [
     # Writes the state file (D49).
     "display",
 ] }
+# Writes a setting changed in the settings screen into config.toml with
+# the file's comments and layout kept (D73); xtask uses it the same way.
+toml_edit = "0.25"
 tracing = "0.1"
 # Bridges records from crates using the log facade, libcosmic among them,
 # into the diagnostic log (D41). Already in the tree through

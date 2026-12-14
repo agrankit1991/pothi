@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Pothi's config file (D44): `~/.config/pothi/config.toml`, the one place
-//! the user's settings live, read once at start.
+//! the user's settings live, read at start and written when a setting is
+//! changed in the settings screen (D73).
 
+use crate::config_change::{ConfigChange, changed};
+use crate::editor_settings::EditorSettings;
 use crate::idle_lock::EncryptedVaultSettings;
 use pothi_keymap::KeymapSettings;
 use serde::Deserialize;
@@ -19,6 +22,8 @@ pub(crate) struct Config {
     pub(crate) keymap: KeymapSettings,
     /// The `[encrypted_vaults]` section: when a vault left alone locks.
     pub(crate) encrypted_vaults: EncryptedVaultSettings,
+    /// The `[editor]` section: how the note is drawn.
+    pub(crate) editor: EditorSettings,
 }
 
 /// The config file's place: `pothi/config.toml` in the user's config folder
@@ -46,6 +51,42 @@ pub(crate) fn load(path: Option<&Path>) -> (Config, Option<String>) {
             Some(format!("{}: {error}", path.display())),
         ),
     }
+}
+
+/// Makes `change` in the config file at `path`, keeping all else in the
+/// file as it is written, and gives the settings the file then holds. The
+/// file is read as it is on disk at the call, so what the user wrote by
+/// hand since Pothi started is kept; a missing file, and its folder, are
+/// made. The new text takes the file's place whole, by a rename.
+///
+/// # Errors
+///
+/// When the file can't be read or written, or does not parse: nothing is
+/// written then, and the reason is for the user, who mends the file.
+pub(crate) fn change(path: &Path, change: &ConfigChange) -> Result<Config, String> {
+    let told = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(told(&error)),
+    };
+    let text = changed(&text, change).map_err(|error| told(&error))?;
+    // What is written must read back, or the next start would lose every
+    // setting to one bad value.
+    let config = toml::from_str(&text).map_err(|error| told(&error))?;
+    write(path, &text).map_err(|error| told(&error))?;
+    Ok(config)
+}
+
+/// Puts `text` in the file at `path` whole: written beside it first, then
+/// renamed over it, so a crash leaves the old file or the new one.
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let beside = path.with_extension("toml.pothi-tmp");
+    std::fs::write(&beside, text)?;
+    std::fs::rename(&beside, path)
 }
 
 #[cfg(test)]

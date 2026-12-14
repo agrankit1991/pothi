@@ -55,3 +55,20 @@ fn the_limit_comes_from_the_settings_within_a_day() {
         );
     }
 }
+
+#[test]
+fn a_changed_limit_keeps_counting_from_the_last_activity() {
+    let start = Instant::now();
+    let mut lock = IdleLock::default();
+    lock.active(start);
+    assert_eq!(lock.minutes(), 15);
+    let (shorter, problem) = IdleLock::new(&settings(5));
+    assert_eq!(problem, None);
+    let shorter = shorter.since(&lock);
+    assert_eq!(shorter.minutes(), 5);
+    assert!(!shorter.is_due(start + Duration::from_mins(4)));
+    assert!(shorter.is_due(start + Duration::from_mins(5)));
+    // A lock that has seen no activity passes none on.
+    let untouched = IdleLock::new(&settings(5)).0.since(&IdleLock::default());
+    assert!(!untouched.is_due(start + Duration::from_mins(50)));
+}

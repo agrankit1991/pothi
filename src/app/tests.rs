@@ -1762,6 +1762,7 @@ fn every_app_command_has_its_message() {
             "Window(ToggleFileTree)",
             "Window(ShowAbout(true))",
             "CloseRequested",
+            "Window(ShowSettings(true))",
         ]
     );
 }
@@ -4444,4 +4445,292 @@ fn an_editor_command_from_the_menu_bar_hands_the_keyboard_back_to_the_note() {
         matches!(&messages[..], [Message::Edit(Action::Insert(text))] if text == "x"),
         "{messages:?}"
     );
+}
+
+/// Starts Pothi on `folder` with its config file at `config_file`, read
+/// as Pothi reads it at start.
+fn start_with_config_file(folder: &TempDir, config_file: &Path) -> Pothi {
+    let (config, config_problem) = config_file::load(Some(config_file));
+    let flags = Flags {
+        path: Some(folder.path().to_path_buf()),
+        config,
+        config_problem,
+        last_place: None,
+        state_file: None,
+        config_file: Some(config_file.to_path_buf()),
+    };
+    let (mut pothi, task) = Pothi::init(Core::default(), flags);
+    drive(&mut pothi, task);
+    pothi
+}
+
+/// A press of `letter` with `modifiers` held.
+fn chord_press(letter: &str, code: key::Code, modifiers: Modifiers) -> Message {
+    Message::Key(keyboard::Event::KeyPressed {
+        key: Key::Character(letter.into()),
+        modified_key: Key::Character(letter.into()),
+        physical_key: key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: None,
+        repeat: false,
+    })
+}
+
+fn settings_event(event: SettingsEvent) -> Message {
+    Message::Settings(event)
+}
+
+/// Whether the settings screen holds `wanted` as plain text, anywhere
+/// down its list: the window is tall enough for every command's row.
+fn settings_show(pothi: &Pothi, wanted: &str) -> bool {
+    let settings = pothi.settings.as_ref().expect("the settings screen shows");
+    let mut ui = Simulator::with_size(
+        cosmic::iced::Settings::default(),
+        Size::new(600.0, 8000.0),
+        cosmic::iced::widget::column![pothi.settings_view(), pothi.settings_footer(settings)],
+    );
+    text_at(&mut ui, wanted).is_some()
+}
+
+const SAVE_NOTE: Command = Command::App(AppCommand::SaveNote);
+const NEW_NOTE_COMMAND: Command = Command::App(AppCommand::NewNote);
+
+#[test]
+fn the_settings_screen_takes_the_context_panels_place_and_gives_it_back() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::ShowContext(true));
+    assert!(pothi.shows_context_panel());
+
+    send(
+        &mut pothi,
+        chord_press(",", key::Code::Comma, Modifiers::CTRL),
+    );
+    assert!(pothi.settings.is_some());
+    assert!(pothi.core.show_context());
+    assert!(!pothi.shows_context_panel());
+    assert!(!pothi.menu_state().shows_context_panel);
+    for shown in [
+        "Editor",
+        "Text size",
+        "16",
+        "Encrypted vaults",
+        "Lock when left alone for",
+        "Shortcuts: Pothi",
+        "Save",
+        "Ctrl+S",
+        "Shortcuts: editing",
+        "Shortcuts: tables",
+        "Move a word left",
+        "No shortcut",
+    ] {
+        assert!(settings_show(&pothi, shown), "{shown} is shown");
+    }
+
+    // The same shortcut closes it, and the drawer with it.
+    send(
+        &mut pothi,
+        chord_press(",", key::Code::Comma, Modifiers::CTRL),
+    );
+    assert!(pothi.settings.is_none());
+    assert!(!pothi.core.show_context());
+
+    // The Context panel's button takes the drawer back from the settings.
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    send(&mut pothi, Message::ShowContext(true));
+    assert!(pothi.settings.is_none());
+    assert!(pothi.shows_context_panel());
+}
+
+#[test]
+fn a_setting_changed_in_the_screen_is_saved_in_the_config_file_and_used_at_once() {
+    let folder = notes();
+    let home = TempDir::new().unwrap();
+    let file = home.path().join("pothi").join("config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        "# mine\n[encrypted_vaults]\nlock_after_minutes = 7 # odd\n",
+    )
+    .unwrap();
+    let mut pothi = start_with_config_file(&folder, &file);
+    assert_eq!(pothi.idle_lock.minutes(), 7);
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+
+    send(&mut pothi, settings_event(SettingsEvent::TextSize(20)));
+    assert_eq!(pothi.config.editor.text_size(), (20, None));
+    assert!(settings_show(&pothi, "20"));
+    // 1, 5, 7, 10, 15, 30: the sixth choice.
+    send(&mut pothi, settings_event(SettingsEvent::LockAfter(5)));
+    assert_eq!(pothi.idle_lock.minutes(), 30);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "# mine\n[encrypted_vaults]\nlock_after_minutes = 30 # odd\n\n[editor]\ntext_size = 20\n"
+    );
+    assert_eq!(pothi.settings.as_ref().unwrap().notice(), None);
+    assert_eq!(pothi.session.prompt(), None);
+}
+
+#[test]
+fn a_shortcut_is_recorded_from_the_next_press_and_runs_its_command() {
+    let folder = notes();
+    let home = TempDir::new().unwrap();
+    let file = home.path().join("config.toml");
+    let mut pothi = start_with_config_file(&folder, &file);
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    assert!(!pothi.records_a_shortcut());
+
+    // The first Change button is Save's.
+    let mut ui = simulator(pothi.settings_view());
+    let change = text_at(&mut ui, "Change").expect("a Change button shows");
+    press_at(&mut ui, change.center());
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Settings(SettingsEvent::Record(SAVE_NOTE))]
+        ),
+        "{messages:?}"
+    );
+
+    send(
+        &mut pothi,
+        settings_event(SettingsEvent::Record(NEW_NOTE_COMMAND)),
+    );
+    assert!(pothi.records_a_shortcut());
+    assert!(settings_show(
+        &pothi,
+        "Press the new shortcut. Escape cancels."
+    ));
+
+    // A shortcut that runs another command is refused, and does not run.
+    send(&mut pothi, ctrl("o", key::Code::KeyO));
+    assert!(pothi.switcher.is_none());
+    assert!(pothi.records_a_shortcut());
+    let notice = pothi.settings.as_ref().unwrap().notice().unwrap().text();
+    assert!(notice.contains("Find a note"), "{notice}");
+    assert!(settings_show(&pothi, &notice));
+
+    let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+    send(&mut pothi, chord_press("n", key::Code::KeyN, ctrl_alt));
+    assert!(!pothi.records_a_shortcut());
+    assert!(pothi.form.is_none(), "the press was the screen's");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "[keymap.commands]\n\"note.new\" = [\"Ctrl+Alt+N\"]\n"
+    );
+    assert!(settings_show(&pothi, "Ctrl+Alt+N"));
+
+    // The new shortcut runs the command, the old one nothing.
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert!(pothi.form.is_none());
+    send(&mut pothi, chord_press("n", key::Code::KeyN, ctrl_alt));
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+    send(&mut pothi, Message::FormCancel);
+
+    // Back to the preset's shortcut.
+    send(
+        &mut pothi,
+        settings_event(SettingsEvent::UsePreset(NEW_NOTE_COMMAND)),
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "[keymap.commands]\n");
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+    send(&mut pothi, Message::FormCancel);
+
+    // And on no shortcut at all.
+    send(
+        &mut pothi,
+        settings_event(SettingsEvent::Unbind(NEW_NOTE_COMMAND)),
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "[keymap.commands]\n\"note.new\" = []\n"
+    );
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert!(pothi.form.is_none());
+}
+
+#[test]
+fn escape_ends_the_wait_for_a_shortcut_and_leaves_the_screen_open() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    send(&mut pothi, settings_event(SettingsEvent::Record(SAVE_NOTE)));
+    assert!(pothi.records_a_shortcut());
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(!pothi.records_a_shortcut());
+    assert!(pothi.settings.is_some());
+    // A modifier pressed alone is no chord, and the wait goes on.
+    send(&mut pothi, settings_event(SettingsEvent::Record(SAVE_NOTE)));
+    send(
+        &mut pothi,
+        Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Named(key::Named::Control),
+            modified_key: Key::Named(key::Named::Control),
+            physical_key: key::Physical::Code(key::Code::ControlLeft),
+            location: keyboard::Location::Left,
+            modifiers: Modifiers::CTRL,
+            text: None,
+            repeat: false,
+        }),
+    );
+    assert!(pothi.records_a_shortcut());
+}
+
+#[test]
+fn a_change_that_cant_be_saved_changes_nothing_and_the_screen_says_why() {
+    let folder = notes();
+    // No config folder on this computer.
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    send(&mut pothi, settings_event(SettingsEvent::TextSize(20)));
+    assert_eq!(pothi.config.editor.text_size(), (16, None));
+    assert_eq!(
+        pothi.settings.as_ref().unwrap().notice(),
+        Some(&SettingsNotice::NoFile)
+    );
+    assert!(settings_show(
+        &pothi,
+        "This computer has no settings folder, so settings can't be saved."
+    ));
+
+    // A config file that is not TOML is left for the user to mend.
+    let home = TempDir::new().unwrap();
+    let file = home.path().join("config.toml");
+    fs::write(&file, "[editor\n").unwrap();
+    let mut pothi = start_with_config_file(&folder, &file);
+    send(&mut pothi, Message::Answer(Answer::Cancel));
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    send(&mut pothi, settings_event(SettingsEvent::TextSize(20)));
+    assert_eq!(pothi.config.editor.text_size(), (16, None));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "[editor\n");
+    let notice = pothi.settings.as_ref().unwrap().notice().unwrap().text();
+    assert!(notice.starts_with("The setting was not saved."), "{notice}");
+    assert!(notice.contains("config.toml"), "{notice}");
+}
+
+#[test]
+fn a_saved_change_that_leaves_something_unusable_says_so() {
+    let folder = notes();
+    let home = TempDir::new().unwrap();
+    let file = home.path().join("config.toml");
+    // Find a note is moved onto Ctrl+N, which the preset gives New note.
+    fs::write(
+        &file,
+        "[keymap.commands]\n\"note.new\" = []\n\"switcher.open\" = [\"Ctrl+N\"]\n",
+    )
+    .unwrap();
+    let mut pothi = start_with_config_file(&folder, &file);
+    assert_eq!(pothi.session.prompt(), None);
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    send(
+        &mut pothi,
+        settings_event(SettingsEvent::UsePreset(NEW_NOTE_COMMAND)),
+    );
+    let notice = pothi.settings.as_ref().unwrap().notice().unwrap();
+    assert!(matches!(notice, SettingsNotice::SetAside(_)), "{notice:?}");
+    assert!(notice.text().contains("Ctrl+N"), "{}", notice.text());
 }

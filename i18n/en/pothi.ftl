@@ -276,3 +276,48 @@ about-version = Version { $version }
 about-license = License: { $license }
 about-config = Settings: { $path }
 about-body = Notes in markdown, kept as plain files in a folder you choose.
+
+## The settings screen (D73)
+settings = Settings
+settings-editor = Editor
+settings-text-size = Text size
+settings-encrypted-vaults = Encrypted vaults
+settings-lock-after = Lock when left alone for
+settings-minutes = { $count ->
+    [one] 1 minute
+   *[other] { $count } minutes
+}
+settings-shortcuts-app = Shortcuts: Pothi
+settings-shortcuts-editing = Shortcuts: editing
+settings-shortcuts-tables = Shortcuts: tables
+settings-no-shortcut = No shortcut
+settings-change = Change
+settings-remove = Remove the shortcut
+settings-reset = Back to the usual shortcut
+settings-recording = Press the new shortcut. Escape cancels.
+settings-not-a-shortcut = { $chord } can't be a shortcut: hold Ctrl, Alt or Super, or use a function key.
+settings-taken = { $chord } already runs "{ $command }". Remove it there first.
+settings-not-saved = The setting was not saved. { $reason }
+settings-set-aside = Saved, with something set aside: { $problem }
+settings-no-file = This computer has no settings folder, so settings can't be saved.
+settings-file = Saved in { $path }. Comments and other settings in that file are kept.
+command-open-settings = Open or close the settings
+command-toggle-context = Show or hide the Context panel
+command-toggle-file-tree = Show or hide the file tree
+command-word-left = Move a word left
+command-word-right = Move a word right
+command-select-word-left = Select a word left
+command-select-word-right = Select a word right
+command-document-start = Go to the note's start
+command-document-end = Go to the note's end
+command-select-to-document-start = Select to the note's start
+command-select-to-document-end = Select to the note's end
+command-delete-word-backward = Delete the word before the caret
+command-delete-word-forward = Delete the word after the caret
+command-indent = Indent the list item
+command-outdent = Outdent the list item
+command-toggle-task = Tick or untick the task
+command-align-left = Align column left
+command-align-center = Align column centre
+command-align-right = Align column right
+command-align-default = Align column: none

@@ -41,11 +41,13 @@ pub(crate) enum AppCommand {
     ShowAbout,
     /// Closes Pothi, saving the open note first.
     Quit,
+    /// Shows or hides the settings screen (D73).
+    OpenSettings,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -61,6 +63,7 @@ impl AppCommand {
         Self::ToggleFileTree,
         Self::ShowAbout,
         Self::Quit,
+        Self::OpenSettings,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -81,6 +84,7 @@ impl AppCommand {
             Self::ToggleFileTree => "file-tree.toggle",
             Self::ShowAbout => "app.about",
             Self::Quit => "app.quit",
+            Self::OpenSettings => "settings.open",
         }
     }
 
@@ -101,6 +105,14 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    /// The command's id in keymaps, such as `note.save`.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::App(command) => command.id(),
+            Self::Editor(command) => command.id(),
+        }
+    }
+
     /// The command a keymap names by `id`.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         AppCommand::from_id(id)

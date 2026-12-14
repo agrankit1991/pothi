@@ -19,6 +19,7 @@
 "file-tree.toggle" = []
 "app.about" = []
 "app.quit" = ["Ctrl+Q"]
+"settings.open" = ["Ctrl+,"]
 
 # Going back and forward between the notes shown (D42).
 "navigation.back" = ["Alt+Left"]

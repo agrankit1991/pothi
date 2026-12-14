@@ -66,6 +66,20 @@ impl IdleLock {
         }
     }
 
+    /// This lock with `earlier`'s record of when the user was last
+    /// active: a limit changed while Pothi runs starts no new wait.
+    #[must_use]
+    pub(crate) fn since(mut self, earlier: &Self) -> Self {
+        self.last_activity = earlier.last_activity;
+        self
+    }
+
+    /// The whole minutes the vault may be left alone, for showing the
+    /// setting in use.
+    pub(crate) fn minutes(&self) -> u32 {
+        u32::try_from(self.limit.as_secs() / 60).unwrap_or(u32::MAX)
+    }
+
     /// Takes in that the user pressed a key or clicked at `now`, or that a
     /// vault was unlocked then.
     pub(crate) fn active(&mut self, now: Instant) {
