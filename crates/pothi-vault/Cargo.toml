@@ -52,3 +52,7 @@ tempfile = "3.27"
 [[bench]]
 name = "encrypted_vault"
 harness = false
+
+[[bench]]
+name = "import"
+harness = false

@@ -8,10 +8,9 @@
 use crate::layout::{Layout, Plain};
 use crate::{Entry, EntryKind, Tree, VaultError, VaultPath};
 use pothi_encryption::EncryptionError;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -356,12 +355,7 @@ impl Vault {
             );
         }
 
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".")
-            .suffix(".pothi-tmp")
-            .tempfile_in(&folder)
-            .map_err(io_at(path))?;
-        temporary.write_all(&stored).map_err(io_at(path))?;
+        let temporary = written_in(&folder, &stored).map_err(io_at(path))?;
         if let Some(metadata) = &existing {
             let permissions = metadata.permissions();
             temporary
@@ -390,17 +384,34 @@ impl Vault {
     }
 
     /// Creates an empty note at `path` for the user to write in, and returns
-    /// its fingerprint. It never replaces anything: a note, folder or link
-    /// already at `path` fails the call. The note is readable and writable by
-    /// its owner only, like a note created by saving.
+    /// its fingerprint, as [`create_file`](Self::create_file) creates any
+    /// file.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`create_file`](Self::create_file).
+    pub fn create_note(&self, path: &VaultPath) -> Result<Fingerprint, VaultError> {
+        self.create_file(path, b"")?;
+        Ok(Fingerprint::of(b""))
+    }
+
+    /// Creates a file at `path` that holds `contents`: a new note, or a
+    /// note or image brought into the vault. It never replaces anything: a
+    /// note, folder or link already at `path` fails the call.
+    ///
+    /// The write is atomic: the contents go to a temporary file in the
+    /// file's folder, are synced to disk, and take the name in one step
+    /// that refuses a taken name, so a crash leaves the whole file or none.
+    /// The file is readable and writable by its owner only, like a note
+    /// created by saving.
     ///
     /// # Errors
     ///
     /// [`VaultError::Exists`] when something is already at `path`;
     /// [`VaultError::OutsideVault`] when its folder leads out of the vault;
-    /// [`VaultError::Io`] when the folder is missing or the note can't be
+    /// [`VaultError::Io`] when the folder is missing or the file can't be
     /// created.
-    pub fn create_note(&self, path: &VaultPath) -> Result<Fingerprint, VaultError> {
+    pub fn create_file(&self, path: &VaultPath, contents: &[u8]) -> Result<(), VaultError> {
         let folder = self.folder_of(path)?;
         let target = self
             .layout
@@ -408,18 +419,15 @@ impl Vault {
             .map_err(io_at(path))?;
         let stored = self
             .layout
-            .stored(path.name(), b"")
+            .stored(path.name(), contents)
             .map_err(unreadable(path))?;
-        let mut note = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(target)
-            .map_err(creation_error(path))?;
-        note.write_all(&stored).map_err(io_at(path))?;
-        note.sync_all().map_err(io_at(path))?;
+        let temporary = written_in(&folder, &stored).map_err(io_at(path))?;
+        temporary.as_file().sync_all().map_err(io_at(path))?;
+        temporary
+            .persist_noclobber(target)
+            .map_err(|error| creation_error(path)(error.error))?;
         sync_folder(&folder);
-        Ok(Fingerprint::of(b""))
+        Ok(())
     }
 
     /// Creates an empty folder at `path` to file notes in. It never replaces
@@ -592,6 +600,18 @@ enum Keep {
     WhenDue,
     /// Every time: changes Pothi makes on its own, and overwrites.
     Always,
+}
+
+/// A temporary file in `folder` that holds `stored`, to be synced and
+/// renamed into place: the first half of an atomic write. Its name starts
+/// with a dot, so no listing shows it, and dropping it removes it.
+fn written_in(folder: &Path, stored: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".pothi-tmp")
+        .tempfile_in(folder)?;
+    temporary.write_all(stored)?;
+    Ok(temporary)
 }
 
 /// Makes a change to `folder`'s entries (a rename into it, a new file)

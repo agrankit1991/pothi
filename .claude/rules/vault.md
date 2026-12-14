@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-14 (log helpers for the app, D65).
+> - **Last updated:** 2026-12-14 (imports, D66).
 
 ## Layout (D62)
 
@@ -41,7 +41,7 @@ paths:
 
 ## Creating, renaming and trashing
 
-- **Never replace.** A note is created with create-new (`O_EXCL`, so not even a dangling link is written through) and a folder with `create_dir`. `rename` uses `renameat2` with `RENAME_NOREPLACE`; a file system that refuses the flag (`EINVAL`) gets a check of the target just before an ordinary rename. Something already at the target is `Exists`.
+- **Never replace.** A file is created whole (`create_file`, which `create_note` uses): a synced temporary file takes the name through `persist_noclobber`, which refuses a taken name, so not even a dangling link is written through and a crash leaves the whole file or none. A folder is created with `create_dir`. `rename` uses `renameat2` with `RENAME_NOREPLACE`; a file system that refuses the flag (`EINVAL`) gets a check of the target just before an ordinary rename. Something already at the target is `Exists`.
 - **A folder never moves into itself** (`IntoItself`); the check compares resolved paths.
 - **Deleting is moving to the desktop's trash** (the `trash` crate, freedesktop.org Trash specification), so it can be undone. A trash failure is `Trash`; nothing ever falls back to deleting for good.
 - The entry itself is renamed or trashed, never what a link points to, and every folder involved is resolved and checked when used, as for writes.
@@ -61,12 +61,20 @@ paths:
 - **The same tree under random names** (`layout/sealed.rs`): every file and folder under `files/` is named with 24 random letters and digits (lowercase base32, 120 bits, no extension). A file's own name is sealed in its ciphertext with its contents; a folder's is in `folder-name.age` inside it, a sealed file with no contents. Other programs see the tree's shape, sizes and times; no name and no contents.
 - **Made only in a new or empty folder** (`NotEmpty` otherwise), the vault folder and `files` `0700`, key files `0600`, the key file last: a crash before it leaves a folder Pothi takes for no vault. Folders made inside later get the system's default mode, as in a plain vault; the vault folder keeps other users out.
 - **`Vault::open` refuses an encrypted folder** (`Encrypted`); `Vault::unlock` and `Vault::recover` open it, and the vault they give keeps every rule above, because it is the same code on another layout. `files` must be a real folder when unlocked, never a link.
-- **Names are told from the start of each file, and kept in memory only.** Listing reads and decrypts a file's first piece alone (`VaultKey::name_of`), so a large image costs what a short note does; contents are opened only when read. Names not yet told are told on every core (`pothi_parallel_map::mapped`); names already told spawn no thread. `Sealed` keeps each folder's names once told and tells one again only when its file changed on disk (inode, length or modification time). A name not among them is looked for on disk once more before it counts as free. Nothing of this is written anywhere.
+- **Names are told from the start of each file, and kept in memory only.** Listing reads and decrypts a file's first piece alone (`VaultKey::name_of`), so a large image costs what a short note does; contents are opened only when read. Names not yet told are told on every core (`pothi_parallel_map::mapped`); names already told spawn no thread. `Sealed` keeps each folder's names once told and tells one again only when its file changed on disk (inode, length or modification time). A name not among them is looked for among the entries that came to the folder since (one read of the folder's list, opening only what is new) before it counts as free; names already told are trusted until the folder is next listed in full, as every scan does. So of two programs changing one name at once the scan decides, and a new name in a folder of thousands stays cheap. Nothing of this is written anywhere.
 - **Only what this vault sealed is listed:** anything not named like an entry, links, folders without a readable name file, and files the vault's key can't open are left out. Of two entries with one name the first by random name is listed and the other logged by its random name.
 - **A rename keeps the random name:** the entry moves first when the folder changes, then its sealed name is written again when the name changes (a file is sealed anew and replaced in one rename; a folder gets a new name file). A failure between the two leaves it moved under its old name; nothing is lost. A name the target folder already has is refused before anything moves.
 - **The log never names an encrypted vault's notes** (D52): `Vault::warn` records what went wrong without its subject (`VaultError::without_subject`), and the layout logs entries by their random names. Errors returned to the app still carry vault paths, for showing to the user; the app logs an entry's name only through `Vault::log_name` and an error only through `Vault::log_text`, which give nothing of an encrypted vault's (D65).
 - **Dropping the vault and every clone of it forgets the key**, which is how a vault locks. Nothing caches a key, a password or plaintext on disk.
 - Tests lock keys with `Stretching::Minimal`; only the timing probe (`cargo bench -p pothi-vault`) uses the full cost.
+
+## Importing (D66)
+
+- **An `Import` copies and never replaces.** Sources are read, never changed or deleted. A file whose name is taken is a `Clash`, reported and left out; `Import::beside` brings kept ones in under the first free numbered name. A folder already in the vault is merged into.
+- **Only what a vault lists comes in:** notes, images and folders. Hidden entries, links found inside a folder, other kinds of file, files over `MAX_IMAGE_BYTES`, unusable names and anything inside the vault's folder or holding it are left out with a `LeftOutReason`; the report lists the first 100 and counts all.
+- **A link is followed only when the user chose it** (resolved once, and it comes in under the link's name). Every file is opened as itself (`O_NOFOLLOW`, `O_NONBLOCK`) and read within the size bound.
+- **One entry per `step`,** so the driver can show progress and stop between two steps; the import holds no thread and no timer.
+- **No log record.** A source's name is its name in the vault, which an encrypted vault keeps secret; reasons go to the report, for the user alone.
 
 ## Watching
 

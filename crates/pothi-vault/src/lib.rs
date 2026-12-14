@@ -21,10 +21,12 @@
 //! rules.
 //!
 //! A [`VaultWatch`] reports changes other programs make to the vault, so
-//! what Pothi shows can follow them.
+//! what Pothi shows can follow them. An [`Import`] copies notes, images and
+//! folders in from outside.
 
 mod encrypted_folder;
 mod error;
+mod import;
 mod layout;
 mod tree;
 mod vault;
@@ -34,6 +36,7 @@ mod version_schedule;
 mod watch;
 
 pub use error::{PathError, VaultError};
+pub use import::{Clash, Import, ImportReport, LeftOut, LeftOutReason};
 pub use pothi_encryption::{EncryptionError, Password, RecoveryKey, Stretching};
 pub use tree::{Entry, EntryKind, Tree};
 pub use vault::{Fingerprint, MAX_IMAGE_BYTES, Note, NoteVersion, Vault};

@@ -677,6 +677,34 @@ fn a_created_note_is_empty_private_and_never_replaces_anything() {
 }
 
 #[test]
+fn a_created_file_holds_its_contents_whole_and_leaves_nothing_else_behind() {
+    let (_folder, vault) = vault();
+    vault.create_folder(&path("pics")).unwrap();
+
+    vault
+        .create_file(&path("pics/dot.png"), b"\x89PNG\x00pixels")
+        .unwrap();
+
+    assert_eq!(
+        vault.read_image(&path("pics/dot.png")).unwrap(),
+        b"\x89PNG\x00pixels"
+    );
+    let names: Vec<_> = fs::read_dir(vault.root().join("pics"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["dot.png"]);
+
+    // A second file of the name is refused, and the first stays as it was.
+    let taken = vault.create_file(&path("pics/dot.png"), b"other");
+    assert!(matches!(taken, Err(VaultError::Exists(_))));
+    assert_eq!(
+        vault.read_image(&path("pics/dot.png")).unwrap(),
+        b"\x89PNG\x00pixels"
+    );
+}
+
+#[test]
 fn a_created_folder_never_replaces_anything() {
     let (_folder, vault) = vault();
     vault.create_folder(&path("projects")).unwrap();
