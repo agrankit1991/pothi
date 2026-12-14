@@ -9,7 +9,7 @@ paths:
 > - **What this is:** the rules that keep Pothi's vault encryption sound. Loads when a file in `crates/pothi-encryption/` is read or edited.
 > - **Why:** an encrypted vault (D52, D56) protects notes from other programs on the user's account. One careless line here (a secret in a log, a homemade primitive, a cheaper password check) undoes that for every note at once, and nothing fails visibly when it happens.
 > - **Environment:** `age` 0.13.0 with default features off, checked in its source on 2026-12-13. The design and what it can't protect against: `docs/encrypted-vaults.md`.
-> - **Status:** the key and file layer is built (D60) and used by `pothi-vault`, whose encrypted vaults seal every name and file with it (D62); the app unlocks, locks and closes its memory (D65, not yet tried in a real window).
+> - **Status:** the key and file layer is built (D60) and used by `pothi-vault`, whose encrypted vaults seal every name and file with it (D62); the app unlocks, locks and closes its memory (D65; unlocking was tried in a real window on 2026-12-14 and works, the rest is untried there).
 > - **Last updated:** 2026-12-14.
 
 ## What the crate is
