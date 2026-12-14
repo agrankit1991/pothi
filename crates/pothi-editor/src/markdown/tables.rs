@@ -13,16 +13,27 @@ pub(crate) const MAX_COLUMNS: usize = 64;
 
 /// A table found while parsing, kept until the whole note is read.
 struct FoundTable {
+    /// Where the table starts: the start of its header row.
+    start: usize,
     alignments: Vec<Alignment>,
-    /// The header row, then every row under the `|---|` row.
-    rows: Vec<FoundRow>,
+    /// Where each row starts, the header first, then every row under the
+    /// `|---|` row, with how many of `cells` came before it.
+    rows: Vec<(usize, usize)>,
+    /// Every cell's source between its pipes, padding included, row
+    /// after row.
+    cells: Vec<Range<usize>>,
 }
 
-/// A row found while parsing: where it starts, and each cell's source
-/// between its pipes, padding included.
-struct FoundRow {
-    start: usize,
-    cells: Vec<Range<usize>>,
+impl FoundTable {
+    /// The cells of row `index`.
+    fn cells_of_row(&self, index: usize) -> &[Range<usize>] {
+        let from = self.rows[index].1;
+        let to = self
+            .rows
+            .get(index + 1)
+            .map_or(self.cells.len(), |next| next.1);
+        &self.cells[from..to]
+    }
 }
 
 /// Collects the tables at the note's own level from the parser's events.
@@ -31,39 +42,27 @@ struct FoundRow {
 #[derive(Default)]
 pub(super) struct TableFinder {
     found: Vec<FoundTable>,
-    /// Whether the events now read belong to the last found table.
-    is_open: bool,
+    /// The table whose events are being read.
+    open: Option<FoundTable>,
 }
 
 impl TableFinder {
     /// Takes in an element that starts at `range`; `is_top_level` tells
     /// whether no other element is open around it.
     pub(super) fn start(&mut self, tag: &Tag<'_>, range: &Range<usize>, is_top_level: bool) {
-        match tag {
-            Tag::Table(alignments) if is_top_level => {
-                self.found.push(FoundTable {
+        match (tag, &mut self.open) {
+            (Tag::Table(alignments), _) if is_top_level => {
+                self.open = Some(FoundTable {
+                    start: range.start,
                     alignments: alignments.clone(),
                     rows: Vec::new(),
+                    cells: Vec::new(),
                 });
-                self.is_open = true;
             }
-            Tag::TableHead | Tag::TableRow if self.is_open => {
-                if let Some(table) = self.found.last_mut() {
-                    table.rows.push(FoundRow {
-                        start: range.start,
-                        cells: Vec::new(),
-                    });
-                }
+            (Tag::TableHead | Tag::TableRow, Some(table)) => {
+                table.rows.push((range.start, table.cells.len()));
             }
-            Tag::TableCell if self.is_open => {
-                if let Some(row) = self
-                    .found
-                    .last_mut()
-                    .and_then(|table| table.rows.last_mut())
-                {
-                    row.cells.push(range.clone());
-                }
-            }
+            (Tag::TableCell, Some(table)) => table.cells.push(range.clone()),
             _ => {}
         }
     }
@@ -72,13 +71,14 @@ impl TableFinder {
     /// element is left open, which is where a table at that level ends.
     pub(super) fn end(&mut self, is_top_level: bool) {
         if is_top_level {
-            self.is_open = false;
+            self.found.extend(self.open.take());
         }
     }
 
     /// Dims what is no cell's text in every found table (its pipes, its
-    /// `|---|` row, and whatever a row holds past its last cell) and
-    /// returns the tables with, for each line, the row it holds.
+    /// `|---|` row, and whatever a row holds past its last cell), marks
+    /// its header's cells, and returns the tables with, for each line,
+    /// the row it holds.
     ///
     /// `text` is the note with its lines joined, `starts` where each line
     /// starts in it, `styles` one style per byte of it.
@@ -92,10 +92,7 @@ impl TableFinder {
         let mut rows: Vec<Option<TableRow>> = vec![None; starts.len()];
         for found in self.found {
             let columns = found.alignments.len();
-            let Some(header) = found.rows.first() else {
-                continue;
-            };
-            let first_line = line_of(starts, header.start);
+            let first_line = line_of(starts, found.start);
             // The `|---|` row is the line under the header.
             let rule_line = first_line + 1;
             if columns == 0 || columns > MAX_COLUMNS || rule_line >= starts.len() {
@@ -103,10 +100,10 @@ impl TableFinder {
             }
             let table = tables.len();
             let mut last_line = rule_line;
-            for (index, row) in found.rows.iter().enumerate() {
-                let line = line_of(starts, row.start);
+            for (index, (start, _)) in found.rows.iter().enumerate() {
+                let line = line_of(starts, *start);
                 let within = starts[line]..line_end(text, starts[line]);
-                let cells = cells_of(text, &within, &row.cells, columns);
+                let cells = cells_of(text, &within, found.cells_of_row(index), columns);
                 dim_between(styles, &within, &cells);
                 let kind = if index == 0 {
                     for cell in &cells {
