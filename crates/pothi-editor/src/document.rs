@@ -7,6 +7,7 @@ use crate::folds::{self, Folds};
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, Table, TableRow, TextStyle};
+use crate::table_changes::{self, TableChange};
 use crate::table_edits::{self, Cell, CellKey, CellMove, NoteTables};
 use pothi_highlight::CodeHighlights;
 use pothi_markdown::Embed;
@@ -106,6 +107,14 @@ pub enum Action {
         /// The line whose task to tick.
         line: usize,
     },
+    /// Adds, deletes or moves a row or a column of the table the caret is
+    /// in, or aligns its column, from the caret's cell (D71). Does nothing
+    /// outside a table's cell and where the change does not apply (see
+    /// [`Document::can_change_table`]). One undo step.
+    ChangeTable(TableChange),
+    /// Shows the table the caret is in as its markdown, pipes and all,
+    /// until the caret leaves the table (D71). The text stays as it is.
+    ShowTableSource,
     /// Moves the caret. With `select` the selection grows to the new caret;
     /// otherwise it collapses there.
     Move {
@@ -215,6 +224,9 @@ pub struct Document {
     /// The sections folded away under their headings (D58). The caret and
     /// the selection's other end always lie on shown lines.
     folds: Folds,
+    /// The table shown as its markdown at the user's request, by its
+    /// place among the note's tables, while the caret stays in it (D71).
+    source_table: Option<usize>,
     revision: u64,
     history: History,
     /// The line break of the note as last read from disk, `\n` or `\r\n`,
@@ -240,6 +252,7 @@ impl Document {
             styling,
             highlights,
             folds: Folds::default(),
+            source_table: None,
             revision: 0,
             history: History::default(),
             line_ending: line_ending_of(text),
@@ -344,6 +357,15 @@ impl Document {
     #[must_use]
     pub fn selection(&self) -> Option<(Position, Position)> {
         (self.anchor != self.head).then(|| (self.anchor.min(self.head), self.anchor.max(self.head)))
+    }
+
+    /// Tells whether `position` is within the selection, its ends
+    /// included, for a press that acts on the selection when it lands on
+    /// it and moves the caret otherwise. False while nothing is selected.
+    #[must_use]
+    pub fn selection_holds(&self, position: Position) -> bool {
+        self.selection()
+            .is_some_and(|(start, end)| (start..=end).contains(&position))
     }
 
     /// The selected text for the clipboard, lines joined with `\n`; `None`
@@ -457,6 +479,9 @@ impl Document {
         let revision = self.revision;
         self.carry_out(action);
         self.show_the_selection();
+        if !self.is_in_source_table() {
+            self.source_table = None;
+        }
         if self.revision == revision {
             self.settle_in_a_cell();
         }
@@ -465,9 +490,10 @@ impl Document {
     /// Keeps a caret that an action moved into a table inside a cell
     /// (D71), since a grid shows nothing else of a row's line. A caret an
     /// edit left elsewhere in a table stays, and the table shows its
-    /// source until the caret moves.
+    /// source until the caret moves; in a table shown as its markdown the
+    /// caret goes anywhere.
     fn settle_in_a_cell(&mut self) {
-        if self.anchor != self.head {
+        if self.anchor != self.head || self.source_table.is_some() {
             return;
         }
         let settled = self.tables().settled(self.head);
@@ -489,9 +515,57 @@ impl Document {
 
     /// The table cell the caret or the whole selection is in (D71), which
     /// is when its table draws as a grid with the caret in it and editing
-    /// stays inside the cell.
+    /// stays inside the cell. None in a table shown as its markdown.
     pub(crate) fn cell_in_use(&self) -> Option<Cell> {
+        if self.is_in_source_table() {
+            return None;
+        }
         self.tables().cell_of((self.anchor, self.head))
+    }
+
+    /// Tells whether the caret is in the table shown as its markdown.
+    fn is_in_source_table(&self) -> bool {
+        let table = self.tables().row(self.head.line).map(|row| row.table);
+        table.is_some() && table == self.source_table
+    }
+
+    /// Tells whether the caret, or the whole selection, is in one cell of
+    /// a table drawn as a grid (D71): where [`Action::ChangeTable`] and
+    /// [`Action::ShowTableSource`] have a table to act on, so a menu for
+    /// tables has something to offer.
+    #[must_use]
+    pub fn is_in_cell(&self) -> bool {
+        self.cell_in_use().is_some()
+    }
+
+    /// Tells whether [`Action::ChangeTable`] with `change` would change
+    /// the table the caret is in, for offering only what applies: the
+    /// header stays the first row, a row or column moves only past
+    /// another, a table keeps one column, and the alignment a column has
+    /// is no change. False outside a table's cell.
+    #[must_use]
+    pub fn can_change_table(&self, change: TableChange) -> bool {
+        self.cell_in_use()
+            .is_some_and(|cell| table_changes::applies(&self.tables(), &cell, change))
+    }
+
+    /// Makes `change` to the table the caret is in, where it applies.
+    fn change_table(&mut self, change: TableChange) {
+        let Some(cell) = self.cell_in_use() else {
+            return;
+        };
+        let selection = (self.anchor, self.head);
+        if let Some(replacement) = table_changes::change(&self.tables(), &cell, selection, change) {
+            self.apply(replacement);
+        }
+    }
+
+    /// Shows the table the caret is in as its markdown.
+    fn show_table_source(&mut self) {
+        if let Some(cell) = self.cell_in_use() {
+            self.history.close_group();
+            self.source_table = self.tables().row(cell.line).map(|row| row.table);
+        }
     }
 
     /// `target` kept inside the cell in use, so a deletion from the caret
@@ -590,6 +664,8 @@ impl Document {
                 }
             }
             Action::ToggleTask { line } => self.toggle_task(line),
+            Action::ChangeTable(change) => self.change_table(change),
+            Action::ShowTableSource => self.show_table_source(),
             Action::Delete => self.delete_to(self.step_right(self.head), EditKind::Delete),
             Action::DeleteWordBackward => {
                 self.delete_to(self.motion_target(Motion::WordLeft), EditKind::Other);

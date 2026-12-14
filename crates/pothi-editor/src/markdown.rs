@@ -11,7 +11,8 @@ mod list_items;
 mod tables;
 
 pub(crate) use list_items::{ListItem, indentation};
-pub(crate) use tables::{CellAlignment, RowKind, Table, TablePart, TableRow};
+pub use tables::CellAlignment;
+pub(crate) use tables::{RowKind, Table, TablePart, TableRow};
 
 use list_items::FoundItem;
 use pothi_highlight::{CodeBlock, CodeHighlights, TokenKind};

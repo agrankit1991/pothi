@@ -21,6 +21,7 @@ use crate::fl;
 use crate::idle_lock::IdleLock;
 use crate::import_flow::{self, ClashChoice, ImportFlow, Run, RunTicket, Stage};
 use crate::link_suggestions::{LinkSuggestions, completion};
+use crate::menu_entry::{EntryState, MenuEntry};
 use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
@@ -34,6 +35,7 @@ use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
+use crate::table_menu;
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
@@ -52,7 +54,8 @@ use cosmic::widget::{
 };
 use jiff::tz::TimeZone;
 use pothi_editor::{
-    Action, EmbedImage, Position, Reveal, Shortcuts, SuggestionEvent, live_preview,
+    Action, CommandStep, EditorCommand, EmbedImage, Position, Reveal, Shortcuts, SuggestionEvent,
+    live_preview,
 };
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
@@ -310,6 +313,19 @@ impl menu::Action for EntryAction {
     }
 }
 
+/// A choice in the menu a right click in the editor opens: the editor
+/// command it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EditorChoice(EditorCommand);
+
+impl menu::Action for EditorChoice {
+    type Message = Message;
+
+    fn message(&self) -> Message {
+        Message::EditorMenu(self.0)
+    }
+}
+
 /// The steps of dragging a note or image from the file tree: into the open
 /// note to link or embed it (D46, D55), or onto a folder to move it there
 /// (D57).
@@ -436,6 +452,11 @@ pub(crate) enum Message {
     EntryClicked(Entry),
     /// The user right-clicked an entry in the file tree, opening its menu.
     EntryMenu(Entry),
+    /// The user picked a choice in the editor's menu, which runs this
+    /// command on the open note (D71).
+    EditorMenu(EditorCommand),
+    /// A menu asks libcosmic for the popup it shows in.
+    Surface(cosmic::surface::Action<Message>),
     /// A step of pressing and dragging a note from the file tree to link it
     /// (D46).
     TreeDrag(TreeDrag),
@@ -849,6 +870,14 @@ impl cosmic::Application for Pothi {
                     .on_close(Message::DismissLinkReport),
             );
         }
+        // A right click in a table's cell opens the table's menu (D71).
+        let table_menu = table_menu::entries(self.session.document())
+            .map(|entries| menu::items(&HashMap::new(), menu_items(entries, EditorChoice)));
+        let mut editor =
+            widget::context_menu(editor, table_menu).on_surface_action(Message::Surface);
+        if let Some(window) = self.core.main_window_id() {
+            editor = editor.window_id(window);
+        }
         view.push(editor).into()
     }
 
@@ -901,6 +930,10 @@ impl Pothi {
             Message::EntryMenu(entry) => {
                 self.menu_entry = Some(entry);
                 None
+            }
+            Message::EditorMenu(command) => return self.run_editor_command(command),
+            Message::Surface(action) => {
+                return cosmic::task::message(cosmic::Action::Surface(action));
             }
             Message::TreeDrag(step) => self.follow_tree_drag(step),
             Message::FormName(name) => {
@@ -1828,6 +1861,29 @@ impl Pothi {
         self.session.change_files(change)
     }
 
+    /// Runs an editor command picked from a menu on the open note, as its
+    /// shortcut would in the editor.
+    fn run_editor_command(&mut self, command: EditorCommand) -> Task<Message> {
+        match command.step(self.session.document()) {
+            CommandStep::Perform(action) => self.edit(action),
+            CommandStep::Copy { cut } => {
+                if let Some(text) = self.session.document().selected_text() {
+                    if cut {
+                        self.edit(Action::Backspace);
+                    }
+                    return clipboard::write(text);
+                }
+            }
+            CommandStep::Paste => {
+                return clipboard::read().and_then(|text| {
+                    cosmic::task::message(cosmic::Action::App(Message::Edit(Action::Insert(text))))
+                });
+            }
+            CommandStep::Nothing => {}
+        }
+        Task::none()
+    }
+
     /// Applies an edit from the editor, then brings the link suggestions up
     /// to date: typing in a link offers notes for it (D38).
     fn edit(&mut self, action: Action) {
@@ -2604,6 +2660,34 @@ const INDENT: f32 = 16.0;
 
 /// The height of a row in the file tree, as in libcosmic's navigation bar.
 const ROW_HEIGHT: f32 = 32.0;
+
+/// `entries` as the toolkit's menu items, each choice carrying its command
+/// as `choice` wraps it.
+fn menu_items<C, A: menu::Action>(
+    entries: Vec<MenuEntry<C>>,
+    choice: fn(C) -> A,
+) -> Vec<menu::Item<A, String>> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            MenuEntry::Command {
+                label,
+                command,
+                state,
+            } => match state {
+                EntryState::Enabled => menu::Item::Button(label, None, choice(command)),
+                EntryState::Disabled => menu::Item::ButtonDisabled(label, None, choice(command)),
+                EntryState::Ticked(is_ticked) => {
+                    menu::Item::CheckBox(label, None, is_ticked, choice(command))
+                }
+            },
+            MenuEntry::Group { label, entries } => {
+                menu::Item::Folder(label, menu_items(entries, choice))
+            }
+            MenuEntry::Divider => menu::Item::Divider,
+        })
+        .collect()
+}
 
 /// The choices in the menu of an entry of `kind` in the file tree. An
 /// encrypted vault's entries lie on disk under random names, so their menu

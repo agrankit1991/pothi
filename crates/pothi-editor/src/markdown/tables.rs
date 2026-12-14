@@ -233,8 +233,8 @@ pub(crate) struct Table {
 }
 
 /// Where a column's text sits in its cells, as the `|---|` row says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CellAlignment {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellAlignment {
     /// `---`: no alignment asked for; text starts at the cell's start.
     Default,
     /// `:--`.

@@ -11,6 +11,7 @@ use cosmic::iced::{Event, Rectangle, mouse};
 use cosmic::iced::{Point, Size};
 use iced_test::Simulator;
 use iced_test::selector::Candidate;
+use pothi_editor::{RowChange, TableChange};
 use std::collections::VecDeque;
 use std::fs;
 use tempfile::TempDir;
@@ -4129,4 +4130,72 @@ fn closing_the_password_dialog_while_a_vault_unlocks_gives_the_unlocking_up() {
     assert!(pothi.password_form.is_none());
     assert!(!pothi.has_encrypted_vault() && pothi.vault.is_none());
     assert_eq!(pothi.session.document().text(), WELCOME);
+}
+
+/// Pothi with a note holding a table open, the caret in the first cell
+/// under the table's header.
+fn with_a_table() -> (TempDir, Pothi) {
+    let folder = notes();
+    let note = folder.path().join("table.md");
+    fs::write(&note, "| a | b |\n|---|---|\n| 1 | 2 |").unwrap();
+    let mut pothi = start(Some(note));
+    send(
+        &mut pothi,
+        Message::Edit(Action::MoveTo {
+            position: Position::new(2, 2),
+            select: false,
+        }),
+    );
+    (folder, pothi)
+}
+
+#[test]
+fn a_choice_in_the_table_menu_changes_the_table() {
+    let (_folder, mut pothi) = with_a_table();
+    // The window builds with the menu for the caret's cell.
+    drop(simulator(pothi.view()));
+    let below = EditorCommand::Table(TableChange::Row(RowChange::InsertBelow));
+    let picked = menu::Action::message(&EditorChoice(below));
+    assert!(matches!(picked, Message::EditorMenu(command) if command == below));
+    send(&mut pothi, picked);
+    assert_eq!(
+        pothi.session.document().text(),
+        "| a | b |\n|---|---|\n| 1 | 2 |\n|  |  |"
+    );
+    assert!(pothi.session.is_dirty());
+
+    send(
+        &mut pothi,
+        Message::EditorMenu(EditorCommand::ShowTableSource),
+    );
+    assert!(!pothi.session.document().is_in_cell());
+    // The table shows as text, which has no table menu.
+    drop(simulator(pothi.view()));
+    // A command with nothing to act on does nothing: no heading to fold.
+    let text = pothi.session.document().text();
+    send(&mut pothi, Message::EditorMenu(EditorCommand::ToggleFold));
+    assert_eq!(pothi.session.document().text(), text);
+}
+
+#[test]
+fn copy_and_cut_from_a_menu_take_the_selection() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let text = pothi.session.document().text();
+    // With nothing selected there is nothing to copy or cut.
+    send(&mut pothi, Message::EditorMenu(EditorCommand::Cut));
+    assert_eq!(pothi.session.document().text(), text);
+    send(&mut pothi, Message::EditorMenu(EditorCommand::SelectAll));
+    send(&mut pothi, Message::EditorMenu(EditorCommand::Copy));
+    assert_eq!(pothi.session.document().text(), text);
+    send(&mut pothi, Message::EditorMenu(EditorCommand::Cut));
+    assert_eq!(pothi.session.document().text(), "");
+    // A clipboard read never answers without a window, so the task a
+    // paste makes is dropped unrun.
+    drop(pothi.update(Message::EditorMenu(EditorCommand::Paste)));
+    // What a menu asks of libcosmic is passed on to it.
+    send(
+        &mut pothi,
+        Message::Surface(cosmic::surface::Action::DestroyTooltipPopup),
+    );
 }

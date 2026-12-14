@@ -4,6 +4,8 @@
 //! takes the chords the app's keymap binds to its commands, and leaves
 //! every other shortcut to the app.
 
+use crate::document::{Action, Document, Motion};
+use crate::table_changes::{CellAlignment, ColumnChange, RowChange, TableChange};
 use pothi_keymap::{Chord, Keymap};
 use std::collections::HashMap;
 
@@ -53,12 +55,17 @@ pub enum EditorCommand {
     /// Folds the section the caret is in under its heading, or shows it
     /// again when the caret is on a folded heading (D58).
     ToggleFold,
+    /// Changes the rows or columns of the table the caret is in (D71).
+    Table(TableChange),
+    /// Shows the table the caret is in as its markdown until the caret
+    /// leaves it (D71).
+    ShowTableSource,
 }
 
 impl EditorCommand {
     /// Every editor command, for listing them in settings and checking
     /// keymaps against them.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 35] = [
         Self::Undo,
         Self::Redo,
         Self::Cut,
@@ -79,6 +86,29 @@ impl EditorCommand {
         Self::Outdent,
         Self::ToggleTask,
         Self::ToggleFold,
+        Self::Table(TableChange::Row(RowChange::InsertAbove)),
+        Self::Table(TableChange::Row(RowChange::InsertBelow)),
+        Self::Table(TableChange::Row(RowChange::MoveUp)),
+        Self::Table(TableChange::Row(RowChange::MoveDown)),
+        Self::Table(TableChange::Row(RowChange::Delete)),
+        Self::Table(TableChange::Column(ColumnChange::InsertLeft)),
+        Self::Table(TableChange::Column(ColumnChange::InsertRight)),
+        Self::Table(TableChange::Column(ColumnChange::MoveLeft)),
+        Self::Table(TableChange::Column(ColumnChange::MoveRight)),
+        Self::Table(TableChange::Column(ColumnChange::Delete)),
+        Self::Table(TableChange::Column(ColumnChange::Align(
+            CellAlignment::Default,
+        ))),
+        Self::Table(TableChange::Column(ColumnChange::Align(
+            CellAlignment::Left,
+        ))),
+        Self::Table(TableChange::Column(ColumnChange::Align(
+            CellAlignment::Center,
+        ))),
+        Self::Table(TableChange::Column(ColumnChange::Align(
+            CellAlignment::Right,
+        ))),
+        Self::ShowTableSource,
     ];
 
     /// The command's id in keymaps, such as `editor.undo`.
@@ -105,6 +135,8 @@ impl EditorCommand {
             Self::Outdent => "editor.outdent",
             Self::ToggleTask => "editor.toggle-task",
             Self::ToggleFold => "editor.toggle-fold",
+            Self::Table(change) => change.id(),
+            Self::ShowTableSource => "editor.table-show-markdown",
         }
     }
 
@@ -113,6 +145,62 @@ impl EditorCommand {
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|command| command.id() == id)
     }
+
+    /// How the command is carried out on `document`, for whatever runs
+    /// it: the editor for a shortcut, the app for a menu entry. Commands
+    /// that act where the caret is (a task, a fold) read it from
+    /// `document`.
+    #[must_use]
+    pub fn step(self, document: &Document) -> CommandStep {
+        let moved = |motion, select| Action::Move { motion, select };
+        CommandStep::Perform(match self {
+            Self::Undo => Action::Undo,
+            Self::Redo => Action::Redo,
+            Self::Cut => return CommandStep::Copy { cut: true },
+            Self::Copy => return CommandStep::Copy { cut: false },
+            Self::Paste => return CommandStep::Paste,
+            Self::SelectAll => Action::SelectAll,
+            Self::WordLeft => moved(Motion::WordLeft, false),
+            Self::WordRight => moved(Motion::WordRight, false),
+            Self::SelectWordLeft => moved(Motion::WordLeft, true),
+            Self::SelectWordRight => moved(Motion::WordRight, true),
+            Self::DocumentStart => moved(Motion::DocumentStart, false),
+            Self::DocumentEnd => moved(Motion::DocumentEnd, false),
+            Self::SelectToDocumentStart => moved(Motion::DocumentStart, true),
+            Self::SelectToDocumentEnd => moved(Motion::DocumentEnd, true),
+            Self::DeleteWordBackward => Action::DeleteWordBackward,
+            Self::DeleteWordForward => Action::DeleteWordForward,
+            Self::Indent => Action::Indent,
+            Self::Outdent => Action::Outdent,
+            Self::ToggleTask => Action::ToggleTask {
+                line: document.head().line,
+            },
+            Self::ToggleFold => match document.section_heading(document.head().line) {
+                Some(line) => Action::ToggleFold { line },
+                None => return CommandStep::Nothing,
+            },
+            Self::Table(change) => Action::ChangeTable(change),
+            Self::ShowTableSource => Action::ShowTableSource,
+        })
+    }
+}
+
+/// How an [`EditorCommand`] is carried out; see [`EditorCommand::step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandStep {
+    /// The document performs this action.
+    Perform(Action),
+    /// The selected text goes to the clipboard, and with `cut` it is then
+    /// deleted from the note ([`Action::Backspace`]). Nothing happens
+    /// while nothing is selected.
+    Copy {
+        /// Whether the selection leaves the note.
+        cut: bool,
+    },
+    /// The clipboard's text is inserted ([`Action::Insert`]).
+    Paste,
+    /// The command has nothing to act on where the caret is.
+    Nothing,
 }
 
 /// The shortcuts an editor answers, taken from the app's keymap.

@@ -4,6 +4,7 @@
 //! private items.
 
 use super::*;
+use crate::table_changes::{ColumnChange, RowChange};
 
 fn at(document: &Document) -> (usize, usize) {
     (document.head().line, document.head().byte)
@@ -659,8 +660,16 @@ fn assert_folds_hold(document: &Document, seed: u64) {
 
 /// What a caret moved into a table promises (D71): after an action that
 /// left the text as it was at `revision`, a caret is in a cell, or on a
-/// line that is no row.
+/// line that is no row, or in the table shown as its markdown, which is
+/// remembered only while the caret is in it.
 fn assert_caret_settled(document: &Document, revision: u64, seed: u64) {
+    if document.source_table.is_some() {
+        assert!(
+            document.is_in_source_table(),
+            "seed {seed}: a table the caret left still shows as markdown"
+        );
+        return;
+    }
     if document.revision() == revision && document.selection().is_none() {
         assert_eq!(
             document.tables().settled(document.head()),
@@ -709,6 +718,18 @@ const INSERTS: [&str; 14] = [
     "\n|-|-|\n",
 ];
 
+/// What the seeded test does to tables: a few of the changes to rows and
+/// columns, and the table shown as its markdown.
+const TABLE_ACTIONS: [Action; 7] = [
+    Action::ChangeTable(TableChange::Row(RowChange::InsertBelow)),
+    Action::ChangeTable(TableChange::Row(RowChange::MoveUp)),
+    Action::ChangeTable(TableChange::Row(RowChange::Delete)),
+    Action::ChangeTable(TableChange::Column(ColumnChange::InsertLeft)),
+    Action::ChangeTable(TableChange::Column(ColumnChange::MoveRight)),
+    Action::ChangeTable(TableChange::Column(ColumnChange::Delete)),
+    Action::ShowTableSource,
+];
+
 #[test]
 fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
     let inserts = INSERTS;
@@ -728,7 +749,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
             usize::try_from(state >> 33).unwrap() % bound
         };
         for _ in 0..150 {
-            let action = match next(17) {
+            let action = match next(18) {
                 0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
                 2 => Action::Enter,
                 3 => Action::Backspace,
@@ -771,6 +792,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                     let cuts = [next(text.len() + 1), next(text.len() + 1)];
                     Action::Reread(spliced(&text, cuts, inserts[next(inserts.len())]))
                 }
+                16 => TABLE_ACTIONS[next(TABLE_ACTIONS.len())].clone(),
                 _ => Action::Fold {
                     headings: vec![next(16), next(16)],
                 },
@@ -1572,4 +1594,98 @@ fn an_edit_that_leaves_the_caret_outside_a_cell_leaves_it_there() {
     assert_eq!(selected(&document), ((3, 3), (3, 5)));
     move_by(&mut document, Motion::Left);
     assert!(document.cell_in_use().is_some());
+}
+
+#[test]
+fn a_change_to_a_table_is_one_undo_step_with_the_caret_in_a_cell() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 3, 2);
+    let below = TableChange::Row(RowChange::InsertBelow);
+    assert!(document.is_in_cell());
+    assert!(document.can_change_table(below));
+    document.perform(Action::ChangeTable(below));
+    assert_eq!(
+        document.text(),
+        "above\n| ab | c |\n|---|---|\n| x | y |\n|  |  |\n\nbelow"
+    );
+    assert_eq!(at(&document), (4, 2));
+    assert!(document.is_in_cell());
+
+    document.perform(Action::ChangeTable(TableChange::Column(
+        ColumnChange::InsertRight,
+    )));
+    assert_eq!(
+        document.text(),
+        "above\n| ab |  | c |\n|---|---|---|\n| x |  | y |\n|  |  |  |\n\nbelow"
+    );
+    assert_eq!(at(&document), (4, 5));
+
+    document.perform(Action::Undo);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), GRID);
+    assert_eq!(at(&document), (3, 2));
+}
+
+#[test]
+fn a_change_that_does_not_apply_changes_nothing() {
+    let mut document = Document::new(GRID);
+    // In the header, which stays the first row.
+    move_to(&mut document, 1, 2);
+    let delete = TableChange::Row(RowChange::Delete);
+    assert!(!document.can_change_table(delete));
+    let revision = document.revision();
+    document.perform(Action::ChangeTable(delete));
+    assert_eq!(document.revision(), revision);
+
+    // Outside any table.
+    move_to(&mut document, 0, 2);
+    assert!(!document.is_in_cell());
+    for change in TableChange::ALL {
+        assert!(!document.can_change_table(change));
+        document.perform(Action::ChangeTable(change));
+    }
+    document.perform(Action::ShowTableSource);
+    assert_eq!(document.revision(), revision);
+    assert_eq!(document.text(), GRID);
+}
+
+#[test]
+fn a_table_shown_as_markdown_takes_the_caret_anywhere_until_it_leaves() {
+    let mut document = Document::new(GRID);
+    move_to(&mut document, 3, 2);
+    document.perform(Action::ShowTableSource);
+    assert!(!document.is_in_cell());
+    assert_eq!(document.cell_in_use(), None);
+    assert_eq!(document.text(), GRID);
+
+    // On a pipe and on the rule row, where a grid never leaves a caret.
+    move_to(&mut document, 3, 0);
+    assert_eq!(at(&document), (3, 0));
+    move_to(&mut document, 2, 1);
+    assert_eq!(at(&document), (2, 1));
+    // A pipe typed there is a pipe, and no change is made to rows.
+    move_to(&mut document, 3, 9);
+    document.perform(Action::Insert(" z |".into()));
+    assert_eq!(document.line(3), "| x | y | z |");
+    document.perform(Action::ChangeTable(TableChange::Row(RowChange::Delete)));
+    assert_eq!(document.line(3), "| x | y | z |");
+
+    // Away from the table and back, it is a grid again.
+    move_to(&mut document, 0, 0);
+    move_to(&mut document, 3, 0);
+    assert_eq!(at(&document), (3, 2));
+    assert!(document.is_in_cell());
+}
+
+#[test]
+fn a_position_is_held_by_the_selection_it_lies_in() {
+    let mut document = Document::new("one two\nthree");
+    assert!(!document.selection_holds(Position::new(0, 0)));
+    move_to(&mut document, 1, 2);
+    select_to(&mut document, 0, 4);
+    assert!(document.selection_holds(Position::new(0, 4)));
+    assert!(document.selection_holds(Position::new(0, 7)));
+    assert!(document.selection_holds(Position::new(1, 2)));
+    assert!(!document.selection_holds(Position::new(0, 3)));
+    assert!(!document.selection_holds(Position::new(1, 3)));
 }

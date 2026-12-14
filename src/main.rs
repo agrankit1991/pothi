@@ -27,6 +27,7 @@ mod image_decoding;
 mod import_flow;
 mod link_suggestions;
 mod link_update;
+mod menu_entry;
 mod navigation_history;
 mod note_folds;
 mod note_images;
@@ -42,6 +43,7 @@ mod secret_text;
 mod session;
 mod single_flight;
 mod state_file;
+mod table_menu;
 mod version_history;
 mod version_time;
 

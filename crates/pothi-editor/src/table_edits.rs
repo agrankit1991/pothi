@@ -240,7 +240,7 @@ impl NoteTables<'_> {
 
     /// A row of `columns` empty cells added under `line`, the caret in
     /// its cell of `column`.
-    fn new_row(&self, line: usize, columns: usize, column: usize) -> Replacement {
+    pub(crate) fn new_row(&self, line: usize, columns: usize, column: usize) -> Replacement {
         let end = Position::new(line, self.lines[line].len());
         // An empty cell is two spaces, and its text sits between them.
         let caret = Position::new(line + 1, 2 + 3 * column);
@@ -272,18 +272,18 @@ impl NoteTables<'_> {
     }
 
     /// The row line `line` holds, if it holds one.
-    fn row(&self, line: usize) -> Option<&TableRow> {
+    pub(crate) fn row(&self, line: usize) -> Option<&TableRow> {
         self.rows.get(line)?.as_ref()
     }
 
     /// The table line `line` is a row of.
-    fn table_of(&self, line: usize) -> Option<&Table> {
+    pub(crate) fn table_of(&self, line: usize) -> Option<&Table> {
         self.tables.get(self.row(line)?.table)
     }
 
     /// The cells line `line` holds, in order; none for a line without a
     /// row and for the `|---|` row.
-    fn cells(&self, line: usize) -> impl Iterator<Item = Cell> + '_ {
+    pub(crate) fn cells(&self, line: usize) -> impl Iterator<Item = Cell> + '_ {
         let written = self.row(line).map_or(&[][..], TableRow::written_cells);
         written.iter().enumerate().map(move |(column, text)| Cell {
             line,
@@ -294,7 +294,7 @@ impl NoteTables<'_> {
     }
 
     /// The cell of `column` that line `line` holds.
-    fn cell(&self, line: usize, column: usize) -> Option<Cell> {
+    pub(crate) fn cell(&self, line: usize, column: usize) -> Option<Cell> {
         self.cells(line).nth(column)
     }
 }

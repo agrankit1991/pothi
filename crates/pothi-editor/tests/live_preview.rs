@@ -19,8 +19,8 @@ use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
 use pothi_editor::{
-    Action, Document, EmbedImage, EmbedView, Motion, Position, Reveal, Shortcuts, Suggestion,
-    SuggestionEvent, live_preview,
+    Action, ColumnChange, Document, EmbedImage, EmbedView, Motion, Position, Reveal, RowChange,
+    Shortcuts, Suggestion, SuggestionEvent, TableChange, live_preview,
 };
 use std::sync::LazyLock;
 
@@ -2268,5 +2268,86 @@ fn a_link_dragged_under_a_table_that_ends_the_note_is_marked_there() {
     assert_eq!(
         ui.into_messages().collect::<Vec<_>>(),
         [Dragged::Dropped(Position::new(3, 0))]
+    );
+}
+
+/// The actions a right press at `point` publishes.
+fn right_pressed(document: &Document, point: Point) -> Vec<Action> {
+    let mut ui = editor(document);
+    ui.point_at(point);
+    ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(
+        mouse::Button::Right,
+    ))]);
+    ui.into_messages().collect()
+}
+
+#[test]
+fn a_right_press_moves_the_caret_there_unless_it_lands_on_the_selection() {
+    let mut document = Document::new("hello\nworld");
+    assert_eq!(
+        right_pressed(&document, Point::new(700.0, row(1))),
+        [moved_to(1, 5, false)]
+    );
+    // The whole first line selected: a press on it leaves it selected, for
+    // a menu to act on, and a press elsewhere moves the caret.
+    document.perform(moved_to(0, 5, true));
+    assert_eq!(right_pressed(&document, Point::new(17.0, row(0))), []);
+    assert_eq!(
+        right_pressed(&document, Point::new(700.0, row(1))),
+        [moved_to(1, 5, false)]
+    );
+}
+
+#[test]
+fn a_right_press_in_a_grid_puts_the_caret_in_the_pressed_cell() {
+    let [header, body, _] = grid_rows(2);
+    let document = Document::new(TABLE);
+    assert_eq!(
+        right_pressed(&document, Point::new(28.0, header)),
+        [moved_to(2, 2, false)]
+    );
+    match right_pressed(&document, Point::new(28.0, body)).as_slice() {
+        [
+            Action::MoveTo {
+                position,
+                select: false,
+            },
+        ] => assert_eq!(position.line, 4),
+        other => panic!("a right press moves the caret, got {other:?}"),
+    }
+}
+
+#[test]
+fn table_shortcuts_publish_their_changes() {
+    let document = with_caret(Document::new(TABLE), 4, 3);
+    let named = |key: Named| Key::Named(key);
+    let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+    assert_eq!(
+        actions(
+            &document,
+            [
+                press(named(Named::Enter), Modifiers::ALT),
+                press(named(Named::Enter), alt_shift),
+                press(named(Named::ArrowUp), Modifiers::ALT),
+                press(named(Named::ArrowDown), Modifiers::ALT),
+                press(named(Named::Backspace), alt_shift),
+                press(named(Named::ArrowLeft), alt_shift),
+                press(named(Named::ArrowRight), alt_shift),
+            ]
+        ),
+        [
+            RowChange::InsertBelow,
+            RowChange::InsertAbove,
+            RowChange::MoveUp,
+            RowChange::MoveDown,
+            RowChange::Delete,
+        ]
+        .map(|change| Action::ChangeTable(TableChange::Row(change)))
+        .into_iter()
+        .chain(
+            [ColumnChange::MoveLeft, ColumnChange::MoveRight]
+                .map(|change| Action::ChangeTable(TableChange::Column(change)))
+        )
+        .collect::<Vec<_>>()
     );
 }

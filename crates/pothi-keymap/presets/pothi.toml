@@ -46,3 +46,20 @@
 
 # Folding a section under its heading (D58).
 "editor.toggle-fold" = ["Ctrl+Shift+["]
+
+# Rows and columns of the table the caret is in (D71).
+"editor.table-insert-row-above" = ["Alt+Shift+Enter"]
+"editor.table-insert-row-below" = ["Alt+Enter"]
+"editor.table-move-row-up" = ["Alt+Up"]
+"editor.table-move-row-down" = ["Alt+Down"]
+"editor.table-delete-row" = ["Alt+Shift+Backspace"]
+"editor.table-insert-column-left" = []
+"editor.table-insert-column-right" = []
+"editor.table-move-column-left" = ["Alt+Shift+Left"]
+"editor.table-move-column-right" = ["Alt+Shift+Right"]
+"editor.table-delete-column" = []
+"editor.table-align-default" = []
+"editor.table-align-left" = []
+"editor.table-align-center" = []
+"editor.table-align-right" = []
+"editor.table-show-markdown" = []

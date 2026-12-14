@@ -16,7 +16,7 @@ use crate::markdown::{
     CellAlignment, CodeLine, ListMarker, RowKind, Table, TablePart, TableRow, TaskBox, TextStyle,
 };
 use crate::reveal::Reveal;
-use crate::shortcuts::{EditorCommand, Shortcut, Shortcuts};
+use crate::shortcuts::{CommandStep, EditorCommand, Shortcut, Shortcuts};
 use crate::suggestions::{ListState, Popup, Reaction, Suggestion, SuggestionEvent};
 use crate::table_grid::{Grid, Spacing};
 use cosmic::iced::advanced::Shell;
@@ -820,9 +820,9 @@ impl<'a, Message> LivePreview<'a, Message> {
         }
     }
 
-    /// Carries out an editor command a shortcut ran: edits and selections
-    /// as actions, the clipboard and caret motions as the key map's own
-    /// bindings would.
+    /// Carries out an editor command a shortcut ran: what the document
+    /// performs as an action, the clipboard as the key map's own bindings
+    /// would.
     fn run(
         &self,
         command: EditorCommand,
@@ -830,45 +830,14 @@ impl<'a, Message> LivePreview<'a, Message> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
-        let (motion, select) = match command {
-            EditorCommand::Undo => return self.publish(shell, Action::Undo),
-            EditorCommand::Redo => return self.publish(shell, Action::Redo),
-            EditorCommand::SelectAll => return self.publish(shell, Action::SelectAll),
-            EditorCommand::DeleteWordBackward => {
-                return self.publish(shell, Action::DeleteWordBackward);
-            }
-            EditorCommand::DeleteWordForward => {
-                return self.publish(shell, Action::DeleteWordForward);
-            }
-            EditorCommand::Indent => return self.publish(shell, Action::Indent),
-            EditorCommand::Outdent => return self.publish(shell, Action::Outdent),
-            EditorCommand::ToggleTask => {
-                let line = self.document.head().line;
-                return self.publish(shell, Action::ToggleTask { line });
-            }
-            EditorCommand::ToggleFold => {
-                if let Some(line) = self.document.section_heading(self.document.head().line) {
-                    self.publish(shell, Action::ToggleFold { line });
-                }
-                return;
-            }
-            EditorCommand::Cut => return self.apply_binding(Binding::Cut, state, clipboard, shell),
-            EditorCommand::Copy => {
-                return self.apply_binding(Binding::Copy, state, clipboard, shell);
-            }
-            EditorCommand::Paste => {
-                return self.apply_binding(Binding::Paste, state, clipboard, shell);
-            }
-            EditorCommand::WordLeft => (KeyMotion::WordLeft, false),
-            EditorCommand::WordRight => (KeyMotion::WordRight, false),
-            EditorCommand::SelectWordLeft => (KeyMotion::WordLeft, true),
-            EditorCommand::SelectWordRight => (KeyMotion::WordRight, true),
-            EditorCommand::DocumentStart => (KeyMotion::DocumentStart, false),
-            EditorCommand::DocumentEnd => (KeyMotion::DocumentEnd, false),
-            EditorCommand::SelectToDocumentStart => (KeyMotion::DocumentStart, true),
-            EditorCommand::SelectToDocumentEnd => (KeyMotion::DocumentEnd, true),
+        let binding = match command.step(self.document) {
+            CommandStep::Perform(action) => return self.publish(shell, action),
+            CommandStep::Copy { cut: true } => Binding::Cut,
+            CommandStep::Copy { cut: false } => Binding::Copy,
+            CommandStep::Paste => Binding::Paste,
+            CommandStep::Nothing => return,
         };
-        self.apply_motion(motion, select, state, shell);
+        self.apply_binding(binding, state, clipboard, shell);
     }
 
     /// Turns a key-map motion into an action: text-only motions go to the
@@ -956,6 +925,31 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Returns the top-left corner of the text area.
     fn text_origin(&self, bounds: Rectangle) -> Point {
         Point::new(bounds.x + self.padding.left, bounds.y + self.padding.top)
+    }
+
+    /// Handles a right press at `point` (window coordinates), which is
+    /// where the app opens a menu for the editor: the caret goes there, so
+    /// the menu acts on what was pressed, unless the press is on the
+    /// selection, which stays for the menu to act on.
+    fn on_right_press(
+        &self,
+        state: &mut State,
+        point: Point,
+        origin: Point,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        state.is_focused = true;
+        state.is_dragging = false;
+        let position = self.position_at(state, point - (origin - Point::ORIGIN));
+        if !self.document.selection_holds(position) {
+            self.publish(
+                shell,
+                Action::MoveTo {
+                    position,
+                    select: false,
+                },
+            );
+        }
     }
 
     /// Handles a left click at `point` (window coordinates): ticks a task
@@ -1264,6 +1258,11 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 } else {
                     state.is_focused = false;
                     state.is_dragging = false;
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let Some(point) = cursor.position_over(bounds) {
+                    self.on_right_press(state, point, origin, shell);
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_dragging => {
