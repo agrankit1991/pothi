@@ -3561,12 +3561,12 @@ fn an_import_brings_files_and_a_folder_in_and_reports_what_it_did() {
     ));
     assert!(dialog_shows(&pothi, &fl!("import-originals")));
     assert!(dialog_shows(&pothi, &fl!("import-left-out", count = 1)));
-    let paper = outside.join("album/paper.pdf").display().to_string();
+    // It is named from the folder that was chosen.
     assert!(dialog_shows(
         &pothi,
         &fl!(
             "import-left-out-line",
-            source = paper,
+            name = "album/paper.pdf",
             reason = fl!("import-reason-unsupported")
         )
     ));
@@ -3632,12 +3632,11 @@ fn files_whose_names_are_taken_are_asked_about_at_the_end_and_kept_beside_or_lef
         fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
         "old"
     );
-    let old = outside.join("projects/old.md").display().to_string();
     assert!(dialog_shows(
         &pothi,
         &fl!(
             "import-left-out-line",
-            source = old,
+            name = "projects/old.md",
             reason = fl!("import-reason-clash")
         )
     ));
@@ -3793,6 +3792,16 @@ fn a_report_names_some_of_what_was_left_out_and_counts_the_rest() {
         &fl!("import-left-out", count = left_out)
     ));
     assert!(dialog_shows(&pothi, &fl!("import-and-more", count = 4)));
+    // Each is named from the folder that was chosen, not by its whole path.
+    let unsupported = fl!("import-reason-unsupported");
+    assert!(dialog_shows(
+        &pothi,
+        &fl!(
+            "import-left-out-line",
+            name = "album/0.pdf",
+            reason = unsupported
+        )
+    ));
 
     let reasons = [
         LeftOutReason::Hidden,

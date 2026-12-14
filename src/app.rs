@@ -2751,8 +2751,12 @@ fn recovery_key_dialog(key: &SecretText) -> Element<'_, Message> {
         .into()
 }
 
-/// How many left-out files an import's report names; the rest are counted.
-const LEFT_OUT_SHOWN: usize = 8;
+/// How many left-out files an import's report names; the rest are counted,
+/// so a report of thousands stays quick to lay out.
+const LEFT_OUT_SHOWN: usize = 100;
+
+/// How tall the report's list of left-out files grows before it scrolls.
+const LEFT_OUT_LIST_HEIGHT: f32 = 200.0;
 
 /// The dialog of an import under way or just over (D66): how far the
 /// copying is, the question about a file whose name is taken, or the
@@ -2840,26 +2844,7 @@ fn import_report_dialog<'a>(
     let left_out = report.clashes.len() + report.left_out_count;
     if left_out > 0 {
         lines = lines.push(text::body(fl!("import-left-out", count = left_out)));
-        let clashes = report
-            .clashes
-            .iter()
-            .map(|clash| (&clash.source, fl!("import-reason-clash")));
-        let others = report
-            .left_out
-            .iter()
-            .map(|entry| (&entry.source, left_out_reason(&entry.reason)));
-        for (source, reason) in clashes.chain(others).take(LEFT_OUT_SHOWN) {
-            let source = source.display().to_string();
-            lines = lines.push(text::caption(fl!(
-                "import-left-out-line",
-                source = source,
-                reason = reason
-            )));
-        }
-        if left_out > LEFT_OUT_SHOWN {
-            let more = left_out - LEFT_OUT_SHOWN;
-            lines = lines.push(text::caption(fl!("import-and-more", count = more)));
-        }
+        lines = lines.push(left_out_list(report, left_out));
     }
     widget::dialog()
         .title(title)
@@ -2873,6 +2858,45 @@ fn import_report_dialog<'a>(
         .primary_action(
             button::suggested(fl!("close")).on_press(Message::Import(ImportEvent::Close)),
         )
+        .into()
+}
+
+/// The list of what an import left out, `left_out` entries in all: each
+/// by its path from the file or folder that was chosen, with its reason,
+/// and its whole path in a tooltip. The list scrolls once it is taller
+/// than [`LEFT_OUT_LIST_HEIGHT`], and counts what is past
+/// [`LEFT_OUT_SHOWN`] entries.
+fn left_out_list<'a>(report: &ImportReport, left_out: usize) -> Element<'a, Message> {
+    let clashes = report.clashes.iter().map(|clash| {
+        (
+            &clash.source,
+            &clash.from_chosen,
+            fl!("import-reason-clash"),
+        )
+    });
+    let others = report.left_out.iter().map(|entry| {
+        (
+            &entry.source,
+            &entry.from_chosen,
+            left_out_reason(&entry.reason),
+        )
+    });
+    let mut list = cosmic::iced::widget::Column::new()
+        .spacing(4)
+        .width(Length::Fill);
+    let mut shown: usize = 0;
+    for (source, from_chosen, reason) in clashes.chain(others).take(LEFT_OUT_SHOWN) {
+        let name = from_chosen.display().to_string();
+        let line = text::caption(fl!("import-left-out-line", name = name, reason = reason));
+        list = list.push(with_tooltip(line, source.display().to_string()));
+        shown += 1;
+    }
+    if left_out > shown {
+        let more = left_out - shown;
+        list = list.push(text::caption(fl!("import-and-more", count = more)));
+    }
+    widget::container(widget::scrollable(list))
+        .max_height(LEFT_OUT_LIST_HEIGHT)
         .into()
 }
 

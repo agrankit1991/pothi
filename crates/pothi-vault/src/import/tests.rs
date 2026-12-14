@@ -77,7 +77,7 @@ fn left_out(report: &ImportReport) -> Vec<(String, LeftOutReason)> {
         .left_out
         .iter()
         .map(|entry| {
-            let name = entry.source.file_name().unwrap().to_string_lossy();
+            let name = entry.from_chosen.to_string_lossy();
             (name.into_owned(), entry.reason.clone())
         })
         .collect();
@@ -233,6 +233,7 @@ fn a_taken_name_is_a_clash_and_what_is_in_the_vault_stays() {
         report.clashes,
         [Clash {
             source: outside.join("notes/Plan.md"),
+            from_chosen: PathBuf::from("notes/Plan.md"),
             path: path("notes/Plan.md"),
         }]
     );
@@ -286,6 +287,7 @@ fn a_kept_file_takes_its_own_name_when_that_became_free() {
     let source = put(&outside, "Plan.md", b"plan");
     let clash = Clash {
         source,
+        from_chosen: PathBuf::from("drafts/Plan.md"),
         path: path("Plan.md"),
     };
 
@@ -307,6 +309,7 @@ fn a_kept_file_is_left_out_when_every_numbered_name_is_taken() {
     }
     let clash = Clash {
         source,
+        from_chosen: PathBuf::from("drafts/Plan.md"),
         path: path("Plan.md"),
     };
 
@@ -315,7 +318,7 @@ fn a_kept_file_is_left_out_when_every_numbered_name_is_taken() {
     assert_eq!(kept.brought_in(), 0);
     assert_eq!(
         left_out(&kept),
-        [("Plan.md".to_owned(), LeftOutReason::NameTaken)]
+        [("drafts/Plan.md".to_owned(), LeftOutReason::NameTaken)]
     );
 }
 
@@ -368,15 +371,15 @@ fn what_a_vault_does_not_list_is_left_out_with_its_reason() {
     assert_eq!(
         others,
         [
-            (".git".to_owned(), LeftOutReason::Hidden),
-            (".hidden.md".to_owned(), LeftOutReason::Hidden),
-            ("huge.png".to_owned(), LeftOutReason::TooLarge),
-            ("link.md".to_owned(), LeftOutReason::Link),
-            ("linked-folder".to_owned(), LeftOutReason::Link),
-            ("odd-\u{fffd}.md".to_owned(), LeftOutReason::BadName),
-            ("paper.pdf".to_owned(), LeftOutReason::Unsupported),
-            ("socket.md".to_owned(), LeftOutReason::Unsupported),
-            ("taken".to_owned(), LeftOutReason::NameTaken),
+            ("mixed/.git".to_owned(), LeftOutReason::Hidden),
+            ("mixed/.hidden.md".to_owned(), LeftOutReason::Hidden),
+            ("mixed/huge.png".to_owned(), LeftOutReason::TooLarge),
+            ("mixed/link.md".to_owned(), LeftOutReason::Link),
+            ("mixed/linked-folder".to_owned(), LeftOutReason::Link),
+            ("mixed/odd-\u{fffd}.md".to_owned(), LeftOutReason::BadName),
+            ("mixed/paper.pdf".to_owned(), LeftOutReason::Unsupported),
+            ("mixed/socket.md".to_owned(), LeftOutReason::Unsupported),
+            ("mixed/taken".to_owned(), LeftOutReason::NameTaken),
         ]
     );
     assert_eq!(report.left_out_count, 10);
@@ -440,6 +443,20 @@ fn a_source_with_no_usable_name_is_left_out_before_any_step() {
 
     assert_eq!(import.report().left_out_count, 2);
     assert!(!import.step());
+    // Each is known by its name, and the one with none by its whole path.
+    let known_by: Vec<_> = import
+        .report()
+        .left_out
+        .iter()
+        .map(|entry| entry.from_chosen.clone())
+        .collect();
+    assert_eq!(
+        known_by,
+        [
+            PathBuf::from("/"),
+            PathBuf::from(OsStr::from_bytes(b"\xff.md"))
+        ]
+    );
     assert!(
         import
             .into_report()
@@ -474,7 +491,7 @@ fn a_folder_that_cannot_be_made_or_read_is_reported_and_the_rest_goes_on() {
     assert_eq!(report.left_out_count, 1);
     assert!(matches!(
         &report.left_out[0],
-        LeftOut { source, reason: LeftOutReason::Failed(_) } if source.ends_with("locked")
+        LeftOut { source, reason: LeftOutReason::Failed(_), .. } if source.ends_with("locked")
     ));
     assert_eq!(nowhere.brought_in(), 0);
     assert_eq!(nowhere.left_out_count, 2);

@@ -35,6 +35,9 @@ const LAST_NUMBER: u32 = 99;
 pub struct Clash {
     /// The file outside the vault, with links resolved.
     pub source: PathBuf,
+    /// Its path starting at the file or folder its user chose, such as
+    /// `trip-notes/photos/lake.png`: the short name a report gives it.
+    pub from_chosen: PathBuf,
     /// Where in the vault it was to go.
     pub path: VaultPath,
 }
@@ -44,6 +47,9 @@ pub struct Clash {
 pub struct LeftOut {
     /// Where it is outside the vault.
     pub source: PathBuf,
+    /// Its path starting at the file or folder its user chose, such as
+    /// `trip-notes/tickets.pdf`: the short name a report gives it.
+    pub from_chosen: PathBuf,
     /// Why it was passed over.
     pub reason: LeftOutReason,
 }
@@ -105,14 +111,14 @@ impl ImportReport {
         self.clashes.extend(later.clashes);
         self.left_out_count += later.left_out_count - later.left_out.len();
         for entry in later.left_out {
-            self.leave_out(entry.source, entry.reason);
+            self.leave_out(entry);
         }
     }
 
-    fn leave_out(&mut self, source: PathBuf, reason: LeftOutReason) {
+    fn leave_out(&mut self, entry: LeftOut) {
         self.left_out_count += 1;
         if self.left_out.len() < LISTED_LEFT_OUT {
-            self.left_out.push(LeftOut { source, reason });
+            self.left_out.push(entry);
         }
     }
 }
@@ -131,6 +137,8 @@ enum OnClash {
 struct Pending {
     /// Where it is outside the vault.
     source: PathBuf,
+    /// Its path starting at the file or folder its user chose.
+    from_chosen: PathBuf,
     /// Where in the vault it goes.
     to: VaultPath,
     /// Whether its user named it: a link they named is followed to what
@@ -163,13 +171,23 @@ impl Import {
         };
         // The last pending entry is next, so the first source goes in last.
         for source in sources.into_iter().rev() {
+            // A source with no name of its own, such as `/`, is known by
+            // its whole path.
+            let from_chosen = source
+                .file_name()
+                .map_or_else(|| source.clone(), PathBuf::from);
             match source.file_name().and_then(|name| child(into, name)) {
                 Some(to) => import.pending.push(Pending {
                     source,
+                    from_chosen,
                     to,
                     is_chosen: true,
                 }),
-                None => import.report.leave_out(source, LeftOutReason::BadName),
+                None => import.report.leave_out(LeftOut {
+                    source,
+                    from_chosen,
+                    reason: LeftOutReason::BadName,
+                }),
             }
         }
         import
@@ -189,6 +207,7 @@ impl Import {
                 .rev()
                 .map(|clash| Pending {
                     source: clash.source,
+                    from_chosen: clash.from_chosen,
                     to: clash.path,
                     is_chosen: false,
                 })
@@ -205,7 +224,11 @@ impl Import {
             return false;
         };
         if let Err(reason) = self.bring(&next) {
-            self.report.leave_out(next.source, reason);
+            self.report.leave_out(LeftOut {
+                source: next.source,
+                from_chosen: next.from_chosen,
+                reason,
+            });
         }
         true
     }
@@ -242,17 +265,19 @@ impl Import {
             return Err(LeftOutReason::InsideVault);
         }
         if metadata.is_dir() {
-            self.bring_folder(&source, &next.to)
+            self.bring_folder(&source, next)
         } else if metadata.is_file() {
-            self.bring_file(source, &next.to)
+            self.bring_file(source, next)
         } else {
             Err(LeftOutReason::Unsupported)
         }
     }
 
-    /// Makes the folder `to`, or takes the one already there, and queues
-    /// the entries of `source` to go into it.
-    fn bring_folder(&mut self, source: &Path, to: &VaultPath) -> Result<(), LeftOutReason> {
+    /// Makes the folder `folder` goes to, or takes the one already there,
+    /// and queues the entries of `source`, where the folder is on disk, to
+    /// go into it.
+    fn bring_folder(&mut self, source: &Path, folder: &Pending) -> Result<(), LeftOutReason> {
+        let to = &folder.to;
         match self.vault.create_folder(to) {
             Ok(()) => self.report.folders += 1,
             Err(VaultError::Exists(_)) if self.is_folder(to) => {}
@@ -268,21 +293,29 @@ impl Import {
         names.sort();
         for name in names.into_iter().rev() {
             let entry = source.join(&name);
+            let from_chosen = folder.from_chosen.join(&name);
             match child(Some(to), &name) {
                 Some(to) => self.pending.push(Pending {
                     source: entry,
+                    from_chosen,
                     to,
                     is_chosen: false,
                 }),
-                None => self.report.leave_out(entry, LeftOutReason::BadName),
+                None => self.report.leave_out(LeftOut {
+                    source: entry,
+                    from_chosen,
+                    reason: LeftOutReason::BadName,
+                }),
             }
         }
         Ok(())
     }
 
-    /// Copies the note or image at `source` to `to`, or to a numbered name
-    /// beside it, or reports the clash.
-    fn bring_file(&mut self, source: PathBuf, to: &VaultPath) -> Result<(), LeftOutReason> {
+    /// Copies the note or image at `source`, where `file` is on disk, to
+    /// where `file` goes, or to a numbered name beside it, or reports the
+    /// clash.
+    fn bring_file(&mut self, source: PathBuf, file: &Pending) -> Result<(), LeftOutReason> {
+        let to = &file.to;
         if !to.is_note() && !to.is_image() {
             return Err(LeftOutReason::Unsupported);
         }
@@ -292,6 +325,7 @@ impl Import {
             OnClash::Report if self.is_taken(to) => {
                 self.report.clashes.push(Clash {
                     source,
+                    from_chosen: file.from_chosen.clone(),
                     path: to.clone(),
                 });
                 return Ok(());

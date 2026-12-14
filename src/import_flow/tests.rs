@@ -12,6 +12,7 @@ use tempfile::TempDir;
 fn clash(name: &str) -> Clash {
     Clash {
         source: PathBuf::from("/outside").join(name),
+        from_chosen: PathBuf::from(name),
         path: VaultPath::new(name).unwrap(),
     }
 }

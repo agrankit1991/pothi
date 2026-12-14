@@ -209,7 +209,7 @@ import-left-out = { $count ->
     [one] 1 was left out:
    *[other] { $count } were left out:
 }
-import-left-out-line = { $source }: { $reason }
+import-left-out-line = { $name }: { $reason }
 import-and-more = and { $count } more
 import-reason-clash = a file of this name is already in the vault
 import-reason-hidden = hidden
