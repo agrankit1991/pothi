@@ -29,7 +29,8 @@ use cosmic::iced::advanced::overlay;
 use cosmic::iced::advanced::renderer::{self, Renderer as _};
 use cosmic::iced::advanced::svg::{self, Renderer as _};
 use cosmic::iced::advanced::text::{self, Paragraph as _, Renderer as _};
-use cosmic::iced::advanced::widget::{Widget, tree};
+use cosmic::iced::advanced::widget::operation::Focusable;
+use cosmic::iced::advanced::widget::{Id, Operation, Widget, tree};
 use cosmic::iced::widget::text_editor::{Binding, KeyPress, Motion as KeyMotion, Status};
 use cosmic::iced::{
     Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment, font,
@@ -100,6 +101,7 @@ pub struct LivePreview<'a, Message> {
     on_suggestion: Option<Box<dyn Fn(SuggestionEvent) -> Message + 'a>>,
     shortcuts: Option<&'a Shortcuts>,
     reveal: Option<Reveal>,
+    id: Option<Id>,
     is_covered: bool,
     text_size: f32,
     padding: Padding,
@@ -120,6 +122,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             on_suggestion: None,
             shortcuts: None,
             reveal: None,
+            id: None,
             is_covered: false,
             text_size: 16.0,
             padding: Padding::from(16.0),
@@ -189,6 +192,16 @@ impl<'a, Message> LivePreview<'a, Message> {
     #[must_use]
     pub fn reveal(mut self, reveal: Option<Reveal>) -> Self {
         self.reveal = reveal;
+        self
+    }
+
+    /// Names the editor, so the app can hand it the keyboard with the
+    /// toolkit's focus operation: after a choice in a menu bar, say, whose
+    /// press took the focus away. The same operation takes the focus from
+    /// every other widget.
+    #[must_use]
+    pub fn id(mut self, id: Id) -> Self {
+        self.id = Some(id);
         self
     }
 
@@ -1168,6 +1181,17 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         Size::new(Length::Fill, Length::Fill)
     }
 
+    fn operate(
+        &mut self,
+        tree: &mut tree::Tree,
+        layout: Layout<'_>,
+        _renderer: &cosmic::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        operation.focusable(self.id.as_ref(), layout.bounds(), state);
+    }
+
     fn layout(
         &mut self,
         tree: &mut tree::Tree,
@@ -1526,6 +1550,20 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
 impl<'a, Message: 'a> From<LivePreview<'a, Message>> for cosmic::Element<'a, Message> {
     fn from(widget: LivePreview<'a, Message>) -> Self {
         Self::new(widget)
+    }
+}
+
+impl Focusable for State {
+    fn is_focused(&self) -> bool {
+        self.is_focused
+    }
+
+    fn focus(&mut self) {
+        self.is_focused = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.is_focused = false;
     }
 }
 

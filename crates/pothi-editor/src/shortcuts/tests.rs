@@ -32,7 +32,7 @@ fn the_editor_takes_its_own_chords_and_leaves_the_rest_to_the_app() {
         Some(Shortcut::Editor(EditorCommand::Undo))
     );
     assert_eq!(shortcuts.get(&chord("Alt+Left")), Some(Shortcut::Elsewhere));
-    assert_eq!(shortcuts.get(&chord("Ctrl+Q")), None);
+    assert_eq!(shortcuts.get(&chord("Ctrl+J")), None);
     assert_eq!(Shortcuts::default().get(&chord("Ctrl+Z")), None);
 }
 

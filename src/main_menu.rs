@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The menu bar's menus (D72): File, Edit, View, Vault and Help, each
+//! entry a command of Pothi's, greyed out where it does not apply now.
+//! The app turns them into the toolkit's menu bar; what the menus offer
+//! is decided, and tested, here.
+
+use crate::app_command::{AppCommand, Command};
+use crate::editor_menu;
+use crate::fl;
+use crate::menu_entry::MenuEntry;
+use pothi_editor::{Document, EditorCommand};
+
+/// One menu of the menu bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Menu {
+    /// The menu's name in the bar.
+    pub(crate) label: String,
+    /// What the menu offers, top to bottom.
+    pub(crate) entries: Vec<MenuEntry<Command>>,
+}
+
+/// What the menus need to know of the app to tell which entries apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent fact about the app's state"
+)]
+pub(crate) struct MenuState {
+    /// A vault is open.
+    pub(crate) has_vault: bool,
+    /// The open vault is an encrypted one.
+    pub(crate) has_encrypted_vault: bool,
+    /// An import may start: a vault is open and no import runs.
+    pub(crate) can_import: bool,
+    /// The open note has changes to save.
+    pub(crate) can_save: bool,
+    /// There is a note to go back to.
+    pub(crate) can_go_back: bool,
+    /// There is a note to go forward to.
+    pub(crate) can_go_forward: bool,
+    /// The file tree shows.
+    pub(crate) shows_file_tree: bool,
+    /// The Context panel shows.
+    pub(crate) shows_context_panel: bool,
+}
+
+/// The menu bar's menus for the app in `state` with `document` in the
+/// editor.
+pub(crate) fn menus(state: MenuState, document: &Document) -> Vec<Menu> {
+    vec![
+        Menu {
+            label: fl!("menu-file"),
+            entries: file(state),
+        },
+        Menu {
+            label: fl!("menu-edit"),
+            entries: edit(document),
+        },
+        Menu {
+            label: fl!("menu-view"),
+            entries: view(state),
+        },
+        Menu {
+            label: fl!("menu-vault"),
+            entries: vault(state),
+        },
+        Menu {
+            label: fl!("menu-help"),
+            entries: vec![app(fl!("about"), AppCommand::ShowAbout, true)],
+        },
+    ]
+}
+
+/// An entry that runs an app command when `applies`.
+fn app(label: String, command: AppCommand, applies: bool) -> MenuEntry<Command> {
+    MenuEntry::command(label, Command::App(command), applies)
+}
+
+/// An entry that runs an editor command when `applies`.
+fn editor(label: String, command: EditorCommand, applies: bool) -> MenuEntry<Command> {
+    MenuEntry::command(label, Command::Editor(command), applies)
+}
+
+/// The File menu: notes and folders made, a folder opened as the vault,
+/// files brought in, the note saved, Pothi closed.
+fn file(state: MenuState) -> Vec<MenuEntry<Command>> {
+    vec![
+        app(fl!("new-note"), AppCommand::NewNote, state.has_vault),
+        app(fl!("new-folder"), AppCommand::NewFolder, state.has_vault),
+        MenuEntry::Divider,
+        app(fl!("open-folder-menu"), AppCommand::OpenVault, true),
+        MenuEntry::Divider,
+        app(
+            fl!("import-files-menu"),
+            AppCommand::ImportFiles,
+            state.can_import,
+        ),
+        app(
+            fl!("import-folder-menu"),
+            AppCommand::ImportFolder,
+            state.can_import,
+        ),
+        MenuEntry::Divider,
+        app(fl!("save"), AppCommand::SaveNote, state.can_save),
+        MenuEntry::Divider,
+        app(fl!("quit"), AppCommand::Quit, true),
+    ]
+}
+
+/// The Edit menu: undo and redo, then the editor's menu.
+fn edit(document: &Document) -> Vec<MenuEntry<Command>> {
+    let mut entries = vec![
+        editor(fl!("undo"), EditorCommand::Undo, document.can_undo()),
+        editor(fl!("redo"), EditorCommand::Redo, document.can_redo()),
+        MenuEntry::Divider,
+    ];
+    entries.extend(
+        editor_menu::entries(document)
+            .into_iter()
+            .map(|entry| entry.map(Command::Editor)),
+    );
+    entries
+}
+
+/// The View menu: the panels beside the note, the way between notes, and
+/// the section under the caret folded away.
+fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
+    vec![
+        MenuEntry::setting(
+            fl!("file-tree"),
+            Command::App(AppCommand::ToggleFileTree),
+            state.shows_file_tree,
+        ),
+        MenuEntry::setting(
+            fl!("context-panel"),
+            Command::App(AppCommand::ToggleContextPanel),
+            state.shows_context_panel,
+        ),
+        MenuEntry::Divider,
+        app(fl!("go-back"), AppCommand::GoBack, state.can_go_back),
+        app(
+            fl!("go-forward"),
+            AppCommand::GoForward,
+            state.can_go_forward,
+        ),
+        app(
+            fl!("find-note-menu"),
+            AppCommand::OpenSwitcher,
+            state.has_vault,
+        ),
+        MenuEntry::Divider,
+        editor(fl!("toggle-fold"), EditorCommand::ToggleFold, true),
+    ]
+}
+
+/// The Vault menu: what is done to a vault as a whole.
+fn vault(state: MenuState) -> Vec<MenuEntry<Command>> {
+    vec![
+        app(
+            fl!("new-encrypted-vault-menu"),
+            AppCommand::NewEncryptedVault,
+            true,
+        ),
+        app(
+            fl!("lock-vault"),
+            AppCommand::LockVault,
+            state.has_encrypted_vault,
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests;

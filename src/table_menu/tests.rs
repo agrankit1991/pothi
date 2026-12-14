@@ -30,8 +30,7 @@ fn states(entries: &[MenuEntry<EditorCommand>]) -> Vec<(EditorCommand, EntryStat
 }
 
 fn state_of(document: &Document, command: EditorCommand) -> EntryState {
-    let entries = entries(document).unwrap();
-    states(&entries)
+    states(&entries(document))
         .into_iter()
         .find(|(listed, _)| *listed == command)
         .map(|(_, state)| state)
@@ -46,20 +45,37 @@ fn column(change: ColumnChange) -> EditorCommand {
     EditorCommand::Table(TableChange::Column(change))
 }
 
+/// How many entries each menu of `entries` holds: the menu itself first,
+/// then the menus under it.
+fn shape(entries: &[MenuEntry<EditorCommand>]) -> Vec<usize> {
+    let mut counts = vec![entries.len()];
+    for entry in entries {
+        if let MenuEntry::Group { entries, .. } = entry {
+            counts.extend(shape(entries));
+        }
+    }
+    counts
+}
+
 #[test]
-fn there_is_no_table_menu_outside_a_cell() {
-    assert_eq!(entries(&with_caret(0, 2)), None);
-    assert_eq!(entries(&with_caret(7, 0)), None);
+fn outside_a_cell_every_entry_is_greyed_out_and_none_goes_away() {
+    let in_a_cell = with_caret(4, 2);
     // A table shown as its markdown is text.
-    let mut document = with_caret(4, 2);
-    document.perform(Action::ShowTableSource);
-    assert_eq!(entries(&document), None);
+    let mut shown_as_markdown = with_caret(4, 2);
+    shown_as_markdown.perform(Action::ShowTableSource);
+    for outside in [with_caret(0, 2), with_caret(7, 0), shown_as_markdown] {
+        let entries = entries(&outside);
+        assert_eq!(shape(&entries), shape(&super::entries(&in_a_cell)));
+        for (command, state) in states(&entries) {
+            assert_eq!(state, EntryState::Disabled, "{command:?}");
+        }
+    }
 }
 
 #[test]
 fn the_menu_offers_every_change_once_and_the_markdown_view() {
     let document = with_caret(4, 2);
-    let listed: Vec<EditorCommand> = states(&entries(&document).unwrap())
+    let listed: Vec<EditorCommand> = states(&entries(&document))
         .into_iter()
         .map(|(command, _)| command)
         .collect();

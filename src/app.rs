@@ -7,13 +7,14 @@
 //! create, rename, move and trash them, and watches the vault for changes
 //! made by other programs.
 
-use crate::app_command::{AppCommand, is_known};
+use crate::app_command::{AppCommand, Command, is_known};
 use crate::comparison::{Comparison, Row};
 use crate::config_file::Config;
 use crate::context_sections::{ContextSection, ContextSections};
 use crate::copied_secret::{self, CopiedSecret};
 use crate::destination::{Destination, destination};
 use crate::drag_label::drag_label;
+use crate::editor_menu;
 use crate::explorer::Explorer;
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
@@ -21,7 +22,9 @@ use crate::fl;
 use crate::idle_lock::IdleLock;
 use crate::import_flow::{self, ClashChoice, ImportFlow, Run, RunTicket, Stage};
 use crate::link_suggestions::{LinkSuggestions, completion};
+use crate::main_menu::{self, MenuState};
 use crate::menu_entry::{EntryState, MenuEntry};
+use crate::menu_shortcuts;
 use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
@@ -35,7 +38,6 @@ use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
-use crate::table_menu;
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
@@ -65,7 +67,7 @@ use pothi_vault::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a burst of changes on disk gathers before the tree and the open
@@ -109,6 +111,9 @@ pub(crate) struct Flags {
     /// Where to remember the vault and note open, for the next start;
     /// `None` remembers nothing.
     pub(crate) state_file: Option<PathBuf>,
+    /// The config file's place, to tell the user where their settings
+    /// live; `None` when the platform has no config folder.
+    pub(crate) config_file: Option<PathBuf>,
 }
 
 /// A vault opened and listed in the background.
@@ -244,6 +249,12 @@ pub(crate) struct Pothi {
     keymap: Keymap,
     /// The keymap's shortcuts as the editor answers them.
     shortcuts: Shortcuts,
+    /// The keymap's chords as menus draw them beside their entries (D72).
+    key_binds: HashMap<menu::KeyBind, Command>,
+    /// Whether the dialog that says what Pothi is shows.
+    shows_about: bool,
+    /// The config file's place, shown in that dialog.
+    config_file: Option<PathBuf>,
     /// Where the vault and note open are remembered (D49).
     state_file: Option<PathBuf>,
     /// The place last remembered there, or read from there at start.
@@ -313,18 +324,38 @@ impl menu::Action for EntryAction {
     }
 }
 
-/// A choice in the menu a right click in the editor opens: the editor
-/// command it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EditorChoice(EditorCommand);
-
-impl menu::Action for EditorChoice {
+/// A menu's entry runs its command.
+impl menu::Action for Command {
     type Message = Message;
 
     fn message(&self) -> Message {
-        Message::EditorMenu(self.0)
+        Message::Window(WindowEvent::Run(*self))
     }
 }
+
+/// What happens to the window around the note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowEvent {
+    /// The user picked an entry of the menu bar (D72) or of the editor's
+    /// menu (D71), which runs this command.
+    Run(Command),
+    /// Shows or hides the file tree.
+    ToggleFileTree,
+    /// Shows or closes the dialog that says what Pothi is.
+    ShowAbout(bool),
+}
+
+/// How wide the menu bar's menus and the editor's menu are drawn, in
+/// pixels: room for the longest label beside its shortcut, which libcosmic
+/// cuts short otherwise.
+const MENU_WIDTH: u16 = 300;
+
+/// Names the editor, so the keyboard can be handed back to it.
+static EDITOR: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("pothi-editor"));
+
+/// Names the menu bar to libcosmic, which keeps the bar's width under it
+/// to fold the bar into one button when the header is too narrow.
+static MENU_BAR: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("pothi-menu-bar"));
 
 /// The steps of dragging a note or image from the file tree: into the open
 /// note to link or embed it (D46, D55), or onto a folder to move it there
@@ -452,9 +483,9 @@ pub(crate) enum Message {
     EntryClicked(Entry),
     /// The user right-clicked an entry in the file tree, opening its menu.
     EntryMenu(Entry),
-    /// The user picked a choice in the editor's menu, which runs this
-    /// command on the open note (D71).
-    EditorMenu(EditorCommand),
+    /// Something happened to the window around the note: a menu's pick,
+    /// the file tree, the dialog that says what Pothi is.
+    Window(WindowEvent),
     /// A menu asks libcosmic for the popup it shows in.
     Surface(cosmic::surface::Action<Message>),
     /// A step of pressing and dragging a note from the file tree to link it
@@ -521,6 +552,9 @@ impl cosmic::Application for Pothi {
             links: LinkSuggestions::default(),
             keymap: Keymap::default(),
             shortcuts: Shortcuts::default(),
+            key_binds: HashMap::new(),
+            shows_about: false,
+            config_file: flags.config_file,
             state_file: flags.state_file,
             place_kept: flags.last_place.clone(),
             history: VersionHistory::default(),
@@ -546,68 +580,18 @@ impl cosmic::Application for Pothi {
         (pothi, Task::batch([work, title]))
     }
 
+    /// The header's buttons and the menu bar, as one element: libcosmic
+    /// keeps the menu bar's state by its place among its siblings, and the
+    /// file tree's toggle joins the header before them once a vault opens,
+    /// which would move the bar one place along.
     fn header_start(&self) -> Vec<Element<'_, Message>> {
-        let navigation = self.session.navigation();
-        let back = button::icon(icon::from_name("go-previous-symbolic")).on_press_maybe(
-            navigation
-                .can_go(Direction::Back)
-                .then_some(Message::Go(Direction::Back)),
-        );
-        let forward = button::icon(icon::from_name("go-next-symbolic")).on_press_maybe(
-            navigation
-                .can_go(Direction::Forward)
-                .then_some(Message::Go(Direction::Forward)),
-        );
-        let open =
-            button::icon(icon::from_name("folder-open-symbolic")).on_press(Message::ChooseFolder);
-        let new_vault = button::icon(icon::from_name("dialog-password-symbolic"))
-            .on_press(Message::EncryptedVault(EncryptedVaultEvent::New));
-        let has_vault = self.vault.is_some();
-        let new_note = button::icon(icon::from_name("document-new-symbolic"))
-            .on_press_maybe(has_vault.then_some(Message::NewNote));
-        let new_folder = button::icon(icon::from_name("folder-new-symbolic"))
-            .on_press_maybe(has_vault.then_some(Message::NewFolder));
-        let find = button::icon(icon::from_name("system-search-symbolic"))
-            .on_press_maybe(has_vault.then_some(Message::OpenSwitcher));
-        // One import runs at a time.
-        let can_import = has_vault && !self.import.is_active();
-        let import_files = button::icon(icon::from_name("insert-object-symbolic"))
-            .on_press_maybe(can_import.then_some(Message::Import(ImportEvent::ChooseFiles)));
-        let import_folder = button::icon(icon::from_name("folder-download-symbolic"))
-            .on_press_maybe(can_import.then_some(Message::Import(ImportEvent::ChooseFolder)));
-        let mut buttons = vec![
-            with_tooltip(back, self.hint(fl!("go-back"), AppCommand::GoBack)),
-            with_tooltip(forward, self.hint(fl!("go-forward"), AppCommand::GoForward)),
-            with_tooltip(open, self.hint(fl!("open-folder"), AppCommand::OpenVault)),
-            with_tooltip(
-                new_vault,
-                self.hint(fl!("new-encrypted-vault"), AppCommand::NewEncryptedVault),
-            ),
-            with_tooltip(new_note, self.hint(fl!("new-note"), AppCommand::NewNote)),
-            with_tooltip(
-                new_folder,
-                self.hint(fl!("new-folder"), AppCommand::NewFolder),
-            ),
-            with_tooltip(find, self.hint(fl!("find-note"), AppCommand::OpenSwitcher)),
-            with_tooltip(
-                import_files,
-                self.hint(fl!("import-files"), AppCommand::ImportFiles),
-            ),
-            with_tooltip(
-                import_folder,
-                self.hint(fl!("import-folder"), AppCommand::ImportFolder),
-            ),
-        ];
-        // Only an encrypted vault locks.
-        if self.has_encrypted_vault() {
-            let lock = button::icon(icon::from_name("system-lock-screen-symbolic"))
-                .on_press(Message::EncryptedVault(EncryptedVaultEvent::Lock));
-            buttons.push(with_tooltip(
-                lock,
-                self.hint(fl!("lock-vault"), AppCommand::LockVault),
-            ));
-        }
-        buttons
+        let spacing = cosmic::theme::spacing().space_xxxs;
+        vec![
+            cosmic::iced::widget::Row::with_children(self.header_buttons())
+                .spacing(spacing)
+                .align_y(Alignment::Center)
+                .into(),
+        ]
     }
 
     fn context_drawer(&self) -> ContextDrawer<'_, Message> {
@@ -731,6 +715,9 @@ impl cosmic::Application for Pothi {
             Task::none()
         } else if self.session.prompt().is_some() {
             self.update(Message::Answer(Answer::Cancel))
+        } else if self.shows_about {
+            self.shows_about = false;
+            Task::none()
         } else if self.recovery_key.is_some() {
             // The key shows once: only its own button closes it.
             Task::none()
@@ -756,6 +743,9 @@ impl cosmic::Application for Pothi {
         // A question about the open note shows over a file dialog, which
         // comes back once it is answered.
         if self.session.prompt().is_none() {
+            if self.shows_about {
+                return Some(about_dialog(self.config_file.as_deref()));
+            }
             if let Some(key) = &self.recovery_key {
                 return Some(recovery_key_dialog(key, self.recovery_key_is_copied));
             }
@@ -830,6 +820,7 @@ impl cosmic::Application for Pothi {
 
     fn view(&self) -> Element<'_, Message> {
         let editor = live_preview(self.session.document())
+            .id(EDITOR.clone())
             .embeds(|embed| self.images.view(embed, self.session.note(), &self.index))
             .on_action(Message::Edit)
             .on_follow(Message::Follow)
@@ -870,11 +861,15 @@ impl cosmic::Application for Pothi {
                     .on_close(Message::DismissLinkReport),
             );
         }
-        // A right click in a table's cell opens the table's menu (D71).
-        let table_menu = table_menu::entries(self.session.document())
-            .map(|entries| menu::items(&HashMap::new(), menu_items(entries, EditorChoice)));
+        // A right click in the note opens the editor's menu (D71).
+        let entries = editor_menu::entries(self.session.document())
+            .into_iter()
+            .map(|entry| entry.map(Command::Editor))
+            .collect();
+        let editor_menu = menu::items(&self.key_binds, menu_items(entries));
         let mut editor =
-            widget::context_menu(editor, table_menu).on_surface_action(Message::Surface);
+            widget::context_menu(editor, Some(editor_menu)).on_surface_action(Message::Surface);
+        editor.item_width = menu::ItemWidth::Uniform(MENU_WIDTH);
         if let Some(window) = self.core.main_window_id() {
             editor = editor.window_id(window);
         }
@@ -931,7 +926,7 @@ impl Pothi {
                 self.menu_entry = Some(entry);
                 None
             }
-            Message::EditorMenu(command) => return self.run_editor_command(command),
+            Message::Window(event) => return self.window_event(event),
             Message::Surface(action) => {
                 return cosmic::task::message(cosmic::Action::Surface(action));
             }
@@ -1861,6 +1856,26 @@ impl Pothi {
         self.session.change_files(change)
     }
 
+    /// Carries out what happened to the window around the note.
+    fn window_event(&mut self, event: WindowEvent) -> Task<Message> {
+        match event {
+            WindowEvent::Run(Command::App(command)) => {
+                return self.update(self.message_for(command));
+            }
+            WindowEvent::Run(Command::Editor(command)) => {
+                // The press that opened the menu bar took the keyboard
+                // from the editor; typing goes on in the note.
+                return Task::batch([
+                    self.run_editor_command(command),
+                    cosmic::iced::widget::operation::focus(EDITOR.clone()),
+                ]);
+            }
+            WindowEvent::ToggleFileTree => self.core.nav_bar_toggle(),
+            WindowEvent::ShowAbout(shows) => self.shows_about = shows,
+        }
+        Task::none()
+    }
+
     /// Runs an editor command picked from a menu on the open note, as its
     /// shortcut would in the editor.
     fn run_editor_command(&mut self, command: EditorCommand) -> Task<Message> {
@@ -1970,6 +1985,7 @@ impl Pothi {
     fn apply_config(&mut self, config: &Config, problem: Option<String>) {
         let (keymap, keymap_problems) = pothi_keymap::keymap(&config.keymap, is_known);
         self.shortcuts = Shortcuts::new(&keymap);
+        self.key_binds = menu_shortcuts::key_binds(&keymap);
         self.keymap = keymap;
         let (idle_lock, idle_problem) = IdleLock::new(&config.encrypted_vaults);
         self.idle_lock = idle_lock;
@@ -2001,6 +2017,71 @@ impl Pothi {
             AppCommand::ToggleContextPanel => Message::ShowContext(!self.core.show_context()),
             AppCommand::GoBack => Message::Go(Direction::Back),
             AppCommand::GoForward => Message::Go(Direction::Forward),
+            AppCommand::ToggleFileTree => Message::Window(WindowEvent::ToggleFileTree),
+            AppCommand::ShowAbout => Message::Window(WindowEvent::ShowAbout(true)),
+            AppCommand::Quit => Message::CloseRequested,
+        }
+    }
+
+    /// The buttons for what is done most (back, forward, a new note,
+    /// finding a note), then the menu bar (D72). The bar comes last because
+    /// libcosmic folds it into one button by the room it is handed, and a
+    /// row hands each child what the ones before it left: placed first, the
+    /// bar keeps its width and the buttons are cut off.
+    fn header_buttons(&self) -> Vec<Element<'_, Message>> {
+        let menus = main_menu::menus(self.menu_state(), self.session.document())
+            .into_iter()
+            .map(|menu| (menu.label, menu_items(menu.entries)))
+            .collect();
+        let menu_bar = widget::responsive_menu_bar()
+            .item_width(menu::ItemWidth::Uniform(MENU_WIDTH))
+            .into_element(
+                &self.core,
+                &self.key_binds,
+                MENU_BAR.clone(),
+                Message::Surface,
+                menus,
+            );
+        let navigation = self.session.navigation();
+        let back = button::icon(icon::from_name("go-previous-symbolic")).on_press_maybe(
+            navigation
+                .can_go(Direction::Back)
+                .then_some(Message::Go(Direction::Back)),
+        );
+        let forward = button::icon(icon::from_name("go-next-symbolic")).on_press_maybe(
+            navigation
+                .can_go(Direction::Forward)
+                .then_some(Message::Go(Direction::Forward)),
+        );
+        let has_vault = self.vault.is_some();
+        let new_note = button::icon(icon::from_name("document-new-symbolic"))
+            .on_press_maybe(has_vault.then_some(Message::NewNote));
+        let find = button::icon(icon::from_name("system-search-symbolic"))
+            .on_press_maybe(has_vault.then_some(Message::OpenSwitcher));
+        vec![
+            with_tooltip(back, self.hint(fl!("go-back"), AppCommand::GoBack)),
+            with_tooltip(forward, self.hint(fl!("go-forward"), AppCommand::GoForward)),
+            with_tooltip(new_note, self.hint(fl!("new-note"), AppCommand::NewNote)),
+            with_tooltip(find, self.hint(fl!("find-note"), AppCommand::OpenSwitcher)),
+            menu_bar,
+        ]
+    }
+
+    /// What the menu bar needs to know of the app to tell which of its
+    /// entries apply.
+    fn menu_state(&self) -> MenuState {
+        let navigation = self.session.navigation();
+        let has_vault = self.vault.is_some();
+        MenuState {
+            has_vault,
+            has_encrypted_vault: self.has_encrypted_vault(),
+            // One import runs at a time.
+            can_import: has_vault && !self.import.is_active(),
+            can_save: self.session.is_dirty(),
+            can_go_back: navigation.can_go(Direction::Back),
+            can_go_forward: navigation.can_go(Direction::Forward),
+            shows_file_tree: self.core.nav_bar_active(),
+            shows_context_panel: self.core.show_context(),
         }
     }
 
@@ -2661,12 +2742,8 @@ const INDENT: f32 = 16.0;
 /// The height of a row in the file tree, as in libcosmic's navigation bar.
 const ROW_HEIGHT: f32 = 32.0;
 
-/// `entries` as the toolkit's menu items, each choice carrying its command
-/// as `choice` wraps it.
-fn menu_items<C, A: menu::Action>(
-    entries: Vec<MenuEntry<C>>,
-    choice: fn(C) -> A,
-) -> Vec<menu::Item<A, String>> {
+/// `entries` as the toolkit's menu items.
+fn menu_items<A: menu::Action>(entries: Vec<MenuEntry<A>>) -> Vec<menu::Item<A, String>> {
     entries
         .into_iter()
         .map(|entry| match entry {
@@ -2675,18 +2752,37 @@ fn menu_items<C, A: menu::Action>(
                 command,
                 state,
             } => match state {
-                EntryState::Enabled => menu::Item::Button(label, None, choice(command)),
-                EntryState::Disabled => menu::Item::ButtonDisabled(label, None, choice(command)),
+                EntryState::Enabled => menu::Item::Button(label, None, command),
+                EntryState::Disabled => menu::Item::ButtonDisabled(label, None, command),
                 EntryState::Ticked(is_ticked) => {
-                    menu::Item::CheckBox(label, None, is_ticked, choice(command))
+                    menu::Item::CheckBox(label, None, is_ticked, command)
                 }
             },
-            MenuEntry::Group { label, entries } => {
-                menu::Item::Folder(label, menu_items(entries, choice))
-            }
+            MenuEntry::Group { label, entries } => menu::Item::Folder(label, menu_items(entries)),
             MenuEntry::Divider => menu::Item::Divider,
         })
         .collect()
+}
+
+/// What Pothi is (D72): its version, its license and, when known, where
+/// the user's settings live.
+fn about_dialog<'a>(config_file: Option<&Path>) -> Element<'a, Message> {
+    let config =
+        config_file.map(|path| text::body(fl!("about-config", path = path.display().to_string())));
+    let facts = cosmic::iced::widget::column![
+        text::body(fl!("about-version", version = env!("CARGO_PKG_VERSION"))),
+        text::body(fl!("about-license", license = env!("CARGO_PKG_LICENSE"))),
+    ]
+    .push_maybe(config)
+    .spacing(4);
+    widget::dialog()
+        .title(fl!("about"))
+        .body(fl!("about-body"))
+        .control(facts)
+        .primary_action(
+            button::standard(fl!("close")).on_press(Message::Window(WindowEvent::ShowAbout(false))),
+        )
+        .into()
 }
 
 /// The choices in the menu of an entry of `kind` in the file tree. An

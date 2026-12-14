@@ -529,6 +529,20 @@ impl Document {
         table.is_some() && table == self.source_table
     }
 
+    /// Whether a change waits to be undone, for a menu that greys Undo
+    /// out.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Whether an undone change waits to be redone, for a menu that greys
+    /// Redo out.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
     /// Tells whether the caret, or the whole selection, is in one cell of
     /// a table drawn as a grid (D71): where [`Action::ChangeTable`] and
     /// [`Action::ShowTableSource`] have a table to act on, so a menu for

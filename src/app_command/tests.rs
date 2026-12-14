@@ -35,7 +35,22 @@ fn the_default_preset_names_every_command_and_only_known_ones() {
         AppCommand::LockVault,
         AppCommand::GoBack,
         AppCommand::GoForward,
+        AppCommand::Quit,
     ] {
         assert!(!keymap.chords(command.id()).is_empty(), "{}", command.id());
     }
+}
+
+#[test]
+fn any_command_reads_back_from_its_id() {
+    for command in AppCommand::ALL {
+        assert_eq!(Command::from_id(command.id()), Some(Command::App(command)));
+    }
+    for command in EditorCommand::ALL {
+        assert_eq!(
+            Command::from_id(command.id()),
+            Some(Command::Editor(command))
+        );
+    }
+    assert_eq!(Command::from_id("no.such"), None);
 }

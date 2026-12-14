@@ -16,6 +16,9 @@
 "vault.import-folder" = []
 "switcher.open" = ["Ctrl+O"]
 "context-panel.toggle" = []
+"file-tree.toggle" = []
+"app.about" = []
+"app.quit" = ["Ctrl+Q"]
 
 # Going back and forward between the notes shown (D42).
 "navigation.back" = ["Alt+Left"]

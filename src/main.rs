@@ -16,6 +16,7 @@ mod copied_secret;
 mod destination;
 mod diagnostic_log;
 mod drag_label;
+mod editor_menu;
 mod explorer;
 mod file_change;
 mod file_drag;
@@ -27,7 +28,9 @@ mod image_decoding;
 mod import_flow;
 mod link_suggestions;
 mod link_update;
+mod main_menu;
 mod menu_entry;
+mod menu_shortcuts;
 mod navigation_history;
 mod note_folds;
 mod note_images;
@@ -66,7 +69,8 @@ fn main() -> cosmic::iced::Result {
         // Closing goes through Pothi's unsaved-changes guard, which exits
         // itself once the note is safe.
         .exit_on_close(false);
-    let (config, config_problem) = config_file::load(config_file::path().as_deref());
+    let config_file = config_file::path();
+    let (config, config_problem) = config_file::load(config_file.as_deref());
     let state_file = state_folder.as_deref().map(state_file::path);
     // A folder or note named on the command line is opened instead.
     let last_place = path
@@ -79,6 +83,7 @@ fn main() -> cosmic::iced::Result {
         config_problem,
         last_place,
         state_file,
+        config_file,
     };
     cosmic::app::run::<app::Pothi>(settings, flags)
 }

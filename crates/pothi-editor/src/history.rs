@@ -101,6 +101,16 @@ impl History {
         self.undo.back().map_or(self.floor, |step| step.id)
     }
 
+    /// Whether there is a step to undo, for a menu that greys Undo out.
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is an undone step to redo.
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// Ends the current group, as when the caret moves: the next edit starts
     /// a new undo step.
     pub(crate) fn close_group(&mut self) {

@@ -4,12 +4,14 @@
 //! private items.
 
 use super::*;
+use cosmic::iced::advanced::renderer::Headless;
 use cosmic::iced::futures::{StreamExt, executor};
 use cosmic::iced::keyboard::{Modifiers, key};
 use cosmic::iced::runtime;
 use cosmic::iced::{Event, Rectangle, mouse};
 use cosmic::iced::{Point, Size};
 use iced_test::Simulator;
+use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::selector::Candidate;
 use pothi_editor::{RowChange, TableChange};
 use std::collections::VecDeque;
@@ -65,6 +67,7 @@ fn start_with(path: Option<PathBuf>, config: Config, problem: Option<String>) ->
         config_problem: problem,
         last_place: None,
         state_file: None,
+        config_file: None,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -84,6 +87,7 @@ fn start_remembering(
         config_problem: None,
         last_place,
         state_file,
+        config_file: None,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -189,19 +193,40 @@ fn press_at<M>(ui: &mut Simulator<'_, M, cosmic::Theme, cosmic::Renderer>, point
     ]);
 }
 
-/// Clicks the `index`th of `buttons`, rendered alone.
 /// The header's buttons, by their place from the left.
 const BACK: usize = 0;
 const FORWARD: usize = 1;
-const OPEN_FOLDER: usize = 2;
-const NEW_VAULT: usize = 3;
-const NEW_NOTE: usize = 4;
-const NEW_FOLDER: usize = 5;
-const FIND_NOTE: usize = 6;
-const IMPORT_FILES: usize = 7;
-const IMPORT_FOLDER: usize = 8;
-const LOCK: usize = 9;
+const NEW_NOTE: usize = 2;
+const FIND_NOTE: usize = 3;
+const MENU_BAR: usize = 4;
 
+/// The message picking `command` in the menu bar leads to; `None` while
+/// its entry is greyed out. The menus open in a popup the simulator can't
+/// search, so the pick is made on the entries themselves.
+fn from_menu_bar(pothi: &Pothi, command: AppCommand) -> Option<Message> {
+    let menus = main_menu::menus(pothi.menu_state(), pothi.session.document());
+    let state = menus
+        .iter()
+        .flat_map(|menu| &menu.entries)
+        .find_map(|entry| match entry {
+            MenuEntry::Command {
+                command: Command::App(each),
+                state,
+                ..
+            } if *each == command => Some(*state),
+            _ => None,
+        })
+        .expect("the menu bar offers the command");
+    if state == EntryState::Disabled {
+        return None;
+    }
+    match menu::Action::message(&Command::App(command)) {
+        Message::Window(WindowEvent::Run(Command::App(picked))) => Some(pothi.message_for(picked)),
+        other => panic!("a menu's entry runs its command, not {other:?}"),
+    }
+}
+
+/// Clicks the `index`th of `buttons`, rendered alone.
 fn click_button(buttons: Vec<Element<'_, Message>>, index: usize) -> Vec<Message> {
     let button = buttons.into_iter().nth(index).expect("the button exists");
     let mut ui = simulator(cosmic::iced::widget::row([button]).into());
@@ -314,7 +339,7 @@ fn selecting_notes_opens_them_and_ctrl_s_saves() {
             Modifiers::empty(),
         ),
     );
-    send(&mut pothi, ctrl("q", key::Code::KeyQ));
+    send(&mut pothi, ctrl("j", key::Code::KeyJ));
     send(
         &mut pothi,
         Message::Key(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
@@ -452,16 +477,14 @@ fn the_editor_and_a_failure_show_in_the_window() {
 fn the_header_buttons_open_a_folder_and_save() {
     let folder = notes();
     let pothi = start(Some(folder.path().join("plan.md")));
-    let messages = click_button(pothi.header_start(), OPEN_FOLDER);
-    assert!(
-        matches!(messages.as_slice(), [Message::ChooseFolder]),
-        "{messages:?}"
-    );
-    let messages = click_button(pothi.header_start(), NEW_FOLDER);
-    assert!(
-        matches!(messages.as_slice(), [Message::NewFolder]),
-        "{messages:?}"
-    );
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::OpenVault),
+        Some(Message::ChooseFolder)
+    ));
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::NewFolder),
+        Some(Message::NewFolder)
+    ));
     // Save lives in the status bar (D40).
     assert!(pothi.header_end().is_empty());
 }
@@ -585,7 +608,7 @@ fn a_new_note_from_the_header_is_created_listed_and_opened() {
     let mut pothi = start(Some(folder.path().to_path_buf()));
     select(&mut pothi, "projects");
     select(&mut pothi, "old");
-    let messages = click_button(pothi.header_start(), NEW_NOTE);
+    let messages = click_button(pothi.header_buttons(), NEW_NOTE);
     assert!(
         matches!(messages.as_slice(), [Message::NewNote]),
         "{messages:?}"
@@ -639,8 +662,8 @@ fn without_a_vault_nothing_asks_for_a_name() {
     send(&mut pothi, Message::NewNote);
     send(&mut pothi, Message::NewFolder);
     assert!(pothi.form.is_none());
-    assert!(click_button(pothi.header_start(), NEW_NOTE).is_empty());
-    assert!(click_button(pothi.header_start(), NEW_FOLDER).is_empty());
+    assert!(click_button(pothi.header_buttons(), NEW_NOTE).is_empty());
+    assert!(from_menu_bar(&pothi, AppCommand::NewFolder).is_none());
 }
 
 #[test]
@@ -1314,7 +1337,7 @@ fn the_switcher_needs_a_vault_opens_with_ctrl_o_and_escape_closes_it() {
     assert!(pothi.switcher.is_none());
 
     let (_folder, mut pothi) = three_notes();
-    let messages = click_button(pothi.header_start(), FIND_NOTE);
+    let messages = click_button(pothi.header_buttons(), FIND_NOTE);
     assert!(
         matches!(messages.as_slice(), [Message::OpenSwitcher]),
         "{messages:?}"
@@ -1625,18 +1648,18 @@ fn alt_right() -> Message {
 fn back_and_forward_retrace_the_notes_by_button_and_by_key() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().join("plan.md")));
-    assert!(click_button(pothi.header_start(), BACK).is_empty());
+    assert!(click_button(pothi.header_buttons(), BACK).is_empty());
     select(&mut pothi, "projects");
     select(&mut pothi, "old");
-    let messages = click_button(pothi.header_start(), BACK);
+    let messages = click_button(pothi.header_buttons(), BACK);
     assert!(
         matches!(messages.as_slice(), [Message::Go(Direction::Back)]),
         "{messages:?}"
     );
-    assert!(click_button(pothi.header_start(), FORWARD).is_empty());
+    assert!(click_button(pothi.header_buttons(), FORWARD).is_empty());
     send(&mut pothi, alt_left());
     assert_eq!(pothi.session.note().map(VaultPath::as_str), Some("plan.md"));
-    let messages = click_button(pothi.header_start(), FORWARD);
+    let messages = click_button(pothi.header_buttons(), FORWARD);
     assert!(
         matches!(messages.as_slice(), [Message::Go(Direction::Forward)]),
         "{messages:?}"
@@ -1736,6 +1759,9 @@ fn every_app_command_has_its_message() {
             "ShowContext(true)",
             "Go(Back)",
             "Go(Forward)",
+            "Window(ToggleFileTree)",
+            "Window(ShowAbout(true))",
+            "CloseRequested",
         ]
     );
 }
@@ -3159,8 +3185,8 @@ fn a_new_encrypted_vault_is_made_shows_its_recovery_key_once_and_seals_its_notes
     let mut pothi = start(None);
     pothi.stretching = Stretching::Minimal;
     assert!(matches!(
-        click_button(pothi.header_start(), NEW_VAULT)[..],
-        [Message::EncryptedVault(EncryptedVaultEvent::New)]
+        from_menu_bar(&pothi, AppCommand::NewEncryptedVault),
+        Some(Message::EncryptedVault(EncryptedVaultEvent::New))
     ));
     send(
         &mut pothi,
@@ -3252,10 +3278,10 @@ fn a_new_encrypted_vault_is_made_shows_its_recovery_key_once_and_seals_its_notes
     }
     assert!(
         matches!(
-            click_button(pothi.header_start(), LOCK)[..],
-            [Message::EncryptedVault(EncryptedVaultEvent::Lock)]
+            from_menu_bar(&pothi, AppCommand::LockVault),
+            Some(Message::EncryptedVault(EncryptedVaultEvent::Lock))
         ),
-        "an encrypted vault has a lock button"
+        "an encrypted vault can be locked from the menu"
     );
 }
 
@@ -3269,7 +3295,10 @@ fn an_encrypted_folder_asks_for_its_password_and_opens_with_it() {
     assert_eq!(purpose, Some(password_form::Purpose::Unlock));
     assert!(dialog_shows(&pothi, &fl!("unlock-body")));
     assert_eq!(pothi.session.document().text(), WELCOME);
-    assert_eq!(pothi.header_start().len(), LOCK, "nothing to lock yet");
+    assert!(
+        from_menu_bar(&pothi, AppCommand::LockVault).is_none(),
+        "nothing to lock yet"
+    );
 
     type_secret(&mut pothi, Field::Password, "battery staple");
     submit_password(&mut pothi);
@@ -3689,12 +3718,12 @@ fn an_import_brings_files_and_a_folder_in_and_reports_what_it_did() {
     let (_home, outside) = outside();
     let mut pothi = start(Some(folder.path().to_path_buf()));
     assert!(matches!(
-        click_button(pothi.header_start(), IMPORT_FILES)[..],
-        [Message::Import(ImportEvent::ChooseFiles)]
+        from_menu_bar(&pothi, AppCommand::ImportFiles),
+        Some(Message::Import(ImportEvent::ChooseFiles))
     ));
     assert!(matches!(
-        click_button(pothi.header_start(), IMPORT_FOLDER)[..],
-        [Message::Import(ImportEvent::ChooseFolder)]
+        from_menu_bar(&pothi, AppCommand::ImportFolder),
+        Some(Message::Import(ImportEvent::ChooseFolder))
     ));
 
     import(
@@ -3739,8 +3768,8 @@ fn an_import_brings_files_and_a_folder_in_and_reports_what_it_did() {
             reason = fl!("import-reason-unsupported")
         )
     ));
-    // One import at a time: the buttons wait for the report to close.
-    assert!(click_button(pothi.header_start(), IMPORT_FILES).is_empty());
+    // One import at a time: the menu waits for the report to close.
+    assert!(from_menu_bar(&pothi, AppCommand::ImportFiles).is_none());
     drop(pothi.update(Message::Import(ImportEvent::ChooseFolder)));
 
     answer_clash(&mut pothi, &fl!("close"));
@@ -4132,6 +4161,11 @@ fn closing_the_password_dialog_while_a_vault_unlocks_gives_the_unlocking_up() {
     assert_eq!(pothi.session.document().text(), WELCOME);
 }
 
+/// The message a menu's entry for an editor command sends.
+fn editor_run(command: EditorCommand) -> Message {
+    Message::Window(WindowEvent::Run(Command::Editor(command)))
+}
+
 /// Pothi with a note holding a table open, the caret in the first cell
 /// under the table's header.
 fn with_a_table() -> (TempDir, Pothi) {
@@ -4155,8 +4189,10 @@ fn a_choice_in_the_table_menu_changes_the_table() {
     // The window builds with the menu for the caret's cell.
     drop(simulator(pothi.view()));
     let below = EditorCommand::Table(TableChange::Row(RowChange::InsertBelow));
-    let picked = menu::Action::message(&EditorChoice(below));
-    assert!(matches!(picked, Message::EditorMenu(command) if command == below));
+    let picked = menu::Action::message(&Command::Editor(below));
+    assert!(
+        matches!(picked, Message::Window(WindowEvent::Run(Command::Editor(command))) if command == below)
+    );
     send(&mut pothi, picked);
     assert_eq!(
         pothi.session.document().text(),
@@ -4164,16 +4200,13 @@ fn a_choice_in_the_table_menu_changes_the_table() {
     );
     assert!(pothi.session.is_dirty());
 
-    send(
-        &mut pothi,
-        Message::EditorMenu(EditorCommand::ShowTableSource),
-    );
+    send(&mut pothi, editor_run(EditorCommand::ShowTableSource));
     assert!(!pothi.session.document().is_in_cell());
-    // The table shows as text, which has no table menu.
+    // The table shows as text, and the menu greys the table's entries.
     drop(simulator(pothi.view()));
     // A command with nothing to act on does nothing: no heading to fold.
     let text = pothi.session.document().text();
-    send(&mut pothi, Message::EditorMenu(EditorCommand::ToggleFold));
+    send(&mut pothi, editor_run(EditorCommand::ToggleFold));
     assert_eq!(pothi.session.document().text(), text);
 }
 
@@ -4183,19 +4216,232 @@ fn copy_and_cut_from_a_menu_take_the_selection() {
     let mut pothi = start(Some(folder.path().join("plan.md")));
     let text = pothi.session.document().text();
     // With nothing selected there is nothing to copy or cut.
-    send(&mut pothi, Message::EditorMenu(EditorCommand::Cut));
+    send(&mut pothi, editor_run(EditorCommand::Cut));
     assert_eq!(pothi.session.document().text(), text);
-    send(&mut pothi, Message::EditorMenu(EditorCommand::SelectAll));
-    send(&mut pothi, Message::EditorMenu(EditorCommand::Copy));
+    send(&mut pothi, editor_run(EditorCommand::SelectAll));
+    send(&mut pothi, editor_run(EditorCommand::Copy));
     assert_eq!(pothi.session.document().text(), text);
-    send(&mut pothi, Message::EditorMenu(EditorCommand::Cut));
+    send(&mut pothi, editor_run(EditorCommand::Cut));
     assert_eq!(pothi.session.document().text(), "");
     // A clipboard read never answers without a window, so the task a
     // paste makes is dropped unrun.
-    drop(pothi.update(Message::EditorMenu(EditorCommand::Paste)));
+    drop(pothi.update(editor_run(EditorCommand::Paste)));
     // What a menu asks of libcosmic is passed on to it.
     send(
         &mut pothi,
         Message::Surface(cosmic::surface::Action::DestroyTooltipPopup),
+    );
+}
+
+#[test]
+fn the_header_holds_four_buttons_and_the_menu_bar() {
+    let folder = notes();
+    let pothi = start(Some(folder.path().join("plan.md")));
+    // The bar comes last, so it folds before a button is cut off, and the
+    // header holds them as one element, which keeps the bar's place.
+    assert_eq!(pothi.header_buttons().len(), MENU_BAR + 1);
+    assert_eq!(pothi.header_start().len(), 1);
+    // The bar draws, and a press on it publishes nothing of Pothi's own:
+    // its menus open in a popup.
+    let messages = click_button(pothi.header_buttons(), MENU_BAR);
+    assert!(
+        messages
+            .iter()
+            .all(|message| matches!(message, Message::Surface(_))),
+        "{messages:?}"
+    );
+    assert!(matches!(
+        click_button(pothi.header_buttons(), FIND_NOTE)[..],
+        [Message::OpenSwitcher]
+    ));
+    // Menus draw each command's shortcut from the keymap.
+    assert!(
+        pothi
+            .key_binds
+            .values()
+            .any(|command| *command == Command::App(AppCommand::SaveNote))
+    );
+}
+
+#[test]
+fn the_view_menu_shows_and_hides_the_file_tree() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    let shown = pothi.core.nav_bar_active();
+    let toggle = from_menu_bar(&pothi, AppCommand::ToggleFileTree).expect("always on offer");
+    send(&mut pothi, toggle);
+    assert_eq!(pothi.core.nav_bar_active(), !shown);
+    assert_eq!(pothi.menu_state().shows_file_tree, !shown);
+    send(
+        &mut pothi,
+        Message::Window(WindowEvent::Run(Command::App(AppCommand::ToggleFileTree))),
+    );
+    assert_eq!(pothi.core.nav_bar_active(), shown);
+}
+
+#[test]
+fn the_help_menu_says_what_pothi_is() {
+    let mut pothi = start(None);
+    pothi.config_file = Some(PathBuf::from("/settings/pothi/config.toml"));
+    let about = from_menu_bar(&pothi, AppCommand::ShowAbout).expect("always on offer");
+    send(&mut pothi, about);
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("about-version", version = env!("CARGO_PKG_VERSION"))
+    ));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("about-config", path = "/settings/pothi/config.toml")
+    ));
+    for message in click_in_dialog(&pothi, &fl!("close")) {
+        send(&mut pothi, message);
+    }
+    assert!(pothi.dialog().is_none());
+
+    send(&mut pothi, Message::Window(WindowEvent::ShowAbout(true)));
+    drop(pothi.on_escape());
+    assert!(pothi.dialog().is_none(), "Escape closes it too");
+}
+
+#[test]
+fn quit_from_the_menu_closes_pothi_and_the_edit_menu_undoes() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("plan.md")));
+    type_text(&mut pothi, "more ");
+    assert!(pothi.menu_state().can_save);
+    send(&mut pothi, editor_run(EditorCommand::Undo));
+    assert_eq!(pothi.session.document().text(), "plan");
+    let quit = from_menu_bar(&pothi, AppCommand::Quit).expect("always on offer");
+    assert!(send(&mut pothi, quit), "Pothi asks to exit");
+}
+
+/// The size the window is laid out at.
+const WINDOW: Size = Size::new(1024.0, 768.0);
+
+/// Lays the whole window out, header and all, over the widget state the
+/// layout before left in `cache`, as the runtime does between messages.
+fn lay_out_window(
+    pothi: &Pothi,
+    cache: user_interface::Cache,
+    renderer: &mut cosmic::Renderer,
+) -> user_interface::Cache {
+    window_events(pothi, cache, renderer, Vec::new(), Point::ORIGIN, &[]).1
+}
+
+#[test]
+fn the_window_lays_out_before_and_after_a_vault_opens() {
+    let folder = notes();
+    let mut pothi = start(None);
+    let mut renderer = headless_renderer();
+    let cache = lay_out_window(&pothi, user_interface::Cache::default(), &mut renderer);
+    // Opening a vault adds the file tree's toggle to the header, before
+    // the menu bar.
+    send(
+        &mut pothi,
+        Message::FolderChosen(Some(folder.path().to_path_buf())),
+    );
+    assert!(pothi.vault.is_some());
+    let cache = lay_out_window(&pothi, cache, &mut renderer);
+    // And with the file tree hidden and the Context panel showing.
+    send(&mut pothi, Message::Window(WindowEvent::ToggleFileTree));
+    send(&mut pothi, Message::ShowContext(true));
+    drop(lay_out_window(&pothi, cache, &mut renderer));
+}
+
+/// A renderer for laying the window out without showing it.
+fn headless_renderer() -> cosmic::Renderer {
+    executor::block_on(<cosmic::Renderer as Headless>::new(
+        cosmic::font::default(),
+        cosmic::iced::Pixels(14.0),
+        None,
+    ))
+    .expect("a headless renderer")
+}
+
+/// Delivers `events` to the whole window, laid out over `cache`, with the
+/// pointer at `point`, after running `operations` on its widgets as the
+/// runtime does for a task. Returns the app messages the widgets
+/// published and the widget state to lay out over next.
+fn window_events(
+    pothi: &Pothi,
+    cache: user_interface::Cache,
+    renderer: &mut cosmic::Renderer,
+    operations: Vec<Box<dyn cosmic::iced::advanced::widget::Operation>>,
+    point: Point,
+    events: &[cosmic::iced::Event],
+) -> (Vec<Message>, user_interface::Cache) {
+    use cosmic::ApplicationExt as _;
+    let mut ui = UserInterface::build(pothi.view_main(), WINDOW, cache, renderer);
+    for mut operation in operations {
+        ui.operate(renderer, operation.as_mut());
+    }
+    let mut published = Vec::new();
+    ui.update(
+        events,
+        mouse::Cursor::Available(point),
+        renderer,
+        &mut cosmic::iced::advanced::clipboard::Null,
+        &mut published,
+    );
+    let messages = published
+        .into_iter()
+        .filter_map(|action| match action {
+            cosmic::Action::App(message) => Some(message),
+            _ => None,
+        })
+        .collect();
+    (messages, ui.into_cache())
+}
+
+#[test]
+fn an_editor_command_from_the_menu_bar_hands_the_keyboard_back_to_the_note() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().join("inbox.md")));
+    let mut renderer = headless_renderer();
+    // A press on the status bar, as on the menu bar, takes the keyboard
+    // from the note.
+    let status_bar = Point::new(WINDOW.width / 2.0, WINDOW.height - 12.0);
+    let (_, cache) = window_events(
+        &pothi,
+        user_interface::Cache::default(),
+        &mut renderer,
+        Vec::new(),
+        status_bar,
+        &iced_test::simulator::click().collect::<Vec<_>>(),
+    );
+    let typed = || iced_test::simulator::typewrite("x").collect::<Vec<_>>();
+    let (messages, cache) = window_events(
+        &pothi,
+        cache,
+        &mut renderer,
+        Vec::new(),
+        status_bar,
+        &typed(),
+    );
+    assert!(messages.is_empty(), "{messages:?}");
+
+    let task = pothi.update(Message::Window(WindowEvent::Run(Command::Editor(
+        EditorCommand::SelectAll,
+    ))));
+    let stream = runtime::task::into_stream(task).expect("work to do");
+    let operations = executor::block_on(stream.collect::<Vec<_>>())
+        .into_iter()
+        .filter_map(|action| match action {
+            runtime::Action::Widget(operation) => Some(operation),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(operations.len(), 1);
+    let (messages, _) = window_events(
+        &pothi,
+        cache,
+        &mut renderer,
+        operations,
+        status_bar,
+        &typed(),
+    );
+    assert!(
+        matches!(&messages[..], [Message::Edit(Action::Insert(text))] if text == "x"),
+        "{messages:?}"
     );
 }

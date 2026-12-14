@@ -68,6 +68,28 @@ impl<C> MenuEntry<C> {
     pub(crate) fn group(label: String, entries: Vec<Self>) -> Self {
         Self::Group { label, entries }
     }
+
+    /// The entry with its commands, and those of the entries under it,
+    /// wrapped by `wrap`: how a menu of one kind of command joins a menu
+    /// of a wider kind.
+    pub(crate) fn map<D>(self, wrap: fn(C) -> D) -> MenuEntry<D> {
+        match self {
+            Self::Command {
+                label,
+                command,
+                state,
+            } => MenuEntry::Command {
+                label,
+                command: wrap(command),
+                state,
+            },
+            Self::Group { label, entries } => MenuEntry::Group {
+                label,
+                entries: entries.into_iter().map(|entry| entry.map(wrap)).collect(),
+            },
+            Self::Divider => MenuEntry::Divider,
+        }
+    }
 }
 
 #[cfg(test)]

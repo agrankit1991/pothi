@@ -13,6 +13,7 @@ use cosmic::iced::advanced::clipboard;
 use cosmic::iced::advanced::image;
 use cosmic::iced::advanced::input_method;
 use cosmic::iced::advanced::renderer::Headless;
+use cosmic::iced::advanced::widget::{Id, operation};
 use cosmic::iced::keyboard::{self, Key, Modifiers, key::Named};
 use cosmic::iced::{Event, Point, Size, event, mouse};
 use iced_test::futures::futures::executor::block_on;
@@ -84,10 +85,6 @@ fn moved_to(line: usize, byte: usize, select: bool) -> Action {
     }
 }
 
-/// The editor as the app runs it: rebuilt over the current document for
-/// every round of events, with its state kept between rounds. The
-/// simulator starts from fresh state each time, so it can't show what
-/// carries over from one edit or one document to the next.
 /// A renderer for laying the editor out without a window.
 fn headless_renderer() -> cosmic::Renderer {
     let settings = cosmic::iced::Settings::default();
@@ -99,6 +96,13 @@ fn headless_renderer() -> cosmic::Renderer {
     .expect("a headless renderer")
 }
 
+/// The name the test window gives its editor.
+const EDITOR: &str = "editor";
+
+/// The editor as the app runs it: rebuilt over the current document for
+/// every round of events, with its state kept between rounds. The
+/// simulator starts from fresh state each time, so it can't show what
+/// carries over from one edit or one document to the next.
 struct Window {
     document: Document,
     /// Whether the editor is built covered, as under a dialog.
@@ -126,6 +130,7 @@ impl Window {
     fn events(&mut self, point: Point, events: impl IntoIterator<Item = Event>) -> Vec<Action> {
         let events: Vec<Event> = events.into_iter().collect();
         let element: Element<'_, Action> = live_preview(&self.document)
+            .id(Id::new(EDITOR))
             .on_action(|action| action)
             .shortcuts(&SHORTCUTS)
             .covered(self.is_covered)
@@ -149,6 +154,23 @@ impl Window {
         actions
     }
 
+    /// Runs the toolkit's focus operation for the widget named `id`, as an
+    /// app does to hand a widget the keyboard.
+    fn focus(&mut self, id: Id) {
+        let element: Element<'_, Action> = live_preview(&self.document)
+            .id(Id::new(EDITOR))
+            .on_action(|action| action)
+            .into();
+        let mut ui = UserInterface::build(
+            element,
+            SIZE,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        ui.operate(&self.renderer, &mut operation::focusable::focus::<()>(id));
+        self.cache = ui.into_cache();
+    }
+
     /// What the editor asks of the input method on a redraw: where the
     /// caret is drawn while focused, or nothing.
     fn input_method(&mut self) -> InputMethod {
@@ -156,6 +178,7 @@ impl Window {
             cosmic::iced::time::Instant::now(),
         ))];
         let element: Element<'_, Action> = live_preview(&self.document)
+            .id(Id::new(EDITOR))
             .on_action(|action| action)
             .shortcuts(&SHORTCUTS)
             .covered(self.is_covered)
@@ -827,6 +850,22 @@ fn a_click_outside_the_editor_takes_its_focus_away() {
     ui.simulate(simulator::click());
     ui.typewrite("x");
     assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn a_focus_operation_gives_the_named_editor_the_keyboard_back() {
+    let mut window = Window::new(Document::new("hello"));
+    let outside = Point::new(SIZE.width + 50.0, SIZE.height + 50.0);
+    window.events(outside, simulator::click());
+    assert_eq!(window.events(outside, simulator::typewrite("x")), []);
+    // Another widget's name takes the keyboard nowhere near the editor.
+    window.focus(Id::new("elsewhere"));
+    assert_eq!(window.events(outside, simulator::typewrite("y")), []);
+    window.focus(Id::new(EDITOR));
+    assert_eq!(
+        window.events(outside, simulator::typewrite("z")),
+        [Action::Insert("z".into())]
+    );
 }
 
 #[test]

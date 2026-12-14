@@ -150,6 +150,45 @@ impl Chord {
         })
     }
 
+    /// The chord's key as the toolkit names it, for showing the chord
+    /// where the toolkit draws shortcuts, such as beside a menu's entry.
+    /// A letter is in lower case, as in a key press.
+    #[must_use]
+    pub fn key(&self) -> keyboard::Key {
+        match self.key {
+            Key::Character(character) => keyboard::Key::Character(character.to_string().into()),
+            Key::Function(number) => FUNCTION_KEYS
+                .get(usize::from(number).wrapping_sub(1))
+                .map_or(keyboard::Key::Unidentified, |named| {
+                    keyboard::Key::Named(*named)
+                }),
+            Key::Named(named) => keyboard::Key::Named(toolkit_key(named)),
+        }
+    }
+
+    /// The modifier keys the chord holds, as the toolkit names them.
+    #[must_use]
+    pub fn modifiers(&self) -> keyboard::Modifiers {
+        let mut held = keyboard::Modifiers::empty();
+        held.set(
+            keyboard::Modifiers::CTRL,
+            self.modifiers.holds(Modifiers::CTRL),
+        );
+        held.set(
+            keyboard::Modifiers::ALT,
+            self.modifiers.holds(Modifiers::ALT),
+        );
+        held.set(
+            keyboard::Modifiers::SHIFT,
+            self.modifiers.holds(Modifiers::SHIFT),
+        );
+        held.set(
+            keyboard::Modifiers::LOGO,
+            self.modifiers.holds(Modifiers::SUPER),
+        );
+        held
+    }
+
     /// Whether the chord can be a shortcut: a key pressed with Ctrl, Alt
     /// or Super, a function key, or Tab with or without Shift, which types
     /// nothing and indents lists (D51). Other presses type text or move the
@@ -253,33 +292,28 @@ fn key_named(name: &str) -> Result<Key, ChordError> {
     }
 }
 
-/// The chord key for iced's named key, if a chord can hold it.
-fn named_key(named: key::Named) -> Option<Key> {
-    use key::Named as K;
-    let named = match named {
-        K::ArrowLeft => Named::Left,
-        K::ArrowRight => Named::Right,
-        K::ArrowUp => Named::Up,
-        K::ArrowDown => Named::Down,
-        K::Home => Named::Home,
-        K::End => Named::End,
-        K::PageUp => Named::PageUp,
-        K::PageDown => Named::PageDown,
-        K::Backspace => Named::Backspace,
-        K::Delete => Named::Delete,
-        K::Insert => Named::Insert,
-        K::Enter => Named::Enter,
-        K::Tab => Named::Tab,
-        K::Escape => Named::Escape,
-        function => return function_number(function).map(Key::Function),
-    };
-    Some(Key::Named(named))
-}
+/// Each named key a chord can hold with the toolkit's key for it.
+const TOOLKIT_KEYS: [(Named, key::Named); 14] = [
+    (Named::Left, key::Named::ArrowLeft),
+    (Named::Right, key::Named::ArrowRight),
+    (Named::Up, key::Named::ArrowUp),
+    (Named::Down, key::Named::ArrowDown),
+    (Named::Home, key::Named::Home),
+    (Named::End, key::Named::End),
+    (Named::PageUp, key::Named::PageUp),
+    (Named::PageDown, key::Named::PageDown),
+    (Named::Backspace, key::Named::Backspace),
+    (Named::Delete, key::Named::Delete),
+    (Named::Insert, key::Named::Insert),
+    (Named::Enter, key::Named::Enter),
+    (Named::Tab, key::Named::Tab),
+    (Named::Escape, key::Named::Escape),
+];
 
-/// The number of a function key, F1 to F24.
-fn function_number(named: key::Named) -> Option<u8> {
+/// The toolkit's function keys, F1 to F24 in order.
+const FUNCTION_KEYS: [key::Named; 24] = {
     use key::Named as K;
-    const KEYS: [key::Named; 24] = [
+    [
         K::F1,
         K::F2,
         K::F3,
@@ -304,9 +338,24 @@ fn function_number(named: key::Named) -> Option<u8> {
         K::F22,
         K::F23,
         K::F24,
-    ];
-    let index = KEYS.iter().position(|each| *each == named)?;
-    u8::try_from(index + 1).ok()
+    ]
+};
+
+/// The chord key for the toolkit's named key, if a chord can hold it.
+fn named_key(named: key::Named) -> Option<Key> {
+    if let Some((ours, _)) = TOOLKIT_KEYS.iter().find(|(_, theirs)| *theirs == named) {
+        return Some(Key::Named(*ours));
+    }
+    let index = FUNCTION_KEYS.iter().position(|each| *each == named)?;
+    u8::try_from(index + 1).ok().map(Key::Function)
+}
+
+/// The toolkit's key for a named key of a chord.
+fn toolkit_key(named: Named) -> key::Named {
+    TOOLKIT_KEYS
+        .iter()
+        .find_map(|(ours, theirs)| (*ours == named).then_some(*theirs))
+        .unwrap_or(key::Named::Escape)
 }
 
 /// `character` in lower case, where that is one character.

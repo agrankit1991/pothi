@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the rules that keep the live-preview editor correct. Loads when a file in `crates/pothi-editor/` is read or edited.
 > - **Why:** these are the decisions the spike rests on (`docs/editor-spike.md`); breaking one silently breaks caret placement, hit-testing or performance.
-> - **Last updated:** 2026-12-15.
+> - **Last updated:** 2026-12-15 (the focus operation).
 
 ## Layers
 
@@ -36,6 +36,7 @@ paths:
 - **One paragraph per source line, or per cell of a grid's row** (D71). The toolkit's hit-test omits the line number; one line per paragraph makes that harmless. A laid-out line is a list of `TextPiece`s, the whole line or one per cell, and everything that reads a line's text (`position_in_line`, `link_under`, `caret_in_line`, drawing) goes through its pieces. Paragraph separators inside a line (`\r`, U+0085, U+2029 and the like) would split it, so `DisplayLine` shows them as stand-ins of the same UTF-8 length (`shown_as`).
 - **A line shows its source when the caret or the selection touches it**; every other line renders. A table is one unit: every row shows its source while the caret or the selection touches any of them, unless the selection lies within one cell, which the grid shows (`view_of`, D71).
 - **Scrolling follows the caret's row**, not its line, so a line taller than the view keeps the caret in view.
+- **The app can hand the editor the keyboard.** Built with `.id(..)`, the editor answers the toolkit's focus operation (`operate`, `Focusable` on its state): the app runs it after an editor command picked from the menu bar, whose press took the focus. A press outside the editor still unfocuses it.
 - **A covered editor leaves the keyboard alone.** While a dialog shows, the app builds the editor `.covered(true)`: it takes no keys and asks for no input method, and keeps its focus for when the dialog closes. libcosmic's modal dialog layer blocks only the mouse, and focus operations never reach content under it, so without this the note would take every key the dialog's widgets pass on (Up, Down, shortcuts) and compete for the input method.
 - **A new `Document` resets the widget.** Each has an id (`DocumentId`); when the widget is handed another, it drops scroll, click and input-method state. Text that must change without losing the reader's place goes into the same document as an action (`Reread`, D69).
 - **Lay out only what is in view.** Scrolling is anchored to a line (`ScrollTop`), so lines above the view are never measured. Laid-out lines far from the view are dropped.

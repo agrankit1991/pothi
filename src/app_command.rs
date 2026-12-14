@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The app's commands (D43): what Pothi does for a shortcut outside the
-//! editor, each named by the id keymaps bind it by.
+//! editor, each named by the id keymaps bind it by; and [`Command`], any
+//! command of the app's or the editor's.
 
-/// Something the app does for a shortcut. Keymaps name each command by its
+use pothi_editor::EditorCommand;
+
+/// Something the app does for a shortcut or a menu's entry. Keymaps name each command by its
 /// [`id`](Self::id), so ids stay once shipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppCommand {
@@ -31,11 +34,18 @@ pub(crate) enum AppCommand {
     GoBack,
     /// Goes forward to the note left by going back (D42).
     GoForward,
+    /// Shows or hides the file tree.
+    ToggleFileTree,
+    /// Shows what Pothi is: its version, its license and where it keeps
+    /// its files.
+    ShowAbout,
+    /// Closes Pothi, saving the open note first.
+    Quit,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -48,6 +58,9 @@ impl AppCommand {
         Self::ToggleContextPanel,
         Self::GoBack,
         Self::GoForward,
+        Self::ToggleFileTree,
+        Self::ShowAbout,
+        Self::Quit,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -65,6 +78,9 @@ impl AppCommand {
             Self::ToggleContextPanel => "context-panel.toggle",
             Self::GoBack => "navigation.back",
             Self::GoForward => "navigation.forward",
+            Self::ToggleFileTree => "file-tree.toggle",
+            Self::ShowAbout => "app.about",
+            Self::Quit => "app.quit",
         }
     }
 
@@ -74,10 +90,29 @@ impl AppCommand {
     }
 }
 
+/// Any command of Pothi's, the app's or the editor's: what a menu's entry
+/// runs and what a keymap binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    /// Something the app does.
+    App(AppCommand),
+    /// Something the editor does to the open note.
+    Editor(EditorCommand),
+}
+
+impl Command {
+    /// The command a keymap names by `id`.
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        AppCommand::from_id(id)
+            .map(Self::App)
+            .or_else(|| EditorCommand::from_id(id).map(Self::Editor))
+    }
+}
+
 /// Whether some command of Pothi's, the app's or the editor's, has `id`:
 /// the commands a keymap may bind.
 pub(crate) fn is_known(id: &str) -> bool {
-    AppCommand::from_id(id).is_some() || pothi_editor::EditorCommand::from_id(id).is_some()
+    Command::from_id(id).is_some()
 }
 
 #[cfg(test)]

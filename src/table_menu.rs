@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The menu a right click in a table's cell opens (D71): rows and
-//! columns added, moved and deleted, the column's alignment, and the
-//! table shown as its markdown.
+//! The table's part of the editor's menu (D71): rows and columns added,
+//! moved and deleted, the column's alignment, and the table shown as its
+//! markdown. The entries are the same in number wherever the caret is,
+//! greyed out away from a table: the toolkit's open menu fails when the
+//! number of its entries changes under it.
 
 use crate::fl;
 use crate::menu_entry::MenuEntry;
 use pothi_editor::{CellAlignment, ColumnChange, Document, EditorCommand, RowChange, TableChange};
 
-/// The entries of the menu for the cell the caret of `document` is in,
-/// each change greyed out where it does not apply and the column's
-/// alignment ticked; `None` when the caret is in no cell of a grid, where
-/// there is no table to act on.
-pub(crate) fn entries(document: &Document) -> Option<Vec<MenuEntry<EditorCommand>>> {
-    if !document.is_in_cell() {
-        return None;
-    }
+/// The entries for the cell the caret of `document` is in, each change
+/// greyed out where it does not apply and the column's alignment ticked;
+/// with the caret in no cell of a grid, every entry greyed out.
+pub(crate) fn entries(document: &Document) -> Vec<MenuEntry<EditorCommand>> {
+    let is_in_cell = document.is_in_cell();
     let change = |label: String, change: TableChange| {
         let applies = document.can_change_table(change);
         MenuEntry::command(label, EditorCommand::Table(change), applies)
@@ -24,11 +23,16 @@ pub(crate) fn entries(document: &Document) -> Option<Vec<MenuEntry<EditorCommand
     let column = |label: String, column: ColumnChange| change(label, TableChange::Column(column));
     let aligned = |label: String, alignment: CellAlignment| {
         let align = TableChange::Column(ColumnChange::Align(alignment));
-        // The alignment the column has is the one that would change nothing.
-        let is_in_force = !document.can_change_table(align);
-        MenuEntry::setting(label, EditorCommand::Table(align), is_in_force)
+        if is_in_cell {
+            // The alignment the column has is the one that would change
+            // nothing.
+            let is_in_force = !document.can_change_table(align);
+            MenuEntry::setting(label, EditorCommand::Table(align), is_in_force)
+        } else {
+            MenuEntry::command(label, EditorCommand::Table(align), false)
+        }
     };
-    Some(vec![
+    vec![
         MenuEntry::group(
             fl!("table-row"),
             vec![
@@ -66,9 +70,9 @@ pub(crate) fn entries(document: &Document) -> Option<Vec<MenuEntry<EditorCommand
         MenuEntry::command(
             fl!("table-show-markdown"),
             EditorCommand::ShowTableSource,
-            true,
+            is_in_cell,
         ),
-    ])
+    ]
 }
 
 #[cfg(test)]

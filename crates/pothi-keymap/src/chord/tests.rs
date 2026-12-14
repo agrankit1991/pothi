@@ -195,3 +195,41 @@ fn every_named_key_and_function_key_reads_from_a_press() {
         );
     }
 }
+
+#[test]
+fn a_chord_names_its_key_and_modifiers_as_the_toolkit_does() {
+    let undo = chord("Ctrl+Shift+Z");
+    assert_eq!(undo.key(), keyboard::Key::Character("z".into()));
+    assert_eq!(
+        undo.modifiers(),
+        keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT
+    );
+    let back = chord("Alt+Left");
+    assert_eq!(back.key(), keyboard::Key::Named(key::Named::ArrowLeft));
+    assert_eq!(back.modifiers(), keyboard::Modifiers::ALT);
+    assert_eq!(
+        chord("Super+F12").key(),
+        keyboard::Key::Named(key::Named::F12)
+    );
+    assert_eq!(chord("Super+F12").modifiers(), keyboard::Modifiers::LOGO);
+    assert_eq!(chord("Tab").modifiers(), keyboard::Modifiers::empty());
+}
+
+#[test]
+fn every_chord_reads_back_from_the_key_and_modifiers_it_names() {
+    let mut texts: Vec<String> = NAMES
+        .iter()
+        .map(|(_, name)| format!("Ctrl+{name}"))
+        .collect();
+    texts.extend((1..=24).map(|number| format!("Alt+F{number}")));
+    texts.extend(["Ctrl+A", "Ctrl+Alt+Shift+Super+/", "Ctrl+Space"].map(String::from));
+    for text in texts {
+        let chord = chord(&text);
+        let press = Chord::of_press(
+            &chord.key(),
+            key::Physical::Unidentified(key::NativeCode::Unidentified),
+            chord.modifiers(),
+        );
+        assert_eq!(press, Some(chord), "{text}");
+    }
+}

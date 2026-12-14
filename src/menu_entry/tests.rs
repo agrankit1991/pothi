@@ -44,3 +44,24 @@ fn a_setting_is_ticked_when_in_force_and_a_group_holds_its_entries() {
         }
     );
 }
+
+#[test]
+fn a_menu_joins_a_wider_one_with_its_commands_wrapped() {
+    let narrow = MenuEntry::group(
+        "Row".to_owned(),
+        vec![
+            MenuEntry::command("Up".to_owned(), 1_u8, false),
+            MenuEntry::Divider,
+        ],
+    );
+    assert_eq!(
+        narrow.map(u32::from),
+        MenuEntry::group(
+            "Row".to_owned(),
+            vec![
+                MenuEntry::command("Up".to_owned(), 1_u32, false),
+                MenuEntry::Divider,
+            ],
+        )
+    );
+}

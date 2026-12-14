@@ -1689,3 +1689,15 @@ fn a_position_is_held_by_the_selection_it_lies_in() {
     assert!(!document.selection_holds(Position::new(0, 3)));
     assert!(!document.selection_holds(Position::new(1, 3)));
 }
+
+#[test]
+fn a_document_tells_whether_undo_and_redo_have_a_step() {
+    let mut document = Document::new("a");
+    assert!(!document.can_undo() && !document.can_redo());
+    document.perform(Action::Insert("b".into()));
+    assert!(document.can_undo() && !document.can_redo());
+    document.perform(Action::Undo);
+    assert!(!document.can_undo() && document.can_redo());
+    document.perform(Action::Redo);
+    assert!(document.can_undo() && !document.can_redo());
+}
