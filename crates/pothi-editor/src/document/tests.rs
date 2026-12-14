@@ -74,6 +74,95 @@ fn a_lone_carriage_return_in_a_note_survives_undo_and_redo() {
 }
 
 #[test]
+fn a_text_read_again_changes_only_where_it_differs_and_keeps_the_caret() {
+    let mut document = Document::new("# One\nfirst\n# Two\nsecond line");
+    document.perform(Action::MoveTo {
+        position: Position::new(3, 6),
+        select: false,
+    });
+    // A change before the caret moves it with its text.
+    document.perform(Action::Reread(
+        "# One\nfirst\nadded\n# Two\nsecond line".into(),
+    ));
+    assert_eq!(
+        (document.text().as_str(), at(&document)),
+        ("# One\nfirst\nadded\n# Two\nsecond line", (4, 6))
+    );
+    // A change after it leaves it where it is.
+    document.perform(Action::Reread(
+        "# One\nfirst\nadded\n# Two\nsecond line\nlast".into(),
+    ));
+    assert_eq!(at(&document), (4, 6));
+    // A caret inside what changed goes to the end of the new text there.
+    document.perform(Action::Reread(
+        "# One\nfirst\nadded\n# Two\nthird\nlast".into(),
+    ));
+    assert_eq!(at(&document), (4, 5));
+
+    // Each is one step that undo takes back, caret included.
+    document.perform(Action::Undo);
+    assert_eq!(
+        (document.text().as_str(), at(&document)),
+        ("# One\nfirst\nadded\n# Two\nsecond line\nlast", (4, 6))
+    );
+    // The same text again is no step at all.
+    let id = document.text_id();
+    document.perform(Action::Reread(document.text()));
+    assert_eq!(document.text_id(), id);
+}
+
+#[test]
+fn a_text_read_again_is_read_as_a_note_is_opened() {
+    // The file's line break is the one written back, and a `\r` that ends
+    // no line stays the note's own.
+    let mut document = Document::new("one\ntwo");
+    let theirs = "one\r\ntwo\rtoo\r\nthree\r";
+    document.perform(Action::Reread(theirs.into()));
+    assert_eq!(document.text(), "one\ntwo\rtoo\nthree\r");
+    assert_eq!(document.file_text(), theirs);
+    assert_eq!(document.line_count(), Document::new(theirs).line_count());
+
+    // Only the line breaks changing is no edit, yet the break is taken.
+    let mut document = Document::new("one\ntwo");
+    let id = document.text_id();
+    document.perform(Action::Reread("one\r\ntwo".into()));
+    assert_eq!(document.text_id(), id);
+    assert_eq!(document.file_text(), "one\r\ntwo");
+}
+
+#[test]
+fn a_text_read_again_keeps_its_folds() {
+    let mut document = Document::new("# One\nfirst\n# Two\nsecond");
+    document.perform(Action::ToggleFold { line: 2 });
+    document.perform(Action::Reread("# One\nfirst\nmore\n# Two\nsecond".into()));
+    assert_eq!(document.folded_headings(), [3]);
+    assert!(document.is_hidden(4));
+}
+
+#[test]
+fn texts_differ_in_one_span_that_never_splits_a_character() {
+    let span = |old: &str, new: &str| {
+        let (span, inserted) = super::differing_span(old, new);
+        let rebuilt = format!("{}{inserted}{}", &old[..span.start], &old[span.end..]);
+        assert_eq!(rebuilt, new);
+        (span, inserted.to_owned())
+    };
+    assert_eq!(span("same", "same"), (4..4, String::new()));
+    assert_eq!(span("", "new"), (0..0, "new".into()));
+    assert_eq!(span("old", ""), (0..3, String::new()));
+    assert_eq!(span("one two", "one 2 two"), (4..4, "2 ".into()));
+    // A repeated run is shared once: the start takes it, the end the rest.
+    assert_eq!(span("aaa", "aa"), (2..3, String::new()));
+    assert_eq!(span("aa", "aaa"), (2..2, "a".into()));
+    // `é` and `è` share their first byte, `न` and `म` their first two and
+    // `स्ते` ends as `स्थे` does: the span takes whole characters.
+    assert_eq!(span("café", "cafè"), (3..5, "è".into()));
+    assert_eq!(span("नम", "मम"), (0..3, "म".into()));
+    assert_eq!(span("xé", "yé"), (0..1, "y".into()));
+    assert_eq!(span("€", "₭"), (0..3, "₭".into()));
+}
+
+#[test]
 fn replacing_everything_is_one_step_that_undo_takes_back_with_the_caret() {
     let mut document = Document::new("one\ntwo");
     document.perform(Action::MoveTo {
@@ -568,21 +657,45 @@ fn assert_folds_hold(document: &Document, seed: u64) {
     assert!(!document.is_hidden(document.last_shown_line()));
 }
 
+/// `text` with `piece` in place of what lies between two offsets, each
+/// moved back to a character boundary: a note as another program might
+/// leave it.
+fn spliced(text: &str, cuts: [usize; 2], piece: &str) -> String {
+    let mut cuts = cuts.map(|cut| text.floor_char_boundary(cut));
+    cuts.sort_unstable();
+    format!("{}{piece}{}", &text[..cuts[0]], &text[cuts[1]..])
+}
+
+/// What reading a note again promises: the document holds the text, and
+/// writes back the file, that opening `reread` afresh gives.
+fn assert_reads_as_opened(document: &Document, reread: Option<&Document>, seed: u64) {
+    if let Some(opened) = reread {
+        assert_eq!(
+            (document.text(), document.file_text()),
+            (opened.text(), opened.file_text()),
+            "seed {seed}: a text read again is the text opened afresh"
+        );
+    }
+}
+
+/// The pieces the seeded test types and splices in.
+const INSERTS: [&str; 11] = [
+    "a",
+    " ",
+    "स्ते",
+    "x\ny",
+    "\r\n",
+    "word ",
+    "",
+    "é",
+    "\r",
+    "\r\r\n",
+    "a\rb",
+];
+
 #[test]
 fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
-    let inserts = [
-        "a",
-        " ",
-        "स्ते",
-        "x\ny",
-        "\r\n",
-        "word ",
-        "",
-        "é",
-        "\r",
-        "\r\r\n",
-        "a\rb",
-    ];
+    let inserts = INSERTS;
     for seed in 0..40_u64 {
         // Lone `\r`s are note content: mid-line, ending a line, and last.
         let opened = "# Title\nsome **bold**\r\r\n text\n- [ ] task\n    1. one\n\nनमस्ते\rदुनिया\r\n## Part\nbody\n\nUnder\n---\nmore\n# Last\nend";
@@ -599,7 +712,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
             usize::try_from(state >> 33).unwrap() % bound
         };
         for _ in 0..150 {
-            let action = match next(16) {
+            let action = match next(17) {
                 0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
                 2 => Action::Enter,
                 3 => Action::Backspace,
@@ -635,13 +748,23 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                 }
                 13 => Action::ToggleTask { line: next(9) },
                 14 => Action::ToggleFold { line: next(16) },
+                15 => {
+                    let text = document.file_text();
+                    let cuts = [next(text.len() + 1), next(text.len() + 1)];
+                    Action::Reread(spliced(&text, cuts, inserts[next(inserts.len())]))
+                }
                 _ => Action::Fold {
                     headings: vec![next(16), next(16)],
                 },
             };
             let is_fold = matches!(action, Action::ToggleFold { .. } | Action::Fold { .. });
             let before = (document.text_id(), document.revision());
+            let reread = match &action {
+                Action::Reread(text) => Some(Document::new(text)),
+                _ => None,
+            };
             document.perform(action);
+            assert_reads_as_opened(&document, reread.as_ref(), seed);
             if is_fold {
                 assert_eq!(
                     (document.text_id(), document.revision()),

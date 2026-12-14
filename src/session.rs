@@ -1027,8 +1027,9 @@ impl Session {
     /// Takes in a fresh read of the open note, when nothing happened to the
     /// note since the read began: the same note at the same fingerprint is
     /// open, unedited, with no question waiting and no other text on its
-    /// way. A changed note reloads and a deleted one closes; a note that
-    /// could not be read stays, since saving it reports the failure.
+    /// way. A changed note takes the text on disk in place and a deleted
+    /// one closes; a note that could not be read stays, since saving it
+    /// reports the failure.
     fn checked(&mut self, ticket: Ticket, result: Result<Option<Note>, String>) {
         let Some(check) = self.checking.take_if(|check| check.ticket == ticket) else {
             return;
@@ -1042,11 +1043,26 @@ impl Session {
         }
         match result {
             Ok(Some(note)) if note.fingerprint != check.note.fingerprint => {
-                self.show(check.note.path, &note);
+                self.reread(check.note.path, &note);
             }
             Ok(None) => self.close_note(),
             Ok(Some(_)) | Err(_) => {}
         }
+    }
+
+    /// Takes in `note`, the open note at `path` as another program left it
+    /// on disk, with nothing unsaved. The text changes in place, as one
+    /// edit the user can undo, so the caret, the view and the folds keep
+    /// their place around what changed.
+    fn reread(&mut self, path: VaultPath, note: &Note) {
+        self.document.perform(Action::Reread(note.text.clone()));
+        self.clean_text = self.document.text_id();
+        self.autosave_seen = None;
+        self.autosave_tried = None;
+        self.note = Some(OpenNote {
+            path,
+            fingerprint: note.fingerprint,
+        });
     }
 
     /// Shows `note`, read from `path`, as the open note with nothing unsaved.

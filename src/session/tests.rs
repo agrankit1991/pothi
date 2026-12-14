@@ -1091,6 +1091,41 @@ fn a_clean_note_changed_elsewhere_reloads() {
 }
 
 #[test]
+fn a_note_changed_elsewhere_keeps_the_place_and_the_folds() {
+    let (_folder, vault) = vault();
+    let text = "# One\nfirst\n# Two\nsecond\n# Three\nthird";
+    fs::write(vault.root().join("plan.md"), text).unwrap();
+    let mut session = with_plan(&vault);
+    session.edit(Action::ToggleFold { line: 0 });
+    session.edit(Action::MoveTo {
+        position: Position::new(5, 3),
+        select: false,
+    });
+    let opened = session.document().id();
+
+    fs::write(
+        vault.root().join("plan.md"),
+        "# One\nfirst\nmore\n# Two\nsecond\n# Three\nthird",
+    )
+    .unwrap();
+    let check = session.files_changed();
+    assert_eq!(settle(&mut session, &vault, check), None);
+    // The same document, so the view stays where it was scrolled to.
+    assert_eq!(session.document().id(), opened);
+    assert_eq!(session.document().head(), Position::new(6, 3));
+    assert_eq!(session.document().folded_headings(), [0]);
+    assert!(!session.is_dirty());
+
+    // Undo takes the other program's change back as an edit of the user's.
+    session.edit(Action::Undo);
+    assert_eq!(session.document().text(), text);
+    assert!(session.is_dirty());
+    let save = session.save();
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(on_disk(&vault, "plan.md"), text);
+}
+
+#[test]
 fn the_text_another_program_replaces_or_deletes_is_kept_as_a_version() {
     let (_folder, vault) = vault();
     fs::write(vault.root().join("plan.md"), "plan\r\nline").unwrap();

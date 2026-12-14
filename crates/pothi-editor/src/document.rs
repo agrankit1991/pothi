@@ -131,6 +131,13 @@ pub enum Action {
     /// start: a restored version of the note (D53). `\n` and `\r\n` start
     /// new lines. One undo step, which puts the caret back where it was.
     ReplaceAll(String),
+    /// Takes in the note as another program left it on disk, read as
+    /// [`Document::new`] reads a note, by replacing the one span where it
+    /// differs from the text. The caret, the selection and the folds keep
+    /// their place in the text around that span, and a caret inside it
+    /// moves to its end. One undo step, none when the lines are the same;
+    /// the line break [`Document::file_text`] writes becomes this text's.
+    Reread(String),
     /// Replaces byte ranges of [`Document::text`] with new text, as one undo
     /// step: the note's links pointed at a moved note's new path (D54).
     /// The ranges come in order and apart; the caret and the selection keep
@@ -209,8 +216,8 @@ pub struct Document {
     folds: Folds,
     revision: u64,
     history: History,
-    /// The line break the note was opened with, `\n` or `\r\n`, which
-    /// [`Document::file_text`] writes back.
+    /// The line break of the note as last read from disk, `\n` or `\r\n`,
+    /// which [`Document::file_text`] writes back.
     line_ending: &'static str,
 }
 
@@ -246,8 +253,8 @@ impl Document {
     }
 
     /// The note as it goes back to disk: [`Document::text`] with the line
-    /// break the note was opened with, so saving a note written on Windows
-    /// keeps its `\r\n` endings instead of rewriting every line.
+    /// break the note had when last read, so saving a note written on
+    /// Windows keeps its `\r\n` endings and leaves its other lines alone.
     #[must_use]
     pub fn file_text(&self) -> String {
         self.lines.join(self.line_ending)
@@ -554,6 +561,7 @@ impl Document {
                     selection: (start, start),
                 });
             }
+            Action::Reread(text) => self.reread(&text),
             Action::ReplaceRanges(edits) => self.replace_ranges(&edits),
             Action::ToggleFold { line } => {
                 self.folds.toggle(line, &self.styling.headings);
@@ -844,6 +852,15 @@ impl Document {
         });
     }
 
+    /// Takes in `text`, the note as read from disk again; see
+    /// [`Action::Reread`].
+    fn reread(&mut self, text: &str) {
+        let new = lines_of_note(text).join("\n");
+        let (span, inserted) = differing_span(&self.text(), &new);
+        self.replace_ranges(&[(span, inserted.to_owned())]);
+        self.line_ending = line_ending_of(text);
+    }
+
     /// Makes `replacement` as one undo step and restyles once; a
     /// replacement that changes nothing records nothing.
     fn apply(&mut self, replacement: Replacement) {
@@ -995,6 +1012,32 @@ fn position_at(text: &str, offset: usize) -> Position {
     let before = &text[..offset];
     let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
     Position::new(before.matches('\n').count(), offset - line_start)
+}
+
+/// The one span of `old` to replace, and the piece of `new` to put there,
+/// that turns `old` into `new` while leaving the longest shared start and
+/// end alone. Both ends of the span lie on character boundaries; equal
+/// texts give an empty span and an empty piece.
+fn differing_span<'new>(old: &str, new: &'new str) -> (Range<usize>, &'new str) {
+    let shared = |(ours, theirs): &(u8, u8)| ours == theirs;
+    let mut start = old.bytes().zip(new.bytes()).take_while(shared).count();
+    // Texts that part inside a character share its first bytes: the span
+    // starts at that character in both.
+    while !old.is_char_boundary(start) {
+        start -= 1;
+    }
+    let most = old.len().min(new.len()) - start;
+    let mut kept = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(most)
+        .take_while(shared)
+        .count();
+    while !old.is_char_boundary(old.len() - kept) {
+        kept -= 1;
+    }
+    (start..old.len() - kept, &new[start..new.len() - kept])
 }
 
 /// Where the byte at `offset` lands once `edits` (in order and apart) are
