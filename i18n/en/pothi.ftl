@@ -153,6 +153,7 @@ embed-over-memory = Not shown, to keep memory free: { $target }
 ## Encrypted vaults (D56). $folder is the vault folder's name.
 new-encrypted-vault = New encrypted vault
 choose-new-vault-folder = Choose a new or empty folder for the encrypted vault
+new-vault-folder-taken = { $folder } already holds files, and an encrypted vault needs a new or empty folder. Make a new folder for the vault, then bring the notes in with "Import a folder".
 lock-vault = Lock the vault
 password = Password
 new-password = New password

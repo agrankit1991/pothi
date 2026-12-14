@@ -52,6 +52,31 @@ pub(crate) fn holds_a_vault(folder: &Path) -> bool {
     fs::symlink_metadata(folder.join(KEY_FILE)).is_ok_and(|metadata| metadata.is_file())
 }
 
+/// Checks that a new encrypted vault can be made in `folder`, so a folder
+/// in use is refused before the user is asked for a password. A folder
+/// that is missing passes: [`create`] makes it. Nothing is made or
+/// changed.
+///
+/// # Errors
+///
+/// [`VaultError::NotEmpty`] when the folder holds anything, a vault
+/// included; [`VaultError::NotAFolder`] when it is a file;
+/// [`VaultError::Io`] when it can't be read.
+pub(crate) fn ensure_free(folder: &Path) -> Result<(), VaultError> {
+    let shown = folder.display().to_string();
+    match fs::read_dir(folder) {
+        Ok(mut entries) => match entries.next() {
+            Some(_) => Err(VaultError::NotEmpty(shown)),
+            None => Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            Err(VaultError::NotAFolder(shown))
+        }
+        Err(error) => Err(VaultError::io(&shown, error)),
+    }
+}
+
 /// Makes `folder` a new encrypted vault with a fresh key locked under
 /// `password`, and returns it unlocked with the recovery key, which is
 /// stored nowhere.
@@ -79,10 +104,7 @@ pub(crate) fn create(
         _ => {}
     }
     let root = resolved(folder)?;
-    let mut entries = fs::read_dir(&root).map_err(|error| VaultError::io(&shown, error))?;
-    if entries.next().is_some() {
-        return Err(VaultError::NotEmpty(shown));
-    }
+    ensure_free(folder)?;
     let key = VaultKey::generate();
     let recovery = RecoveryKey::generate();
     let for_recovery = key

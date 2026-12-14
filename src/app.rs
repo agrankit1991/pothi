@@ -996,6 +996,12 @@ impl Pothi {
                 });
             }
             EncryptedVaultEvent::FolderChosen(Some(folder)) => {
+                // A folder in use is refused here, before a password is
+                // typed for it.
+                if let Err(error) = Vault::ensure_free_for_encrypted(&folder) {
+                    self.session.fail(shown_failure(&error));
+                    return Task::none();
+                }
                 return self
                     .ask_password(PasswordForm::new(folder, password_form::Purpose::Create));
             }
@@ -2452,6 +2458,16 @@ fn open_in_background(folder: PathBuf, ticket: Ticket, note: Option<PathBuf>) ->
     })
 }
 
+/// What the user is told when an encrypted vault could not be made or
+/// opened. A folder that already holds something comes with the way out:
+/// a new folder, and an import for notes kept elsewhere.
+fn shown_failure(error: &VaultError) -> String {
+    match error {
+        VaultError::NotEmpty(folder) => fl!("new-vault-folder-taken", folder = folder.as_str()),
+        other => other.to_string(),
+    }
+}
+
 /// Opens the encrypted vault at `folder` off the UI thread with what the
 /// user typed in the password dialog: unlocking, recovering or making it.
 /// A password costs about a second by design. A password or recovery key
@@ -2472,7 +2488,7 @@ fn open_with_password(
             Err(error) if error.is_wrong_password() || error.is_wrong_recovery_key() => {
                 Opening::Refused
             }
-            Err(error) => Opening::Failed(error.to_string()),
+            Err(error) => Opening::Failed(shown_failure(&error)),
         };
         Message::VaultOpened(ticket, opening)
     })

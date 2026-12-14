@@ -20,6 +20,20 @@ impl Vault {
         encrypted_folder::holds_a_vault(folder)
     }
 
+    /// Checks that a new encrypted vault can be made in `folder`, so the
+    /// user hears of a folder in use when they pick it, before a password
+    /// is asked for. A folder that is missing passes, since
+    /// [`Vault::create_encrypted`] makes it. Nothing is made or changed.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::NotEmpty`] when the folder holds anything, a vault
+    /// included; [`VaultError::NotAFolder`] when it is a file;
+    /// [`VaultError::Io`] when it can't be read.
+    pub fn ensure_free_for_encrypted(folder: &Path) -> Result<(), VaultError> {
+        encrypted_folder::ensure_free(folder)
+    }
+
     /// Makes `folder` a new encrypted vault with a fresh key locked under
     /// `password`, and returns it unlocked with its recovery key, which is
     /// stored nowhere: the caller shows it to the user once.

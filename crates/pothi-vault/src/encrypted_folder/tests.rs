@@ -92,6 +92,33 @@ fn a_vault_is_made_only_in_an_empty_or_new_folder() {
 }
 
 #[test]
+fn a_folder_is_checked_for_a_new_vault_without_being_touched() {
+    let home = TempDir::new().unwrap();
+    let missing = home.path().join("missing");
+    ensure_free(&missing).unwrap();
+    assert!(!missing.exists(), "the check makes nothing");
+
+    let empty = home.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    ensure_free(&empty).unwrap();
+
+    create(&empty, &password("pw"), Stretching::Minimal).unwrap();
+    let held = ensure_free(&empty);
+    assert!(matches!(held, Err(VaultError::NotEmpty(_))), "a vault");
+    fs::write(missing.with_extension("md"), "plan").unwrap();
+    let file = ensure_free(&missing.with_extension("md"));
+    assert!(matches!(file, Err(VaultError::NotAFolder(_))));
+
+    // A folder that can't be read is reported, never taken for empty.
+    let closed = home.path().join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let unread = ensure_free(&closed);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(unread, Err(VaultError::Io { .. })), "{unread:?}");
+}
+
+#[test]
 fn the_password_unlocks_the_vault_and_a_wrong_one_is_told_apart() {
     let (home, made, _) = vault();
     let root = home.path().join("vault");

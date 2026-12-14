@@ -3558,27 +3558,57 @@ fn closing_the_password_dialog_keeps_the_vault_that_was_open() {
 }
 
 #[test]
-fn a_vault_that_cannot_be_made_closes_the_dialog_and_is_reported() {
+fn a_folder_in_use_is_refused_for_a_new_vault_before_any_password() {
     let taken = notes();
+    let mut pothi = start(None);
+    let chosen = |folder: &Path| {
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(Some(
+            folder.to_path_buf(),
+        )))
+    };
+    send(&mut pothi, chosen(taken.path()));
+    assert!(pothi.password_form.is_none(), "no password is asked for");
+    let folder = taken.path().display().to_string();
+    assert_eq!(
+        pothi.session.error(),
+        Some(fl!("new-vault-folder-taken", folder = folder).as_str())
+    );
+    assert!(taken.path().join("plan.md").exists());
+
+    // A file is no folder for a vault either.
+    send(&mut pothi, chosen(&taken.path().join("plan.md")));
+    assert!(pothi.password_form.is_none());
+    let error = pothi.session.error().expect("the file is refused");
+    assert!(error.contains("plan.md"));
+}
+
+#[test]
+fn a_vault_that_cannot_be_made_closes_the_dialog_and_is_reported() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("private");
     let mut pothi = start(None);
     pothi.stretching = Stretching::Minimal;
     send(
         &mut pothi,
-        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(Some(
-            taken.path().to_path_buf(),
-        ))),
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(Some(folder.clone()))),
     );
     type_secret(&mut pothi, Field::Password, "correct horse");
     type_secret(&mut pothi, Field::Confirmation, "correct horse");
+    // Something lands in the folder while the password is typed.
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("plan.md"), "plan").unwrap();
     submit_password(&mut pothi);
     assert!(pothi.password_form.is_none() && pothi.vault.is_none());
-    assert!(
-        pothi
-            .session
-            .error()
-            .is_some_and(|error| error.contains("is not empty")),
+    let shown = folder.display().to_string();
+    assert_eq!(
+        pothi.session.error(),
+        Some(fl!("new-vault-folder-taken", folder = shown).as_str())
     );
-    assert!(taken.path().join("plan.md").exists());
+    assert_eq!(
+        fs::read_dir(&folder).unwrap().count(),
+        1,
+        "nothing is added"
+    );
 }
 
 #[test]
