@@ -88,11 +88,12 @@ What a read after a change still costs is reading every file (told apart by fing
 |---|---|---|
 | 5,000 notes in 50 folders | 2.0 s | 0.14 s |
 | 5,000 notes in one folder | 6.5 s | 0.13 s |
+| A generated vault of 20,006 notes in 416 folders (79 MB; 20,402 brought in, its `.pothi` folder left out) | 8.6 s | 0.65 s |
 | `~/code/research`, read only (605 brought in, 389 left out; measured before the fix below) | 0.45 s | 0.03 s |
 
 - **Found:** the one-folder case first took 101 s (and the 50-folder case 4.2 s). For every new name the sealed layout listed the folder in full: a stat and several allocations per entry, and a 32-letter scan for each of a name's 24 characters.
 - **Done:** a name not yet known is looked for only among the entries that came to the folder since its names were told, known names are passed over by one hash lookup, the name-form check compares ranges, and the import asks about a name once.
-- **Still there:** each new name reads its folder's list once, so one folder of n files costs n squared reads of a name, at about 0.2 microseconds each: 20,000 notes in one folder would take about 2 minutes (estimate from the measurement, not measured). Telling the layout what the vault itself just wrote would remove it; not built, since it means trusting the folder's modification time between listings.
+- **Still there:** each new name reads its folder's list once, so one folder of n files costs n squared reads of a name, at about 0.2 microseconds each: 20,000 notes in one folder would take about 2 minutes (estimate from the measurement, not measured); the same number spread over 416 folders took 8.6 s (the table above). Telling the layout what the vault itself just wrote would remove it; not built, since it means trusting the folder's modification time between listings.
 - The plain import syncs every file; on the in-memory disk used here a sync costs nothing, so a real disk will be slower for both kinds (not measured).
 
 ## Proposed, in order of effect
