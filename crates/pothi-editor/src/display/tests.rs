@@ -101,6 +101,11 @@ fn pathological_notes() -> Vec<String> {
         "![[a.png|1]]".repeat(5_000),
         "![".repeat(5_000) + &"](a.png)".repeat(5_000),
         "**a ".repeat(5_000) + &"![x](a.png)".repeat(5_000),
+        // Tables (D71): thousands of columns, thousands of rows, rows far
+        // wider than their header, and markup left open across cells.
+        "|a".repeat(5_000) + "|\n" + &"|-".repeat(5_000) + "|\n" + &"|b".repeat(5_000),
+        "| a | b |\n|---|---|\n".to_owned() + &"| **x | [[y |\n".repeat(5_000),
+        "| a |\n|---|\n".to_owned() + &"| x ".repeat(20_000),
     ];
     notes.push((0..5_000).fold(String::new(), |mut note, depth| {
         note.push_str(&"  ".repeat(depth % 200));
@@ -170,7 +175,7 @@ fn pathological_notes_style_and_display_without_breaking() {
 /// note holds, styling and display keep their contracts.
 #[test]
 fn random_notes_keep_every_display_invariant() {
-    const TOKENS: [&str; 40] = [
+    const TOKENS: [&str; 44] = [
         "*",
         "**",
         "_",
@@ -211,6 +216,10 @@ fn random_notes_keep_every_display_invariant() {
         "|300",
         "a.png",
         "](b.png)",
+        "|",
+        " | ",
+        "\n|---|:-:|\n",
+        "\\|",
     ];
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = |bound: usize| {

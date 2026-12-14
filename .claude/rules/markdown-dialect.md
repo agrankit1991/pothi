@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the rules for `crates/pothi-markdown`, the one definition of how Pothi reads a note's markdown. Loads when a file in that crate is read or edited.
 > - **Why:** the editor's styling and the index must agree on what is a heading, a link or a tag, or the index counts a link the editor does not show (or the reverse). The user chose one shared crate over copying the parser options (D30, DRY over KISS).
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-15.
 
 ## One place
 
@@ -16,7 +16,8 @@ paths:
 - Syntax that pulldown-cmark does not know (tags, later aliases and block ids) is recognised here too, never in the editor or the index.
 - **Where a link's target is written** (`Link::written`) and **how a target is spelled** (`spell`) are the dialect's too (D54). A target's place is recorded only when its bytes read back as the parsed target, so a rewrite in place never lands on the wrong bytes; `spell` refuses any target no link can hold. `spelled_targets_read_back_as_written` checks the two against `outline` and runs with every dialect change.
 - **What an image or embed shows** (`embed`, D55) is the dialect's too: a file in the vault, read from the destination by the same step as a link's target (`target_and_heading`), or an address outside the vault, which Pothi never loads; and the width a `|300` or `|300x200` after the label asks for.
-- **Where Pothi reads a note differently from the parser, `Events` does it,** so both readers see the same: inside a list item, a lone `-` under the item's text is an empty nested item, never a heading underline (D51). Each such difference has tests in `dialect/tests.rs`, and keeps every event's byte range.
+- **Tables are part of the dialect** (D71): a header row over a `|---|` row, one row per line, until a blank line; a line right under a table is one more row. A row holds as many cells as the header, and the parser drops the rest of it. A `|` ends a cell even inside a code span or a wikilink unless it is written `\|`.
+- **Where Pothi reads a note differently from the parser, `Events` does it,** so both readers see the same: inside a list item, a lone `-` under the item's text is an empty nested item, never a heading underline (D51); inside a table cell, a wikilink or embed written `[[Note\|shown]]` names `Note`, where the parser leaves the backslash on the destination (D71), and `written_target` finds that target without the backslash, so a rename rewrites it in place. Each such difference has tests in `dialect/tests.rs`, and keeps every event's byte range.
 
 ## Changing the dialect
 

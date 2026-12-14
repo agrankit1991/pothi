@@ -53,6 +53,31 @@ fn wikilinks_give_their_note_and_heading() {
 }
 
 #[test]
+fn links_in_table_cells_count_with_an_escaped_pipe_before_their_text() {
+    let text = "| Note | Why |\n|---|---|\n| [[Plan]] | [[projects/Old\\|the old one]] |\n";
+    assert_eq!(
+        targets(text),
+        [wiki("Plan", None), wiki("projects/Old", None)]
+    );
+    // Each target can be rewritten where it stands, the `\\|` left alone.
+    let written: Vec<&str> = outline(text)
+        .links
+        .iter()
+        .map(|link| {
+            &text[link
+                .written
+                .as_ref()
+                .expect("written in place")
+                .range
+                .clone()]
+        })
+        .collect();
+    assert_eq!(written, ["Plan", "projects/Old"]);
+    // Outside a table the backslash is part of what the link names.
+    assert_eq!(targets("[[Old\\|x]]"), [wiki("Old\\", None)]);
+}
+
+#[test]
 fn links_to_a_heading_of_the_same_note_have_no_target() {
     assert_eq!(targets("[[#Steps]]"), [wiki("", Some("Steps"))]);
     assert_eq!(

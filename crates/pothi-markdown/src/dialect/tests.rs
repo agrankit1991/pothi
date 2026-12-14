@@ -4,7 +4,7 @@
 //! items.
 
 use super::*;
-use pulldown_cmark::{Event, LinkType, Tag};
+use pulldown_cmark::{Alignment, Event, LinkType, Tag};
 
 fn starts(text: &str) -> Vec<Tag<'_>> {
     parse(text)
@@ -44,11 +44,65 @@ fn task_lists_are_part_of_the_dialect() {
 }
 
 #[test]
-fn tables_and_footnotes_are_not() {
-    let tags = starts("| a |\n|---|\n| b |\n\nnote[^1]\n\n[^1]: x");
+fn tables_are_part_of_the_dialect() {
+    let text = "| Name | Age |\n|:--|--:|\n| **Asha** | 31 |\nlast | row | more\n\nafter";
+    let cells: Vec<&str> = parse(text)
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::TableCell) => Some(&text[range]),
+            _ => None,
+        })
+        .collect();
+    // A row holds as many cells as the header; the rest of it is dropped.
+    assert_eq!(
+        cells,
+        [" Name ", " Age ", " **Asha** ", " 31 ", "last ", " row "]
+    );
+    let tags = starts(text);
+    assert!(matches!(
+        &tags[0],
+        Tag::Table(columns) if columns[..] == [Alignment::Left, Alignment::Right]
+    ));
+    assert!(tags.iter().any(|tag| matches!(tag, Tag::Strong)));
+}
+
+#[test]
+fn a_pipe_in_a_cell_ends_it_unless_escaped() {
+    let link = |text: &str| {
+        starts(text)
+            .iter()
+            .any(|tag| matches!(tag, Tag::Link { .. }))
+    };
+    assert!(!link("| a |\n|---|\n| [[Note|shown]] |"));
+    assert!(link("| a |\n|---|\n| [[Note\\|shown]] |"));
+    assert!(link("| a |\n|---|\n| [[Note]] |"));
+}
+
+#[test]
+fn a_wikilink_in_a_cell_names_its_note_without_the_escape() {
+    let named = |text: &str| -> Vec<String> {
+        starts(text)
+            .into_iter()
+            .filter_map(|tag| match tag {
+                Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                    Some(dest_url.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let table =
+        "| a | b |\n|---|---|\n| [[Note\\|shown]] | ![[Pic.png\\|200]] |\n| [[Plain]] | [x](y) |";
+    assert_eq!(named(table), ["Note", "Pic.png", "Plain", "y"]);
+    // After the table a backslash is the link's own again.
+    assert_eq!(named("| a |\n|---|\n\n[[Note\\|shown]]"), ["Note\\"]);
+}
+
+#[test]
+fn footnotes_are_not_part_of_the_dialect() {
+    let tags = starts("note[^1]\n\n[^1]: x");
     assert!(
         tags.iter()
-            .all(|tag| !matches!(tag, Tag::Table(_) | Tag::FootnoteDefinition(_))),
+            .all(|tag| !matches!(tag, Tag::FootnoteDefinition(_))),
         "{tags:?}"
     );
 }

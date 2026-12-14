@@ -83,7 +83,15 @@ pub(crate) fn written_target(
     };
     let rest = &source[start..];
     let (start, written) = match (spelling, rest.strip_prefix('<')) {
-        (Spelling::Wiki, _) => (start, &rest[..rest.find(['|', ']'])?]),
+        (Spelling::Wiki, _) => {
+            let written = &rest[..rest.find(['|', ']'])?];
+            // In a table cell the `|` is written `\|`, and the backslash is
+            // no part of the destination (D71).
+            let named = written
+                .strip_suffix('\\')
+                .filter(|named| *named == destination);
+            (start, named.unwrap_or(written))
+        }
         (Spelling::Url, Some(angled)) => (start + 1, &angled[..angled.find('>')?]),
         (Spelling::Url, None) => (start, &rest[..bare_destination_len(rest)]),
     };
