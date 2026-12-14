@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** how Pothi's code is structured: modularity, SOLID, DRY, KISS and design patterns, each tied to examples in this codebase. Loads when a `.rs` file is read or edited.
 > - **Origin:** the principles are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10); the Pothi examples are project-specific. When either copy changes, update the other.
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-14.
 
 ## Modularity
 
@@ -36,7 +36,7 @@ paths:
 - Use a pattern when it isolates variation, inverts a dependency, or replaces a growing conditional. Name it in the doc comment so the intent is legible.
 - A pattern that adds indirection without removing a real problem makes code worse; a plain function or direct call is often the right answer.
 - **In use:**
-  - **Functional core, imperative shell:** logic lives in core modules that take values and return values, unit-tested to about 98% (D14). Shell files (UI widgets, the app, process and file I/O) only wire the outside world to the core and are listed in `shell-paths` in `Cargo.toml`. A decision inside a shell file is logic in the wrong place: move it into the core. Examples: `xtask/src/main.rs` runs processes and `gate.rs` decides; `src/app.rs` carries out the `Effect`s that `src/session.rs` returns, and shows the dialogs whose state and checks live in `file_form.rs`. Results of background work come back carrying a ticket the core issued, and the core ignores any ticket it is no longer waiting for, so a late result never lands on newer state (D20).
+  - **Functional core, imperative shell:** logic lives in core modules that take values and return values, unit-tested to about 98% (D14). Shell files (UI widgets, the app, process and file I/O) only wire the outside world to the core and are listed in `shell-paths` in `Cargo.toml`. A decision inside a shell file is logic in the wrong place: move it into the core. Examples: `xtask/src/main.rs` runs processes and `gate.rs` decides; `src/app.rs` carries out the `Effect`s that `src/session.rs` returns, and shows the dialogs whose state and checks live in `file_form.rs`. Results of background work come back carrying a ticket the core issued, and the core ignores any ticket it is no longer waiting for, so a late result never lands on newer state (D20). Work that every change asks for again (listing the vault, reading its index) goes through a `SingleFlight`, so it runs one at a time and a burst of requests costs one more run, never one each (D67).
   - **Command:** `Action` values describe edits; the widget publishes them and `Document::perform` applies them. Input handling and editing stay separately testable, and the actions are the natural unit for undo.
   - **Unidirectional data flow** (iced's Elm architecture): the app owns state, views borrow it, widgets publish messages, `update` applies them. Widgets never mutate models directly.
 - **Planned, when the need arrives:**

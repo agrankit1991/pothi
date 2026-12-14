@@ -58,9 +58,15 @@ struct Names {
 
 impl Names {
     /// Takes `entry` under `name` and says so, or leaves it out when
-    /// another entry of the folder has the name.
+    /// another entry of the folder has the name. An entry told before,
+    /// as when a listing and a lookup of one folder run together, is the
+    /// same entry and is taken again.
     fn take(&mut self, entry: &Found, name: &str) -> bool {
-        if self.by_name.contains_key(name) {
+        if self
+            .by_name
+            .get(name)
+            .is_some_and(|holder| *holder != entry.disk)
+        {
             let disk = &entry.disk;
             tracing::warn!(
                 target: "pothi::vault",

@@ -13,7 +13,7 @@ use crate::config_file::Config;
 use crate::context_sections::{ContextSection, ContextSections};
 use crate::destination::{Destination, destination};
 use crate::drag_label::drag_label;
-use crate::explorer::{Explorer, ScanTicket};
+use crate::explorer::Explorer;
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
@@ -31,6 +31,7 @@ use crate::private_memory;
 use crate::quick_switcher::QuickSwitcher;
 use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
+use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
@@ -209,6 +210,8 @@ pub(crate) struct Pothi {
     file_drag: Option<FileDrag>,
     /// The vault's index as last read; empty until the first read lands.
     index: Arc<Index>,
+    /// The read of the index under way, one at a time.
+    indexing: SingleFlight,
     /// The open note's images, read so far (D55).
     images: NoteImages,
     /// The quick switcher, while it shows.
@@ -376,10 +379,10 @@ pub(crate) enum Message {
     /// Something to do with importing files into the vault (D66).
     Import(ImportEvent),
     /// A listing of the vault arrived, or why it failed.
-    Scanned(ScanTicket, Result<Tree, String>),
+    Scanned(FlightTicket, Result<Tree, String>),
     /// An index of the vault arrived, read alongside the listing with the
     /// same ticket; `None` when the vault could not be listed.
-    Indexed(ScanTicket, Option<Arc<Index>>),
+    Indexed(FlightTicket, Option<Arc<Index>>),
     /// An image the open note embeds was read, or why it shows a notice
     /// (D55).
     ImageRead(VaultPath, ImageTicket, Result<EmbedImage, Unshown>),
@@ -467,6 +470,7 @@ impl cosmic::Application for Pothi {
             menu_entry: None,
             file_drag: None,
             index: Arc::default(),
+            indexing: SingleFlight::default(),
             images: NoteImages::default(),
             switcher: None,
             links: LinkSuggestions::default(),
@@ -879,20 +883,14 @@ impl Pothi {
                 self.form = None;
                 None
             }
-            Message::Scanned(ticket, listing) => {
-                self.scanned(ticket, listing);
-                None
-            }
+            Message::Scanned(ticket, listing) => return self.scanned(ticket, listing),
             Message::Answer(answer) => self.session.answer(answer),
             Message::ChooseFolder => {
                 return choose_folder(fl!("choose-folder"), Message::FolderChosen);
             }
             Message::FolderChosen(Some(folder)) => self.session.request(Intent::OpenVault(folder)),
             Message::Done(outcome) => return self.work_done(outcome),
-            Message::Indexed(ticket, index) => {
-                self.indexed(ticket, index);
-                None
-            }
+            Message::Indexed(ticket, index) => return self.indexed(ticket, index),
             Message::Follow(position) => return self.follow(position),
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
             Message::ShowContext(show) => {
@@ -938,10 +936,16 @@ impl Pothi {
 
     /// Takes the index built from the scan `ticket` names; one built from
     /// an older listing, or for a vault since closed, is dropped.
-    fn indexed(&mut self, ticket: ScanTicket, index: Option<Arc<Index>>) {
-        if let Some(index) = index.filter(|_| self.explorer.is_newest(ticket)) {
+    fn indexed(&mut self, ticket: FlightTicket, index: Option<Arc<Index>>) -> Task<Message> {
+        let Some(landing) = self.indexing.landed(ticket) else {
+            return Task::none();
+        };
+        // An index read while the vault changed again is taken in all the
+        // same: the read that follows shares everything it got right.
+        if let Some(index) = index {
             self.index = index;
         }
+        self.index_in_background(landing.next)
     }
 
     /// Carries out one step of making, unlocking or locking an encrypted
@@ -1198,6 +1202,7 @@ impl Pothi {
         self.vault = None;
         self.explorer.reset(Tree::default());
         self.index = Arc::default();
+        self.indexing.abandon();
         self.form = None;
         self.menu_entry = None;
         self.file_drag = None;
@@ -1815,8 +1820,9 @@ impl Pothi {
 
     /// Takes in a listing of the vault: the tree shows it, and notes gone
     /// from it leave the way back and forward.
-    fn scanned(&mut self, ticket: ScanTicket, listing: Result<Tree, String>) {
-        match self.explorer.scanned(ticket, listing) {
+    fn scanned(&mut self, ticket: FlightTicket, listing: Result<Tree, String>) -> Task<Message> {
+        let scanned = self.explorer.scanned(ticket, listing);
+        match scanned.outcome {
             Ok(true) => {
                 let tree = self.explorer.tree();
                 self.session
@@ -1825,6 +1831,7 @@ impl Pothi {
             Ok(false) => {}
             Err(error) => self.session.fail(error),
         }
+        self.list_in_background(scanned.next)
     }
 
     /// Builds the keymap the config describes (D43, D44). What can't be
@@ -2155,22 +2162,43 @@ impl Pothi {
     }
 
     /// Lists and indexes the vault again in the background, as two jobs so
-    /// the tree updates without waiting for every note to be read. The
-    /// listing arrives as [`Message::Scanned`] and the index as
-    /// [`Message::Indexed`], under one ticket.
+    /// the tree updates without waiting for every note to be read. Each
+    /// job runs one at a time: asked for while it runs, it runs once more
+    /// when it ends, so files changing fast (an import, a sync) never pile
+    /// scans up. The listing arrives as [`Message::Scanned`] and the index
+    /// as [`Message::Indexed`].
     fn rescan(&mut self) -> Task<Message> {
-        let Some(vault) = self.vault.clone() else {
+        if self.vault.is_none() {
+            return Task::none();
+        }
+        let listing = self.explorer.request_scan();
+        let index = self.indexing.request();
+        Task::batch([
+            self.list_in_background(listing),
+            self.index_in_background(index),
+        ])
+    }
+
+    /// Lists the vault off the UI thread for the scan `ticket` names; with
+    /// no ticket there is no scan to start.
+    fn list_in_background(&self, ticket: Option<FlightTicket>) -> Task<Message> {
+        let (Some(vault), Some(ticket)) = (self.vault.clone(), ticket) else {
             return Task::none();
         };
-        let ticket = self.explorer.start_scan();
-        let listing = {
-            let vault = vault.clone();
-            in_background(move || {
-                Message::Scanned(ticket, listed(&vault).map_err(|error| error.to_string()))
-            })
+        in_background(move || {
+            Message::Scanned(ticket, listed(&vault).map_err(|error| error.to_string()))
+        })
+    }
+
+    /// Reads the vault's index off the UI thread for the run `ticket`
+    /// names, sharing with the index held whatever did not change; with no
+    /// ticket there is no run to start.
+    fn index_in_background(&self, ticket: Option<FlightTicket>) -> Task<Message> {
+        let (Some(vault), Some(ticket)) = (self.vault.clone(), ticket) else {
+            return Task::none();
         };
         let previous = Arc::clone(&self.index);
-        let index = in_background(move || {
+        in_background(move || {
             let index = vault.scan().ok().map(|tree| {
                 let started = Instant::now();
                 let index = Arc::new(Index::read(&vault, &tree, &previous));
@@ -2183,8 +2211,7 @@ impl Pothi {
                 index
             });
             Message::Indexed(ticket, index)
-        });
-        Task::batch([listing, index])
+        })
     }
 
     /// Shows `form` with its name field focused and selected, so typing

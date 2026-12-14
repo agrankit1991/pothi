@@ -792,16 +792,79 @@ fn escape_cancels_a_question_before_a_file_dialog() {
 fn a_stale_or_failed_listing_is_handled() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
-    let older = pothi.explorer.start_scan();
-    let newer = pothi.explorer.start_scan();
-    send(&mut pothi, Message::Scanned(older, Ok(Tree::default())));
+    let overtaken = pothi.explorer.request_scan().expect("a scan to start");
+    // The vault changes while that scan runs, so its listing is dropped.
+    assert_eq!(pothi.explorer.request_scan(), None);
+    send(&mut pothi, Message::Scanned(overtaken, Ok(Tree::default())));
     assert_eq!(listed(&pothi).len(), 2);
+
+    let failing = pothi.explorer.request_scan().expect("a scan to start");
     send(
         &mut pothi,
-        Message::Scanned(newer, Err("unreadable".into())),
+        Message::Scanned(failing, Err("unreadable".into())),
     );
     assert_eq!(pothi.session.error(), Some("unreadable"));
     assert_eq!(listed(&pothi).len(), 2);
+}
+
+/// The messages `task` produces, for a test to count before it sends them
+/// on.
+fn produced(task: Task<Message>) -> Vec<Message> {
+    let Some(stream) = runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    executor::block_on(stream.collect::<Vec<_>>())
+        .into_iter()
+        .filter_map(|action| match action {
+            runtime::Action::Output(cosmic::Action::App(message)) => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many listings and how many index reads are among `messages`.
+fn scans_among(messages: &[Message]) -> (usize, usize) {
+    let count = |wanted: fn(&Message) -> bool| messages.iter().filter(|&m| wanted(m)).count();
+    (
+        count(|message| matches!(message, Message::Scanned(..))),
+        count(|message| matches!(message, Message::Indexed(..))),
+    )
+}
+
+#[test]
+fn files_changing_fast_start_one_more_scan_and_never_one_each() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+
+    // The first signal starts a listing and a read of the index.
+    let first = produced(pothi.update(Message::FilesChanged));
+    assert_eq!(scans_among(&first), (1, 1));
+    // More files change while those run, as during an import: nothing
+    // more starts.
+    fs::write(folder.path().join("late.md"), "").unwrap();
+    for _ in 0..5 {
+        let during = produced(pothi.update(Message::FilesChanged));
+        assert_eq!(scans_among(&during), (0, 0));
+    }
+
+    // Each job ends and runs once more, for all five signals together.
+    let mut following = Vec::new();
+    for message in first {
+        following.extend(produced(pothi.update(message)));
+    }
+    assert_eq!(scans_among(&following), (1, 1));
+    let mut after = Vec::new();
+    for message in following {
+        after.extend(produced(pothi.update(message)));
+    }
+    assert_eq!(scans_among(&after), (0, 0));
+    assert!(listed_paths(&pothi).contains(&"late.md".to_owned()));
+    assert!(
+        pothi
+            .index
+            .resolve("late", &VaultPath::new("plan.md").unwrap())
+            .is_some()
+    );
 }
 
 #[test]
@@ -984,19 +1047,37 @@ fn a_followed_link_opens_its_note_once_the_vault_is_indexed() {
 }
 
 #[test]
-fn an_index_from_an_older_scan_is_dropped() {
+fn an_index_read_for_a_vault_since_closed_is_dropped() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
-    let older = pothi.explorer.start_scan();
-    let _newer = pothi.explorer.start_scan();
+    let run = pothi.indexing.request().expect("a read to start");
+    pothi.forget_vault();
     let stale = Arc::new(Index::new([(VaultPath::new("stale.md").unwrap(), "")]));
-    send(&mut pothi, Message::Indexed(older, Some(stale)));
+    send(&mut pothi, Message::Indexed(run, Some(stale)));
     assert_eq!(
         pothi
             .index
             .resolve("stale", &VaultPath::new("plan.md").unwrap()),
         None
     );
+}
+
+#[test]
+fn an_index_read_while_the_vault_changed_is_taken_in_and_read_once_more() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let plan = VaultPath::new("plan.md").unwrap();
+    let run = pothi.indexing.request().expect("a read to start");
+    assert_eq!(pothi.indexing.request(), None);
+    let early = Arc::new(Index::new([(VaultPath::new("early.md").unwrap(), "")]));
+
+    let following = pothi.update(Message::Indexed(run, Some(early)));
+
+    // What it read is used until the read that follows arrives.
+    assert!(pothi.index.resolve("early", &plan).is_some());
+    drive(&mut pothi, following);
+    assert_eq!(pothi.index.resolve("early", &plan), None);
+    assert!(pothi.index.resolve("old", &plan).is_some());
 }
 
 #[test]

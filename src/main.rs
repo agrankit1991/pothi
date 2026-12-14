@@ -39,6 +39,7 @@ mod quick_switcher;
 mod recent_notes;
 mod secret_text;
 mod session;
+mod single_flight;
 mod state_file;
 mod version_history;
 mod version_time;

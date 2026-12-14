@@ -5,13 +5,19 @@
 //! waiting for.
 
 use crate::file_change::FileChange;
+use crate::single_flight::{FlightTicket, SingleFlight};
 use pothi_vault::{Entry, EntryKind, Tree, VaultPath};
 use std::collections::BTreeSet;
 use std::mem;
 
-/// Names one scan of the vault, so only the newest listing is taken in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ScanTicket(u64);
+/// What became of a scan's listing, and the scan to start after it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Scanned {
+    /// Whether the listing was taken in, or the failure to show the user.
+    pub(crate) outcome: Result<bool, String>,
+    /// The scan to start now: the vault changed while this one ran.
+    pub(crate) next: Option<FlightTicket>,
+}
 
 /// A folder the user clicked, and the note open at the time. The folder
 /// stays selected only while that note stays open: opening another note
@@ -28,8 +34,8 @@ pub(crate) struct Explorer {
     tree: Tree,
     expanded: BTreeSet<VaultPath>,
     selection: Option<FolderSelection>,
-    /// The newest scan asked for; listings from older scans are dropped.
-    last_scan: u64,
+    /// The scan under way, one at a time however often the vault changes.
+    scans: SingleFlight,
 }
 
 impl Explorer {
@@ -140,40 +146,48 @@ impl Explorer {
         }
     }
 
-    /// Whether `ticket` names the newest scan, so work started with it (an
-    /// index read alongside the listing) still applies.
-    pub(crate) fn is_newest(&self, ticket: ScanTicket) -> bool {
-        ticket == ScanTicket(self.last_scan)
+    /// Asks for the vault to be listed again, after a change to its files.
+    /// `Some` is the scan to start now. `None` says a scan is under way:
+    /// its listing is dropped when it arrives, and the scan that answers
+    /// this request starts then (see [`scanned`](Self::scanned)).
+    pub(crate) fn request_scan(&mut self) -> Option<FlightTicket> {
+        self.scans.request()
     }
 
-    /// Starts listing the vault again; the listing to take in is the one
-    /// this ticket names.
-    pub(crate) fn start_scan(&mut self) -> ScanTicket {
-        self.last_scan += 1;
-        ScanTicket(self.last_scan)
-    }
-
-    /// Takes in a scan's `listing` if it answers the newest scan. A listing
-    /// overtaken by a later scan is dropped, failed or not, since it may
-    /// miss a change made since. A selected folder missing from the listing
-    /// is no longer selected.
+    /// Takes in the `listing` of the scan `ticket` names, and says which
+    /// scan to start next. A listing is dropped, failed or not, when the
+    /// vault was asked to be listed again while its scan ran, since it may
+    /// miss that change, and when its scan was given up. A selected folder
+    /// missing from a listing taken in is no longer selected.
     ///
-    /// # Errors
-    ///
-    /// The newest scan's failure, for the user; the tree stays as it was.
+    /// A failure in the outcome is for the user; the tree stays as it was.
     pub(crate) fn scanned(
         &mut self,
-        ticket: ScanTicket,
+        ticket: FlightTicket,
         listing: Result<Tree, String>,
-    ) -> Result<bool, String> {
-        if !self.is_newest(ticket) {
-            return Ok(false);
+    ) -> Scanned {
+        let Some(landing) = self.scans.landed(ticket) else {
+            return Scanned {
+                outcome: Ok(false),
+                next: None,
+            };
+        };
+        let outcome = if landing.is_overtaken {
+            Ok(false)
+        } else {
+            listing.map(|tree| {
+                self.tree = tree;
+                // A folder deleted outside Pothi can no longer take new
+                // entries.
+                self.selection
+                    .take_if(|selection| self.tree.kind_of(&selection.folder).is_none());
+                true
+            })
+        };
+        Scanned {
+            outcome,
+            next: landing.next,
         }
-        self.tree = listing?;
-        // A folder deleted outside Pothi can no longer take new entries.
-        self.selection
-            .take_if(|selection| self.tree.kind_of(&selection.folder).is_none());
-        Ok(true)
     }
 
     /// Starts over with another vault's `tree`, every folder closed and none
@@ -182,7 +196,7 @@ impl Explorer {
         self.tree = tree;
         self.expanded.clear();
         self.selection = None;
-        self.last_scan += 1;
+        self.scans.abandon();
     }
 }
 

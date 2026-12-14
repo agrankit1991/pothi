@@ -446,3 +446,29 @@ fn a_folder_of_many_entries_is_listed_whole_whichever_were_told_before() {
     }
     assert_eq!(names(&layout, root), expected);
 }
+
+#[test]
+fn an_entry_told_twice_is_one_entry_and_another_with_its_name_is_left_out() {
+    let (folder, layout) = layout();
+    let place = store(&layout, folder.path(), "Plan.md", b"the plan");
+    let other = folder.path().join(random_name().unwrap());
+    fs::write(&other, layout.stored("Plan.md", b"another plan").unwrap()).unwrap();
+    let found = |path: &Path| {
+        let kind = fs::symlink_metadata(path).unwrap().file_type();
+        let disk = file_name(path).to_owned();
+        Found::at(folder.path(), disk, kind, &Names::default()).unwrap()
+    };
+    let mut names = Names::default();
+
+    // A listing and a lookup running together both tell the same entry.
+    assert!(names.take(&found(&place), "Plan.md"));
+    assert!(names.take(&found(&place), "Plan.md"));
+    assert_eq!(names.told.len(), 1);
+    assert_eq!(
+        names.by_name.get("Plan.md").map(String::as_str),
+        Some(file_name(&place))
+    );
+
+    assert!(!names.take(&found(&other), "Plan.md"));
+    assert_eq!(names.told.len(), 1);
+}

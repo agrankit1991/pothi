@@ -105,34 +105,80 @@ fn created_and_moved_entries_show() {
 }
 
 #[test]
-fn only_the_newest_scan_is_taken_in() {
+fn a_scan_with_nothing_asked_since_is_taken_in() {
     let mut explorer = explorer();
-    let older = explorer.start_scan();
-    let newer = explorer.start_scan();
+    let scan = explorer.request_scan().expect("a scan to start");
     let fresh = tree(&[("fresh.md", EntryKind::Note)]);
-    assert_eq!(
-        explorer.scanned(older, Ok(tree(&[("stale.md", EntryKind::Note)]))),
-        Ok(false)
-    );
-    assert_eq!(explorer.scanned(newer, Ok(fresh.clone())), Ok(true));
-    assert_eq!(explorer.tree(), &fresh);
 
-    // Opening another vault drops scans of the previous one.
-    let before = explorer.start_scan();
-    explorer.reset(Tree::default());
-    assert_eq!(explorer.scanned(before, Ok(fresh)), Ok(false));
-    assert_eq!(explorer.tree(), &Tree::default());
+    assert_eq!(
+        explorer.scanned(scan, Ok(fresh.clone())),
+        Scanned {
+            outcome: Ok(true),
+            next: None
+        }
+    );
+    assert_eq!(explorer.tree(), &fresh);
 }
 
 #[test]
-fn only_the_newest_scan_reports_its_failure() {
+fn a_scan_overtaken_by_a_change_is_dropped_and_one_more_follows() {
     let mut explorer = explorer();
-    let older = explorer.start_scan();
-    let newer = explorer.start_scan();
-    assert_eq!(explorer.scanned(older, Err("stale".into())), Ok(false));
+    let overtaken = explorer.request_scan().expect("a scan to start");
+    // Changes while it runs start nothing more.
+    assert_eq!(explorer.request_scan(), None);
+    assert_eq!(explorer.request_scan(), None);
+
+    let scanned = explorer.scanned(overtaken, Ok(tree(&[("stale.md", EntryKind::Note)])));
+
+    // Its listing may miss those changes, so the tree waits for the next.
+    assert_eq!(scanned.outcome, Ok(false));
+    assert_eq!(shown(&explorer), ["projects", "plan.md"]);
+    let following = scanned.next.expect("one more scan");
+    let fresh = tree(&[("fresh.md", EntryKind::Note)]);
     assert_eq!(
-        explorer.scanned(newer, Err("unreadable".into())),
-        Err("unreadable".into())
+        explorer.scanned(following, Ok(fresh.clone())),
+        Scanned {
+            outcome: Ok(true),
+            next: None
+        }
+    );
+    assert_eq!(explorer.tree(), &fresh);
+}
+
+#[test]
+fn a_scan_of_a_vault_since_closed_is_dropped() {
+    let mut explorer = explorer();
+    let before = explorer.request_scan().expect("a scan to start");
+
+    explorer.reset(Tree::default());
+
+    assert_eq!(
+        explorer.scanned(before, Ok(tree(&[("old.md", EntryKind::Note)]))),
+        Scanned {
+            outcome: Ok(false),
+            next: None
+        }
+    );
+    assert_eq!(explorer.tree(), &Tree::default());
+    // The vault opened since is scanned at once.
+    assert!(explorer.request_scan().is_some());
+}
+
+#[test]
+fn only_a_scan_that_is_taken_in_reports_its_failure() {
+    let mut explorer = explorer();
+    let overtaken = explorer.request_scan().expect("a scan to start");
+    assert_eq!(explorer.request_scan(), None);
+    let scanned = explorer.scanned(overtaken, Err("stale".into()));
+    assert_eq!(scanned.outcome, Ok(false));
+
+    let following = scanned.next.expect("one more scan");
+    assert_eq!(
+        explorer.scanned(following, Err("unreadable".into())),
+        Scanned {
+            outcome: Err("unreadable".into()),
+            next: None
+        }
     );
     assert_eq!(shown(&explorer), ["projects", "plan.md"]);
 }
@@ -212,25 +258,14 @@ fn a_selected_folder_gone_from_a_scan_is_no_longer_selected() {
     let mut explorer = explorer();
     let listing = || tree(&[("projects", EntryKind::Folder)]);
     explorer.select(&folder("projects"), None);
-    let ticket = explorer.start_scan();
-    assert_eq!(explorer.scanned(ticket, Ok(listing())), Ok(true));
+    let scan = explorer.request_scan().expect("a scan to start");
+    assert_eq!(explorer.scanned(scan, Ok(listing())).outcome, Ok(true));
     assert_eq!(explorer.working_folder(None), Some(path("projects")));
 
     explorer.select(&folder("projects/archive"), None);
-    let ticket = explorer.start_scan();
-    assert_eq!(explorer.scanned(ticket, Ok(listing())), Ok(true));
+    let scan = explorer.request_scan().expect("a scan to start");
+    assert_eq!(explorer.scanned(scan, Ok(listing())).outcome, Ok(true));
     assert_eq!(explorer.working_folder(None), None);
-}
-
-#[test]
-fn only_the_newest_scans_ticket_is_newest() {
-    let mut explorer = explorer();
-    let older = explorer.start_scan();
-    let newer = explorer.start_scan();
-    assert!(!explorer.is_newest(older));
-    assert!(explorer.is_newest(newer));
-    explorer.reset(Tree::default());
-    assert!(!explorer.is_newest(newer));
 }
 
 #[test]
