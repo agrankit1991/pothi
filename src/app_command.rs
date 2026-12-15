@@ -49,11 +49,19 @@ pub(crate) enum AppCommand {
     Quit,
     /// Shows or hides the settings screen (D73).
     OpenSettings,
+    /// Shows the bar that looks for text in the open note (D77).
+    FindInNote,
+    /// Shows that bar with its row for the text to put in (D77).
+    ReplaceInNote,
+    /// Goes to the next place the open note holds the text looked for.
+    FindNext,
+    /// Goes to the place before.
+    FindPrevious,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 18] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -72,6 +80,10 @@ impl AppCommand {
         Self::ShowAbout,
         Self::Quit,
         Self::OpenSettings,
+        Self::FindInNote,
+        Self::ReplaceInNote,
+        Self::FindNext,
+        Self::FindPrevious,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -95,7 +107,20 @@ impl AppCommand {
             Self::ShowAbout => "app.about",
             Self::Quit => "app.quit",
             Self::OpenSettings => "settings.open",
+            Self::FindInNote => "note.find",
+            Self::ReplaceInNote => "note.replace",
+            Self::FindNext => "note.find-next",
+            Self::FindPrevious => "note.find-previous",
         }
+    }
+
+    /// Whether the command belongs to the search in the open note, whose
+    /// shortcuts run even from the search bar's fields.
+    pub(crate) fn searches_note(self) -> bool {
+        matches!(
+            self,
+            Self::FindInNote | Self::ReplaceInNote | Self::FindNext | Self::FindPrevious
+        )
     }
 
     /// The command a keymap names by `id`.

@@ -115,6 +115,12 @@ image = { version = "0.25.10", default-features = false, features = [
     "webp",
     "bmp",
 ] }
+# Finds what a search looks for (D77): text as typed, whole words and
+# patterns the user types, all in time that grows with the text alone, so
+# no pattern hangs a search. By the Rust project, MIT OR Apache-2.0.
+# Already in the tree through locale_config (i18n-embed's desktop
+# requester), so this adds no crate.
+regex = "1.13"
 # Names when each version of a note was kept (D53) in the computer's time
 # zone. Already in the tree, with the system time zone, through libcosmic
 # and the trash crate.

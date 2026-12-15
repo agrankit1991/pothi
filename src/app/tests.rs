@@ -1765,6 +1765,10 @@ fn every_app_command_has_its_message() {
             "Window(ShowAbout(true))",
             "CloseRequested",
             "Window(ShowSettings(true))",
+            "Search(Show { replaces: false })",
+            "Search(Show { replaces: true })",
+            "Search(Step(Next))",
+            "Search(Step(Previous))",
         ]
     );
 }
@@ -1849,10 +1853,13 @@ fn the_file_tree_is_headed_by_its_vaults_name_and_its_buttons() {
     assert_eq!(listed(&pothi).len(), 3);
     let messages = click_button(pothi.tree_buttons(), 2);
     assert!(
-        matches!(messages.as_slice(), [Message::CollapseFolders]),
+        matches!(
+            messages.as_slice(),
+            [Message::Window(WindowEvent::CollapseFolders)]
+        ),
         "{messages:?}"
     );
-    send(&mut pothi, Message::CollapseFolders);
+    send(&mut pothi, Message::Window(WindowEvent::CollapseFolders));
     assert_eq!(listed(&pothi), [("projects".into(), 0), ("plan".into(), 0)]);
     assert!(click_button(pothi.tree_buttons(), 2).is_empty());
 }
@@ -5290,4 +5297,423 @@ fn an_export_ends_with_its_vault_and_nothing_is_planned_without_one() {
     assert!(!pothi.export.is_active());
     send(&mut pothi, export_event(ExportEvent::Confirm));
     assert!(!outside.join("notes-encrypted-exported").exists());
+}
+
+/// Pothi with a note open that holds "two" in three places, one of them
+/// with a capital.
+fn searched_note() -> (TempDir, Pothi) {
+    let folder = TempDir::new().unwrap();
+    let note = folder.path().join("words.md");
+    fs::write(&note, "one two\ntwo one\n\nTwo").unwrap();
+    let pothi = start(Some(note));
+    (folder, pothi)
+}
+
+/// Sends `event` to the search in the open note.
+fn search(pothi: &mut Pothi, event: SearchEvent) {
+    send(pothi, Message::Search(event));
+}
+
+/// Where the open note's selection lies, as its line and bytes.
+fn selected(pothi: &Pothi) -> Option<(usize, usize, usize)> {
+    let (start, end) = pothi.session.document().selection()?;
+    assert_eq!(start.line, end.line);
+    Some((start.line, start.byte, end.byte))
+}
+
+/// What the search bar tells at place `place` of `count`. Fluent wraps
+/// each number in isolation marks.
+fn tally_at(place: usize, count: usize) -> String {
+    format!("\u{2068}{place}\u{2069} of \u{2068}{count}\u{2069}")
+}
+
+/// A press of F3 with `modifiers` held, as no widget took it.
+fn f3(modifiers: Modifiers) -> Message {
+    chord(Key::Named(key::Named::F3), key::Code::F3, modifiers)
+}
+
+/// A key press some widget took while the search bar shows.
+fn taken(key: Key, code: key::Code, modifiers: Modifiers) -> Message {
+    match chord(key, code, modifiers) {
+        Message::Key(press) => Message::Search(SearchEvent::Key(press)),
+        _ => unreachable!("chord makes key messages"),
+    }
+}
+
+/// What the search bar's parts publish when pressed one after another
+/// along the row at height `y`, each message once.
+fn pressed_along(pothi: &Pothi, y: f32) -> Vec<String> {
+    let mut published = Vec::new();
+    for step in 0..100_u16 {
+        let mut ui = simulator(pothi.search_bar());
+        press_at(&mut ui, Point::new(4.0 + 8.0 * f32::from(step), y));
+        for message in ui.into_messages() {
+            let message = format!("{message:?}");
+            if published.last() != Some(&message) {
+                published.push(message);
+            }
+        }
+    }
+    published
+}
+
+/// The height at which `text` shows in the search bar.
+fn bar_row_of(pothi: &Pothi, text: &str) -> f32 {
+    let mut ui = simulator(pothi.search_bar());
+    text_at(&mut ui, text)
+        .unwrap_or_else(|| panic!("the bar shows {text}"))
+        .center()
+        .y
+}
+
+#[test]
+fn ctrl_f_shows_the_search_bar_and_typing_selects_the_first_place() {
+    let (_folder, mut pothi) = searched_note();
+    assert!(!pothi.search.is_shown());
+    send(&mut pothi, ctrl("f", key::Code::KeyF));
+    assert!(pothi.search.is_shown());
+    assert!(!pothi.search.replaces());
+    assert_eq!(selected(&pothi), None);
+
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    assert_eq!(pothi.search.marks().len(), 3);
+    let mut ui = simulator(pothi.view());
+    assert!(text_at(&mut ui, &tally_at(1, 3)).is_some());
+    drop(ui);
+    // Selecting is no change to the note.
+    assert!(!pothi.session.is_dirty());
+
+    // The bar's field lets Escape through, which closes the bar.
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(!pothi.search.is_shown());
+    assert_eq!(pothi.search.query(), "two");
+    let mut ui = simulator(pothi.view());
+    assert!(text_at(&mut ui, &tally_at(1, 3)).is_none());
+}
+
+#[test]
+fn text_the_note_lacks_says_so_and_moves_nothing() {
+    let (_folder, mut pothi) = searched_note();
+    search(&mut pothi, SearchEvent::Show { replaces: true });
+    search(&mut pothi, SearchEvent::Query("three".into()));
+    assert_eq!(selected(&pothi), None);
+    let mut ui = simulator(pothi.view());
+    assert!(text_at(&mut ui, "No results").is_some());
+    drop(ui);
+    search(&mut pothi, SearchEvent::Step(Step::Next));
+    search(&mut pothi, SearchEvent::Replace);
+    search(&mut pothi, SearchEvent::ReplaceAll);
+    assert_eq!(selected(&pothi), None);
+    assert!(!pothi.session.is_dirty());
+    // Nothing to step to, replace or replace all: those parts are off.
+    let row = bar_row_of(&pothi, "No results");
+    assert_eq!(
+        pressed_along(&pothi, row),
+        [
+            "Search(ToggleReplaces)",
+            "Search(Toggle(Case))",
+            "Search(Toggle(WholeWords))",
+            "Search(Toggle(Pattern))",
+            "Search(Close)"
+        ]
+    );
+    let row = bar_row_of(&pothi, "Replace all");
+    assert_eq!(pressed_along(&pothi, row), Vec::<String>::new());
+}
+
+#[test]
+fn f3_steps_through_the_places_and_with_shift_steps_back() {
+    let (_folder, mut pothi) = searched_note();
+    // With nothing looked for yet, the key asks for the text.
+    send(&mut pothi, f3(Modifiers::empty()));
+    assert!(pothi.search.is_shown());
+    assert_eq!(selected(&pothi), None);
+
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    send(&mut pothi, f3(Modifiers::empty()));
+    assert_eq!(selected(&pothi), Some((1, 0, 3)));
+    send(&mut pothi, f3(Modifiers::empty()));
+    assert_eq!(selected(&pothi), Some((3, 0, 3)));
+    send(&mut pothi, f3(Modifiers::empty()));
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    send(&mut pothi, f3(Modifiers::SHIFT));
+    assert_eq!(selected(&pothi), Some((3, 0, 3)));
+
+    // The keys go on with the text looked for once the bar is closed.
+    search(&mut pothi, SearchEvent::Close);
+    assert!(!pothi.search.is_shown());
+    send(&mut pothi, f3(Modifiers::empty()));
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    assert!(!pothi.search.is_shown());
+}
+
+#[test]
+fn the_case_of_letters_counts_once_its_switch_is_on() {
+    let (_folder, mut pothi) = searched_note();
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    search(&mut pothi, SearchEvent::Query("Two".into()));
+    assert_eq!(pothi.search.marks().len(), 3);
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    search(&mut pothi, SearchEvent::Toggle(MatchSwitch::Case));
+    assert!(pothi.search.matching().has(MatchSwitch::Case));
+    assert_eq!(pothi.search.marks().len(), 1);
+    assert_eq!(selected(&pothi), Some((3, 0, 3)));
+}
+
+#[test]
+fn whole_words_and_patterns_have_switches_and_a_bad_pattern_is_told() {
+    let (_folder, mut pothi) = searched_note();
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    search(&mut pothi, SearchEvent::Query("t".into()));
+    assert_eq!(pothi.search.marks().len(), 3);
+    search(&mut pothi, SearchEvent::Toggle(MatchSwitch::WholeWords));
+    assert_eq!(pothi.search.marks().len(), 0);
+    search(&mut pothi, SearchEvent::Toggle(MatchSwitch::WholeWords));
+
+    search(&mut pothi, SearchEvent::Toggle(MatchSwitch::Pattern));
+    search(&mut pothi, SearchEvent::Query("^t.o".into()));
+    assert_eq!(selected(&pothi), Some((1, 0, 3)));
+    assert_eq!(pothi.search.marks().len(), 2);
+
+    search(&mut pothi, SearchEvent::Query("(".into()));
+    assert_eq!(pothi.search.marks().len(), 0);
+    bar_row_of(&pothi, "Not a valid pattern");
+}
+
+#[test]
+fn keys_the_bars_fields_take_still_run_the_searchs_shortcuts() {
+    let (_folder, mut pothi) = searched_note();
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    let g = || Key::Character("g".into());
+    send(&mut pothi, taken(g(), key::Code::KeyG, Modifiers::CTRL));
+    assert_eq!(selected(&pothi), Some((1, 0, 3)));
+    send(
+        &mut pothi,
+        taken(g(), key::Code::KeyG, Modifiers::CTRL | Modifiers::SHIFT),
+    );
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    send(
+        &mut pothi,
+        taken(Key::Character("h".into()), key::Code::KeyH, Modifiers::CTRL),
+    );
+    assert!(pothi.search.replaces());
+
+    // Every other key stays the field's: no other shortcut runs.
+    send(
+        &mut pothi,
+        taken(Key::Character("o".into()), key::Code::KeyO, Modifiers::CTRL),
+    );
+    assert!(pothi.switcher.is_none());
+    send(
+        &mut pothi,
+        taken(
+            Key::Character("x".into()),
+            key::Code::KeyX,
+            Modifiers::empty(),
+        ),
+    );
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    send(
+        &mut pothi,
+        Message::Search(SearchEvent::Key(keyboard::Event::ModifiersChanged(
+            Modifiers::CTRL,
+        ))),
+    );
+    assert!(pothi.search.is_shown());
+
+    // Escape that the note took closes the bar too.
+    send(
+        &mut pothi,
+        taken(
+            Key::Named(key::Named::Escape),
+            key::Code::Escape,
+            Modifiers::empty(),
+        ),
+    );
+    assert!(!pothi.search.is_shown());
+}
+
+#[test]
+fn a_dialog_keeps_the_keyboard_from_the_search() {
+    let (_folder, mut pothi) = searched_note();
+    send(&mut pothi, Message::NewNote);
+    assert!(pothi.form.is_some());
+    send(&mut pothi, ctrl("f", key::Code::KeyF));
+    assert!(!pothi.search.is_shown());
+
+    send(&mut pothi, Message::FormCancel);
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    send(&mut pothi, Message::NewNote);
+    send(
+        &mut pothi,
+        taken(Key::Character("g".into()), key::Code::KeyG, Modifiers::CTRL),
+    );
+    assert_eq!(selected(&pothi), Some((0, 4, 7)));
+    // Escape closes the dialog first, then the bar.
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.form.is_none());
+    assert!(pothi.search.is_shown());
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(!pothi.search.is_shown());
+}
+
+#[test]
+fn replacing_writes_the_text_in_and_undoes_in_one_step() {
+    let (_folder, mut pothi) = searched_note();
+    send(&mut pothi, ctrl("h", key::Code::KeyH));
+    assert!(pothi.search.is_shown());
+    assert!(pothi.search.replaces());
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    search(&mut pothi, SearchEvent::Replacement("2".into()));
+    assert_eq!(pothi.search.replacement(), "2");
+
+    search(&mut pothi, SearchEvent::Replace);
+    assert_eq!(pothi.session.document().text(), "one 2\ntwo one\n\nTwo");
+    assert_eq!(selected(&pothi), Some((1, 0, 3)));
+    assert!(pothi.session.is_dirty());
+
+    // From a caret on no place, Replace only goes to the next one.
+    send(
+        &mut pothi,
+        Message::Edit(Action::MoveTo {
+            position: Position::new(0, 0),
+            select: false,
+        }),
+    );
+    search(&mut pothi, SearchEvent::Replace);
+    assert_eq!(pothi.session.document().text(), "one 2\ntwo one\n\nTwo");
+    assert_eq!(selected(&pothi), Some((1, 0, 3)));
+
+    search(&mut pothi, SearchEvent::ReplaceAll);
+    assert_eq!(pothi.session.document().text(), "one 2\n2 one\n\n2");
+    assert_eq!(pothi.search.marks().len(), 0);
+    send(&mut pothi, Message::Edit(Action::Undo));
+    assert_eq!(pothi.session.document().text(), "one 2\ntwo one\n\nTwo");
+    assert_eq!(pothi.search.marks().len(), 2);
+}
+
+#[test]
+fn the_search_bars_parts_publish_what_they_do() {
+    let (_folder, mut pothi) = searched_note();
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    let row = bar_row_of(&pothi, &tally_at(1, 3));
+    assert_eq!(
+        pressed_along(&pothi, row),
+        [
+            "Search(ToggleReplaces)",
+            "Search(Toggle(Case))",
+            "Search(Toggle(WholeWords))",
+            "Search(Toggle(Pattern))",
+            "Search(Step(Previous))",
+            "Search(Step(Next))",
+            "Search(Close)"
+        ]
+    );
+
+    search(&mut pothi, SearchEvent::ToggleReplaces);
+    assert!(pothi.search.replaces());
+    let row = bar_row_of(&pothi, "Replace all");
+    assert_eq!(
+        pressed_along(&pothi, row),
+        ["Search(Replace)", "Search(ReplaceAll)"]
+    );
+    search(&mut pothi, SearchEvent::ToggleReplaces);
+    assert!(!pothi.search.replaces());
+}
+
+#[test]
+fn the_bars_fields_publish_what_is_typed_and_their_keys() {
+    let (_folder, mut pothi) = searched_note();
+    search(&mut pothi, SearchEvent::Show { replaces: true });
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    let published = |row: f32| {
+        let mut ui = simulator(pothi.search_bar());
+        press_at(&mut ui, Point::new(200.0, row));
+        ui.typewrite("x");
+        ui.simulate([named_key(key::Named::Enter), named_key(key::Named::Tab)]);
+        ui.into_messages()
+            .map(|message| format!("{message:?}"))
+            .collect::<Vec<_>>()
+    };
+    let typed = published(bar_row_of(&pothi, &tally_at(1, 3)));
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert!(typed[0].starts_with("Search(Query("), "{typed:?}");
+    assert_eq!(typed[1..], ["Search(Step(Next))", "Search(Tab(Query))"]);
+
+    let typed = published(bar_row_of(&pothi, "Replace all"));
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert!(typed[0].starts_with("Search(Replacement("), "{typed:?}");
+    assert_eq!(typed[1..], ["Search(Replace)", "Search(Tab(Replacement))"]);
+
+    // Tab leads from one field to the other; the tasks only move focus.
+    search(&mut pothi, SearchEvent::Tab(SearchField::Query));
+    search(&mut pothi, SearchEvent::Tab(SearchField::Replacement));
+    search(&mut pothi, SearchEvent::ToggleReplaces);
+    search(&mut pothi, SearchEvent::Tab(SearchField::Query));
+    assert!(pothi.search.is_shown());
+}
+
+#[test]
+fn keys_widgets_took_are_listened_to_only_while_the_bar_shows() {
+    let press = |named| match named_key(named) {
+        Event::Keyboard(press) => press,
+        _ => unreachable!("named_key makes key events"),
+    };
+    let window = window::Id::unique();
+    let taken = taken_key(
+        Event::Keyboard(press(key::Named::Escape)),
+        event::Status::Captured,
+        window,
+    );
+    assert!(
+        matches!(
+            taken,
+            Some(Message::Search(SearchEvent::Key(
+                keyboard::Event::KeyPressed { .. }
+            )))
+        ),
+        "{taken:?}"
+    );
+    let ignored = taken_key(
+        Event::Keyboard(press(key::Named::Escape)),
+        event::Status::Ignored,
+        window,
+    );
+    assert!(ignored.is_none(), "{ignored:?}");
+    let other = taken_key(
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        event::Status::Captured,
+        window,
+    );
+    assert!(other.is_none(), "{other:?}");
+
+    // The app builds its subscriptions with and without the bar.
+    let (_folder, mut pothi) = searched_note();
+    drop(pothi.subscription());
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    drop(pothi.subscription());
+}
+
+#[test]
+fn another_note_is_searched_for_the_same_text() {
+    let folder = TempDir::new().unwrap();
+    fs::write(folder.path().join("a.md"), "two here").unwrap();
+    fs::write(folder.path().join("b.md"), "none\nand two, two").unwrap();
+    let mut pothi = start(Some(folder.path().join("a.md")));
+    search(&mut pothi, SearchEvent::Show { replaces: false });
+    search(&mut pothi, SearchEvent::Query("two".into()));
+    assert_eq!(pothi.search.marks().len(), 1);
+    select(&mut pothi, "b");
+    assert_eq!(open_note(&pothi), Some("b.md"));
+    assert_eq!(pothi.search.marks().len(), 2);
+    send(&mut pothi, f3(Modifiers::empty()));
+    assert_eq!(selected(&pothi), Some((1, 4, 7)));
 }

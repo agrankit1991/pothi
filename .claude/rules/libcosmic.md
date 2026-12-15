@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-15 (the menu bar, the settings widgets and the drawer's footer, and text cut with an ellipsis).
+> - **Last updated:** 2026-12-15 (the menu bar, the settings widgets and the drawer's footer, text cut with an ellipsis, and the keys a text input takes).
 
 ## Dependency
 
@@ -78,6 +78,7 @@ paths:
 - Lists in COSMIC style: `widget::list::list_column().add(..)` takes elements or `list::button(content).on_press(..)` rows.
 - **Password fields:** `text_input::secure_input(placeholder, value, on_visible_toggle: Option<Message>, hidden: bool)` draws dots while `hidden` and an eye button that publishes the toggle; the app keeps the flag. The field keeps its own copy of the text, which Pothi cannot wipe. Checked 2026-12-14.
 - **The desktop portal refuses a process marked not dumpable** (`PR_SET_DUMPABLE` 0): the kernel hands such a process's `/proc/<pid>` to root, the portal can't open `/proc/<pid>/root` to identify its caller, and the call fails with `AccessDenied`. A caller the portal has already served on the same connection keeps being served. Pothi lifts the mark for the length of each portal call (`src/private_memory.rs`). Checked with a probe against xdg-desktop-portal 1.22.1, 2026-12-14.
+- **A focused text input takes every key press but Escape, Tab, Up and Down.** It captures the rest, shortcuts and function keys included, so `keyboard::listen()` never sees them; on Escape it unfocuses and lets the key through (to `on_escape`); on Tab it publishes `on_tab` when one is set; Enter publishes `on_submit` whatever modifiers are held. Typed and pasted text loses its control characters, line breaks and tabs included. A feature whose shortcuts must run while its field has the keyboard reads the presses widgets took, `event::listen_with` with status `Captured`, as the search bar does (`taken_key`, D77); Pothi's editor takes Escape too (it unfocuses), so Escape pressed in the note arrives the same way. `widget::search_input(placeholder, value)` is a text input with a search icon. Read in `src/widget/text_input/input.rs`, 2026-12-15.
 - `text_input::focus(id)` and `text_input::select_all(id)` are tasks; give the field `.id(widget::Id::new(..))`. `widget::dropdown(labels, selected_index, on_selected)` takes owned labels as a `Vec<String>`.
 - Navigation bar: `nav_model()` returning `Some` shows it. `nav_bar::Model::insert()` chains `.text()`, `.icon(icon::from_name(..))`, `.indent(u16)`, `.data(T)` and `.activate()`; read back with `data::<T>(id)`, `iter()`, `active()`, `text(id)`, `indent(id)`.
 - Blocking work (disk): `cosmic::iced::runtime::task::blocking(|mut sender| ...)` runs on its own thread; `.map(cosmic::Action::App)` makes it an app task. Async work: `cosmic::task::future(async { .. })`.

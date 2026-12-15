@@ -111,11 +111,17 @@ fn file(state: MenuState) -> Vec<MenuEntry<Command>> {
     ]
 }
 
-/// The Edit menu: undo and redo, then the editor's menu.
+/// The Edit menu: undo and redo, the search in the open note, then the
+/// editor's menu.
 fn edit(document: &Document) -> Vec<MenuEntry<Command>> {
     let mut entries = vec![
         editor(fl!("undo"), EditorCommand::Undo, document.can_undo()),
         editor(fl!("redo"), EditorCommand::Redo, document.can_redo()),
+        MenuEntry::Divider,
+        app(fl!("find-in-note-menu"), AppCommand::FindInNote, true),
+        app(fl!("replace-in-note-menu"), AppCommand::ReplaceInNote, true),
+        app(fl!("find-next"), AppCommand::FindNext, true),
+        app(fl!("find-previous"), AppCommand::FindPrevious, true),
         MenuEntry::Divider,
     ];
     entries.extend(

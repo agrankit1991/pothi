@@ -37,6 +37,10 @@ fn app(command: AppCommand) -> String {
         AppCommand::ShowAbout => fl!("about"),
         AppCommand::Quit => fl!("quit"),
         AppCommand::OpenSettings => fl!("command-open-settings"),
+        AppCommand::FindInNote => fl!("find-in-note"),
+        AppCommand::ReplaceInNote => fl!("replace-in-note"),
+        AppCommand::FindNext => fl!("find-next"),
+        AppCommand::FindPrevious => fl!("find-previous"),
     }
 }
 

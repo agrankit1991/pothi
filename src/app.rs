@@ -34,6 +34,7 @@ use crate::navigation_history::Direction;
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
 use crate::note_outline::NoteOutline;
+use crate::note_search::{NoteSearch, Step, Tally};
 use crate::note_status::NoteStatus;
 use crate::password_form::{self, Field, PasswordForm, Submission};
 use crate::press_sensor::press_sensor;
@@ -46,6 +47,7 @@ use crate::settings_screen::{
 };
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
+use crate::text_query::MatchSwitch;
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
@@ -292,6 +294,8 @@ pub(crate) struct Pothi {
     switcher: Option<QuickSwitcher>,
     /// The notes offered while a link is typed in the open note.
     links: LinkSuggestions,
+    /// The search in the open note, whose bar shows over the note (D77).
+    search: NoteSearch,
     /// Which shortcut runs which command (D43).
     keymap: Keymap,
     /// The keymap's shortcuts as the editor answers them.
@@ -402,6 +406,8 @@ pub(crate) enum WindowEvent {
     Run(Command),
     /// Shows or hides the file tree.
     ToggleFileTree,
+    /// Closes every folder of the file tree.
+    CollapseFolders,
     /// Shows or closes the dialog that says what Pothi is.
     ShowAbout(bool),
     /// Shows the settings screen in the Context panel's place, or closes
@@ -522,6 +528,47 @@ pub(crate) enum HistoryEvent {
     Restore,
 }
 
+/// What happens to the search in the open note (D77).
+#[derive(Debug, Clone)]
+pub(crate) enum SearchEvent {
+    /// Show the bar over the note, its field focused.
+    Show {
+        /// Whether the row for the text to put in shows too.
+        replaces: bool,
+    },
+    /// The user typed the text to look for.
+    Query(String),
+    /// The user typed the text to put in.
+    Replacement(String),
+    /// The user pressed a switch beside the field for the text looked
+    /// for: the case of letters, whole words, or patterns.
+    Toggle(MatchSwitch),
+    /// The user asked for the row for the text to put in, or to hide it.
+    ToggleReplaces,
+    /// Go to the next or the previous place found.
+    Step(Step),
+    /// Put the replacement in the place the user is at, then go to the
+    /// next.
+    Replace,
+    /// Put the replacement in every place found.
+    ReplaceAll,
+    /// Tab was pressed in this field of the bar.
+    Tab(SearchField),
+    /// A key press some widget took while the bar shows.
+    Key(keyboard::Event),
+    /// Close the bar.
+    Close,
+}
+
+/// The search bar's fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchField {
+    /// The text looked for.
+    Query,
+    /// The text to put in.
+    Replacement,
+}
+
 /// Everything that changes Pothi's state.
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -579,6 +626,8 @@ pub(crate) enum Message {
     OpenSwitcher,
     /// Something happened to the quick switcher while it shows.
     Switcher(SwitcherEvent),
+    /// Something happened to the search in the open note (D77).
+    Search(SearchEvent),
     /// Ask for a new note, in the folder the user is working in.
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
@@ -598,8 +647,6 @@ pub(crate) enum Message {
     /// A step of pressing and dragging a note from the file tree to link it
     /// (D46).
     TreeDrag(TreeDrag),
-    /// Close every folder of the file tree.
-    CollapseFolders,
     /// The name typed in the file dialog.
     FormName(String),
     /// The folder picked in the file dialog, by its place in the list.
@@ -659,6 +706,7 @@ impl cosmic::Application for Pothi {
             images: NoteImages::default(),
             switcher: None,
             links: LinkSuggestions::default(),
+            search: NoteSearch::default(),
             keymap: Keymap::default(),
             shortcuts: Shortcuts::default(),
             key_binds: HashMap::new(),
@@ -875,9 +923,10 @@ impl cosmic::Application for Pothi {
             Task::none()
         } else if self.form.is_some() {
             self.update(Message::FormCancel)
-        } else {
-            self.switcher = None;
+        } else if self.switcher.take().is_some() || !self.search.is_shown() {
             Task::none()
+        } else {
+            self.update(Message::Search(SearchEvent::Close))
         }
     }
 
@@ -948,6 +997,13 @@ impl cosmic::Application for Pothi {
             cosmic::iced::time::every(CLIPBOARD_TICK)
                 .map(|now| Message::EncryptedVault(EncryptedVaultEvent::ClipboardTick(now)))
         });
+        // The search bar's fields take every key they are given, so while
+        // the bar shows, its shortcuts are read from the keys widgets
+        // took.
+        let taken_keys = self
+            .search
+            .is_shown()
+            .then(|| event::listen_with(taken_key));
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
@@ -960,7 +1016,8 @@ impl cosmic::Application for Pothi {
             .chain(presses)
             .chain(pointer)
             .chain(idle)
-            .chain(clipboard),
+            .chain(clipboard)
+            .chain(taken_keys),
         )
     }
 
@@ -976,6 +1033,7 @@ impl cosmic::Application for Pothi {
             )
             .shortcuts(&self.shortcuts)
             .reveal(self.reveal)
+            .marks(self.search.marks())
             .text_size(f32::from(self.config.editor.text_size().0))
             // While a shortcut is recorded the keys are the settings screen's.
             .covered(self.dialog().is_some() || self.records_a_shortcut());
@@ -1009,6 +1067,9 @@ impl cosmic::Application for Pothi {
                     .on_close(Message::DismissLinkReport),
             );
         }
+        if self.search.is_shown() {
+            view = view.push(self.search_bar());
+        }
         // A right click in the note opens the editor's menu (D71).
         let entries = editor_menu::entries(self.session.document())
             .into_iter()
@@ -1031,6 +1092,12 @@ impl cosmic::Application for Pothi {
         // here; it costs nothing while the text stays as it is (D59).
         if self.shows_context_panel() && self.sections.is_open(ContextSection::Outline) {
             self.outline.refresh(self.session.document());
+        }
+        // Any message may change the note's text or show another note, so
+        // the places the search shades are read here; it costs a
+        // comparison while both stay as they are.
+        if self.search.is_shown() {
+            self.search.refresh(self.session.document());
         }
         // Any message may add, resolve or drop an embed (an edit, another
         // note, a new index), so the open note's images are checked after
@@ -1066,6 +1133,7 @@ impl Pothi {
             }
             Message::OpenSwitcher => return self.open_switcher(),
             Message::Switcher(event) => return self.follow_switcher(event),
+            Message::Search(event) => return self.search_event(event),
             Message::NewNote => return self.open_form_for_new(FileForm::new_note),
             Message::NewFolder => return self.open_form_for_new(FileForm::new_folder),
             Message::Entry(action) => return self.picked_from_menu(action),
@@ -1079,10 +1147,6 @@ impl Pothi {
                 return cosmic::task::message(cosmic::Action::Surface(action));
             }
             Message::TreeDrag(step) => self.follow_tree_drag(step),
-            Message::CollapseFolders => {
-                self.explorer.collapse_all();
-                None
-            }
             Message::FormName(name) => {
                 if let Some(form) = &mut self.form {
                     form.set_name(name);
@@ -2231,6 +2295,7 @@ impl Pothi {
                 ]);
             }
             WindowEvent::ToggleFileTree => self.core.nav_bar_toggle(),
+            WindowEvent::CollapseFolders => self.explorer.collapse_all(),
             WindowEvent::ShowAbout(shows) => self.shows_about = shows,
             WindowEvent::ShowSettings(shows) => {
                 self.settings = shows.then(SettingsScreen::default);
@@ -2437,6 +2502,10 @@ impl Pothi {
             AppCommand::OpenSettings => {
                 Message::Window(WindowEvent::ShowSettings(self.settings.is_none()))
             }
+            AppCommand::FindInNote => Message::Search(SearchEvent::Show { replaces: false }),
+            AppCommand::ReplaceInNote => Message::Search(SearchEvent::Show { replaces: true }),
+            AppCommand::FindNext => Message::Search(SearchEvent::Step(Step::Next)),
+            AppCommand::FindPrevious => Message::Search(SearchEvent::Step(Step::Previous)),
         }
     }
 
@@ -2620,9 +2689,9 @@ impl Pothi {
         let mut arrows = icon::from_svg_bytes(COLLAPSE_ALL_ICON);
         arrows.symbolic = true;
         let has_open_folders = self.explorer.has_open_folders();
-        let collapse = button::icon(arrows)
-            .extra_small()
-            .on_press_maybe(has_open_folders.then_some(Message::CollapseFolders));
+        let collapse = button::icon(arrows).extra_small().on_press_maybe(
+            has_open_folders.then_some(Message::Window(WindowEvent::CollapseFolders)),
+        );
         vec![
             with_tooltip(new_note, self.hint(fl!("new-note"), AppCommand::NewNote)),
             with_tooltip(
@@ -2696,6 +2765,227 @@ impl Pothi {
         }
     }
 
+    /// The app's command that the keymap runs for the key press `event`,
+    /// when the press is a shortcut of one.
+    fn command_of(&self, event: &keyboard::Event) -> Option<AppCommand> {
+        let keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Chord::of_press(key, *physical_key, *modifiers)
+            .filter(Chord::is_shortcut)
+            .and_then(|chord| self.keymap.command(&chord))
+            .and_then(AppCommand::from_id)
+    }
+
+    /// Carries out what happened to the search in the open note (D77).
+    /// A step selects the place it leads to, which the editor brings
+    /// into view; a replacement is an edit like any other, undone in one
+    /// step.
+    fn search_event(&mut self, event: SearchEvent) -> Task<Message> {
+        match event {
+            SearchEvent::Show { replaces } => return self.show_search(replaces),
+            // With nothing looked for yet, a step asks for the text.
+            SearchEvent::Step(_) if self.search.query().is_empty() => {
+                return self.show_search(false);
+            }
+            SearchEvent::Close => {
+                self.search.hide();
+                return cosmic::iced::widget::operation::focus(EDITOR.clone());
+            }
+            SearchEvent::Tab(from) => {
+                let to = match from {
+                    SearchField::Query if self.search.replaces() => replacement_field(),
+                    SearchField::Query | SearchField::Replacement => query_field(),
+                };
+                return text_input::focus(to);
+            }
+            SearchEvent::Key(press) => return self.search_key(&press),
+            SearchEvent::Query(query) => {
+                self.search.set_query(query);
+                let actions = self.search.resume(self.session.document());
+                self.select_found(actions);
+            }
+            SearchEvent::Toggle(switch) => {
+                self.search.toggle(switch);
+                let actions = self.search.resume(self.session.document());
+                self.select_found(actions);
+            }
+            SearchEvent::Replacement(text) => self.search.set_replacement(text),
+            SearchEvent::ToggleReplaces => self.search.toggle_replaces(),
+            SearchEvent::Step(step) => {
+                let actions = self.search.step(self.session.document(), step);
+                self.select_found(actions);
+            }
+            SearchEvent::Replace => self.replace_found(),
+            SearchEvent::ReplaceAll => {
+                if let Some(edit) = self.search.replace_all(self.session.document()) {
+                    self.edit(edit);
+                }
+            }
+        }
+        self.finish(None)
+    }
+
+    /// Shows the search bar over the note with its field focused and the
+    /// field's text selected, so typing looks for other text. A dialog
+    /// that shows keeps the keyboard.
+    fn show_search(&mut self, replaces: bool) -> Task<Message> {
+        if self.dialog().is_some() {
+            return Task::none();
+        }
+        self.search.show(self.session.document(), replaces);
+        text_input::focus(query_field()).chain(text_input::select_all(query_field()))
+    }
+
+    /// Performs the `actions` that select a place the search found, and
+    /// tells the search where the selection came to rest.
+    fn select_found(&mut self, actions: Vec<Action>) {
+        if actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            self.edit(action);
+        }
+        self.search.arrived(self.session.document());
+    }
+
+    /// Puts the replacement in the place the user is at and goes on to
+    /// the next place; with the selection on no place, goes to the next
+    /// one and changes nothing.
+    fn replace_found(&mut self) {
+        let actions = match self.search.replace_here(self.session.document()) {
+            Some((edit, after)) => {
+                self.edit(edit);
+                self.search.seek(self.session.document(), after)
+            }
+            None => self.search.step(self.session.document(), Step::Next),
+        };
+        self.select_found(actions);
+    }
+
+    /// Carries out a key press some widget took while the search bar
+    /// shows: Escape closes the bar, and the search's own shortcuts run,
+    /// which the bar's fields keep from reaching the app as shortcuts.
+    fn search_key(&mut self, press: &keyboard::Event) -> Task<Message> {
+        if self.dialog().is_some() || self.records_a_shortcut() {
+            return Task::none();
+        }
+        let is_escape = matches!(
+            press,
+            keyboard::Event::KeyPressed {
+                key: Key::Named(keyboard::key::Named::Escape),
+                ..
+            }
+        );
+        if is_escape {
+            return self.update(Message::Search(SearchEvent::Close));
+        }
+        self.command_of(press)
+            .filter(|command| command.searches_note())
+            .map_or_else(Task::none, |command| self.update(self.message_for(command)))
+    }
+
+    /// The search bar over the note (D77): the switch for its second
+    /// row, the field for the text looked for, what was found, the
+    /// switches for the case of letters, whole words and patterns, the
+    /// ways to the place before and after, and the button that closes
+    /// it; in the second row, the field for the text to put in and the
+    /// buttons that put it there.
+    fn search_bar(&self) -> Element<'_, Message> {
+        let search = &self.search;
+        let tally = match search.tally(self.session.document()) {
+            Tally::Idle => String::new(),
+            Tally::Invalid => fl!("search-invalid-pattern"),
+            Tally::Nothing => fl!("search-nothing"),
+            Tally::Found(count) => fl!("search-found", count = count),
+            Tally::At(place, count) => fl!("search-at", place = place, count = count),
+        };
+        let has_places = !search.marks().is_empty();
+        let when_found = |event: SearchEvent| has_places.then_some(Message::Search(event));
+        let rows_arrow = if search.replaces() {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        };
+        let rows = button::icon(icon::from_name(rows_arrow))
+            .extra_small()
+            .on_press(Message::Search(SearchEvent::ToggleReplaces));
+        let query = widget::search_input(fl!("search-placeholder"), search.query())
+            .id(query_field())
+            .on_input(|query| Message::Search(SearchEvent::Query(query)))
+            .on_submit(|_| Message::Search(SearchEvent::Step(Step::Next)))
+            .on_tab(Message::Search(SearchEvent::Tab(SearchField::Query)))
+            .width(Length::Fill);
+        let matching = search.matching();
+        let switch = |switch: MatchSwitch, mark: String, hint: String| {
+            let button = match_switch(mark, matching.has(switch))
+                .on_press(Message::Search(SearchEvent::Toggle(switch)));
+            with_tooltip(button, hint)
+        };
+        let previous = button::icon(icon::from_name("go-up-symbolic"))
+            .on_press_maybe(when_found(SearchEvent::Step(Step::Previous)));
+        let next = button::icon(icon::from_name("go-down-symbolic"))
+            .on_press_maybe(when_found(SearchEvent::Step(Step::Next)));
+        let close = button::icon(icon::from_name("window-close-symbolic"))
+            .on_press(Message::Search(SearchEvent::Close));
+        let first = cosmic::iced::widget::row![
+            with_tooltip(rows, fl!("search-toggle-replace")),
+            query,
+            text::body(tally),
+            switch(
+                MatchSwitch::Case,
+                fl!("search-case-mark"),
+                fl!("search-match-case")
+            ),
+            switch(
+                MatchSwitch::WholeWords,
+                fl!("search-words-mark"),
+                fl!("search-whole-words")
+            ),
+            switch(
+                MatchSwitch::Pattern,
+                fl!("search-pattern-mark"),
+                fl!("search-pattern")
+            ),
+            with_tooltip(
+                previous,
+                self.hint(fl!("find-previous"), AppCommand::FindPrevious)
+            ),
+            with_tooltip(next, self.hint(fl!("find-next"), AppCommand::FindNext)),
+            with_tooltip(close, fl!("search-close")),
+        ]
+        .spacing(SEARCH_BAR_SPACING)
+        .align_y(Alignment::Center);
+        let mut bar = cosmic::iced::widget::column![first].spacing(SEARCH_BAR_SPACING);
+        if search.replaces() {
+            let replacement =
+                widget::text_input(fl!("search-replacement-placeholder"), search.replacement())
+                    .id(replacement_field())
+                    .on_input(|text| Message::Search(SearchEvent::Replacement(text)))
+                    .on_submit(|_| Message::Search(SearchEvent::Replace))
+                    .on_tab(Message::Search(SearchEvent::Tab(SearchField::Replacement)))
+                    .width(Length::Fill);
+            let one = button::standard(fl!("search-replace"))
+                .on_press_maybe(when_found(SearchEvent::Replace));
+            let all = button::standard(fl!("search-replace-all"))
+                .on_press_maybe(when_found(SearchEvent::ReplaceAll));
+            bar = bar.push(
+                cosmic::iced::widget::row![replacement, one, all]
+                    .spacing(SEARCH_BAR_SPACING)
+                    .align_y(Alignment::Center),
+            );
+        }
+        widget::container(bar)
+            .padding([SEARCH_BAR_SPACING, 2 * SEARCH_BAR_SPACING])
+            .into()
+    }
+
     /// Carries out a key press no widget took: Pothi's shortcuts, and the
     /// arrow keys moving the quick switcher's selection while it shows.
     fn key_pressed(&mut self, event: &keyboard::Event) -> Task<Message> {
@@ -2718,11 +3008,7 @@ impl Pothi {
             }
             return Task::none();
         }
-        let command = Chord::of_press(key, *physical_key, *modifiers)
-            .filter(Chord::is_shortcut)
-            .and_then(|chord| self.keymap.command(&chord))
-            .and_then(AppCommand::from_id);
-        if let Some(command) = command {
+        if let Some(command) = self.command_of(event) {
             return self.update(self.message_for(command));
         }
         let forward = match key {
@@ -3236,6 +3522,19 @@ fn in_background(work: impl FnOnce() -> Message + Send + 'static) -> Task<Messag
     .map(cosmic::Action::App)
 }
 
+/// A switch beside a search's field: `mark` on a button that stands out
+/// while the switch `is_on`. The caller says what a press publishes.
+fn match_switch<'a>(mark: String, is_on: bool) -> widget::Button<'a, Message> {
+    let class = if is_on {
+        cosmic::theme::Button::Suggested
+    } else {
+        cosmic::theme::Button::Text
+    };
+    button::custom(text::body(mark))
+        .padding([4, 8])
+        .class(class)
+}
+
 /// An icon button with its label shown on hover.
 fn with_tooltip<'a>(
     content: impl Into<Element<'a, Message>>,
@@ -3444,6 +3743,17 @@ fn mouse_navigation(event: Event, _: event::Status, _: window::Id) -> Option<Mes
         }
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Forward)) => {
             Some(Message::Go(Direction::Forward))
+        }
+        _ => None,
+    }
+}
+
+/// A key press some widget took, for the search bar: its fields take
+/// every key they are given, so the search's shortcuts are read here.
+fn taken_key(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
+    match (event, status) {
+        (Event::Keyboard(press @ keyboard::Event::KeyPressed { .. }), event::Status::Captured) => {
+            Some(Message::Search(SearchEvent::Key(press)))
         }
         _ => None,
     }
@@ -4002,6 +4312,20 @@ fn name_field() -> widget::Id {
 fn switcher_field() -> widget::Id {
     widget::Id::new("switcher-query")
 }
+
+/// The search bar's field for the text looked for, so showing the bar
+/// can focus it.
+fn query_field() -> widget::Id {
+    widget::Id::new("search-query")
+}
+
+/// The search bar's field for the text to put in, which Tab leads to.
+fn replacement_field() -> widget::Id {
+    widget::Id::new("search-replacement")
+}
+
+/// The space between the search bar's parts, and around them.
+const SEARCH_BAR_SPACING: u16 = 4;
 
 /// The file dialog's name and folder fields, with what stands in the way of
 /// the name, if anything.

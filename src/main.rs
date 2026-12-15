@@ -42,6 +42,7 @@ mod note_folds;
 mod note_images;
 mod note_lookup;
 mod note_outline;
+mod note_search;
 mod note_status;
 mod password_form;
 mod press_sensor;
@@ -54,6 +55,7 @@ mod settings_screen;
 mod single_flight;
 mod state_file;
 mod table_menu;
+mod text_query;
 mod version_history;
 mod version_time;
 

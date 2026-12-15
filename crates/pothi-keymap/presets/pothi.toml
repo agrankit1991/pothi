@@ -23,6 +23,12 @@
 "app.quit" = ["Ctrl+Q"]
 "settings.open" = ["Ctrl+,"]
 
+# Finding and replacing text in the open note (D77).
+"note.find" = ["Ctrl+F"]
+"note.replace" = ["Ctrl+H"]
+"note.find-next" = ["F3", "Ctrl+G"]
+"note.find-previous" = ["Shift+F3", "Ctrl+Shift+G"]
+
 # Going back and forward between the notes shown (D42).
 "navigation.back" = ["Alt+Left"]
 "navigation.forward" = ["Alt+Right"]

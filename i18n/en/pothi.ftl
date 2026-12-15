@@ -384,3 +384,31 @@ command-align-left = Align column left
 command-align-center = Align column centre
 command-align-right = Align column right
 command-align-default = Align column: none
+
+## The search in the open note (D77): its commands, and the bar over the
+## note. $count is how many places hold the text looked for, $place the
+## number of the one selected.
+
+find-in-note = Find in note
+find-in-note-menu = Find in note...
+replace-in-note = Replace in note
+replace-in-note-menu = Replace in note...
+find-next = Find next
+find-previous = Find previous
+search-placeholder = Find in note
+search-replacement-placeholder = Replace with
+search-nothing = No results
+search-invalid-pattern = Not a valid pattern
+search-found = { $count } found
+search-at = { $place } of { $count }
+# The button that makes the case of letters count; its tooltip follows.
+search-case-mark = Aa
+search-match-case = Match case
+search-words-mark = W
+search-whole-words = Whole words
+search-pattern-mark = {".*"}
+search-pattern = Regular expression
+search-toggle-replace = Show or hide replacing
+search-close = Close the search
+search-replace = Replace
+search-replace-all = Replace all
