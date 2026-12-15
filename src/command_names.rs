@@ -28,6 +28,7 @@ fn app(command: AppCommand) -> String {
         AppCommand::EncryptFolder => fl!("encrypt-folder"),
         AppCommand::ImportFiles => fl!("import-files"),
         AppCommand::ImportFolder => fl!("import-folder"),
+        AppCommand::ExportVault => fl!("export-vault"),
         AppCommand::OpenSwitcher => fl!("find-note"),
         AppCommand::ToggleContextPanel => fl!("command-toggle-context"),
         AppCommand::GoBack => fl!("go-back"),

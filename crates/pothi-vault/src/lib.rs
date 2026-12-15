@@ -27,6 +27,7 @@
 mod copy_check;
 mod encrypted_folder;
 mod error;
+mod export;
 mod import;
 mod layout;
 mod tree;
@@ -38,6 +39,7 @@ mod watch;
 
 pub use copy_check::{CheckedFolder, CopyCheck, CopyCheckReport};
 pub use error::{PathError, VaultError};
+pub use export::{Export, ExportReport, NotWritten};
 pub use import::{Clash, Import, ImportReport, LeftOut, LeftOutReason};
 pub use pothi_encryption::{EncryptionError, Password, RecoveryKey, Stretching};
 pub use tree::{Entry, EntryKind, Tree};

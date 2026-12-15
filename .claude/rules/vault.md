@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-15 (checking the copies of an encrypted folder, D74).
+> - **Last updated:** 2026-12-15 (checking the copies of an encrypted folder, D74, and exporting, D75).
 
 ## Layout (D62)
 
@@ -83,6 +83,13 @@ paths:
 - **A `CopyCheck` reads every note and image under the folder again** and compares it with the vault's file of its path (`Vault::file_holds`), one per `step`. A file missing from the vault, different there, or unreadable in either place differs; so does a folder that can't be read. What an import leaves out is passed over. The report lists the first 100 that differ and counts all.
 - **Only a `CheckedFolder` moves a folder outside a vault to the trash,** and only a report with no differing file gives one. It moves the folder itself, never through a link put in its place. No other code removes anything outside a vault.
 - Its trash test runs in a child process with `XDG_DATA_HOME` in a temporary folder, as the vault's own does.
+
+## Exporting (D75)
+
+- **An `Export` writes a plain copy outside the vault and never replaces.** It writes one new entry of the folder it is given: the entry's own name, or `<vault folder>-exported` for the whole vault, numbered when taken (a link of that name counts as taken). Every file is made new (`create_new`), private to its owner (`0600`, folders `0700`).
+- **The vault is read and never changed,** through `Vault::read_file`, within its size bound. A folder inside the vault's own folder is refused (`VaultError::IntoItself`): plain files never mix into a vault.
+- **Nothing is written before the first `step`,** so whoever drives it can ask the user first; one entry per step. What can't be written is reported (the first 100 listed, all counted) and the rest goes on; when the top folder can't be made, nothing else is tried.
+- **No log record,** as for imports. Versions are not exported.
 
 ## Watching
 

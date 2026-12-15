@@ -15,6 +15,7 @@
 "vault.encrypt-folder" = []
 "vault.import-files" = []
 "vault.import-folder" = []
+"vault.export" = []
 "switcher.open" = ["Ctrl+O"]
 "context-panel.toggle" = []
 "file-tree.toggle" = []

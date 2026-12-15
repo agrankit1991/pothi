@@ -33,6 +33,8 @@ pub(crate) struct MenuState {
     pub(crate) has_encrypted_vault: bool,
     /// An import may start: a vault is open and no import runs.
     pub(crate) can_import: bool,
+    /// An export may start: a vault is open and no export runs.
+    pub(crate) can_export: bool,
     /// The open note has changes to save.
     pub(crate) can_save: bool,
     /// There is a note to go back to.
@@ -169,6 +171,11 @@ fn vault(state: MenuState) -> Vec<MenuEntry<Command>> {
             state.has_encrypted_vault,
         ),
         app(fl!("encrypt-folder-menu"), AppCommand::EncryptFolder, true),
+        app(
+            fl!("export-vault-menu"),
+            AppCommand::ExportVault,
+            state.can_export,
+        ),
     ]
 }
 

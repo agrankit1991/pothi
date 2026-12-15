@@ -7,16 +7,14 @@
 //!
 //! The copying is `pothi_vault::Import`'s, driven off the UI thread by
 //! [`copy`]. This module is what the app knows between that work's
-//! messages. Each run of copying has a [`RunTicket`], so a run the app gave
-//! up on (the vault locked, another opened) changes nothing when it
-//! reports, and a flag the run reads between two steps, so it stops when
-//! asked.
+//! messages, each of which names its run (`background_run.rs`).
 //!
 //! An import of a whole folder into a new encrypted vault (D74) goes on
 //! after its copying: every copy is read back and compared with its
 //! original ([`check`]), and only when all are the same does the report
 //! offer to move the old folder to the trash.
 
+use crate::background_run::{Run, RunTicket, Runs};
 use crate::file_form;
 use pothi_vault::{
     CheckedFolder, Clash, CopyCheck, CopyCheckReport, EntryKind, Import, ImportReport, Tree,
@@ -24,25 +22,11 @@ use pothi_vault::{
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How many steps of copying pass between two reports of progress: often
 /// enough to see the count move, seldom enough to cost nothing.
 const PROGRESS_EVERY: usize = 32;
-
-/// Names one run of copying, so its messages are told from another run's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunTicket(u64);
-
-/// A run of copying for the app to start in the background.
-#[derive(Debug, Clone)]
-pub(crate) struct Run {
-    /// Names the run in the messages it sends.
-    pub(crate) ticket: RunTicket,
-    /// Set when the run is to stop before its end.
-    pub(crate) stop: Arc<AtomicBool>,
-}
 
 /// What the user chose for a file whose name is taken in the vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +131,7 @@ pub(crate) enum Stage<'a> {
 /// closed. One import runs at a time.
 #[derive(Debug, Default)]
 pub(crate) struct ImportFlow {
-    /// The number of the last ticket handed out.
-    last_ticket: u64,
+    runs: Runs,
     /// The vault folder the import under way goes into; `None` is the
     /// vault's top level.
     into: Option<VaultPath>,
@@ -221,12 +204,12 @@ impl ImportFlow {
                 earlier,
             } => Some(Stage::Copying {
                 brought_in: earlier.brought_in() + brought_in,
-                is_stopping: run.stop.load(Ordering::Relaxed),
+                is_stopping: run.is_stopping(),
                 into,
             }),
             State::Checking { run, compared, .. } => Some(Stage::Checking {
                 compared: *compared,
-                is_stopping: run.stop.load(Ordering::Relaxed),
+                is_stopping: run.is_stopping(),
             }),
             State::Asking {
                 waiting,
@@ -338,7 +321,7 @@ impl ImportFlow {
     /// comparing.
     pub(crate) fn stop(&mut self) {
         if let State::Copying { run, .. } | State::Checking { run, .. } = &self.state {
-            run.stop.store(true, Ordering::Relaxed);
+            run.ask_to_stop();
         }
     }
 
@@ -355,19 +338,15 @@ impl ImportFlow {
         if run.ticket != ticket {
             return false;
         }
-        let was_stopped = run.stop.load(Ordering::Relaxed);
+        let was_stopped = run.is_stopping();
         let mut report = std::mem::take(earlier);
         // The clashes already in the report are the files the user left
         // out; the ones this run met are still to be asked about.
         let met = done.clashes.len();
         report.absorb(done);
         self.state = if met == 0 && !was_stopped && self.origin.is_some() {
-            self.last_ticket += 1;
             State::Checking {
-                run: Run {
-                    ticket: RunTicket(self.last_ticket),
-                    stop: Arc::default(),
-                },
+                run: self.runs.begin(),
                 compared: 0,
                 report,
             }
@@ -428,7 +407,7 @@ impl ImportFlow {
         }
         self.state = State::Finished {
             report: std::mem::take(report),
-            was_stopped: run.stop.load(Ordering::Relaxed),
+            was_stopped: run.is_stopping(),
             original,
         };
         true
@@ -540,11 +519,7 @@ impl ImportFlow {
     /// Enters the copying stage with a new run, after runs that did
     /// `earlier`.
     fn copy_after(&mut self, earlier: ImportReport) -> Run {
-        self.last_ticket += 1;
-        let run = Run {
-            ticket: RunTicket(self.last_ticket),
-            stop: Arc::default(),
-        };
+        let run = self.runs.begin();
         self.state = State::Copying {
             run: run.clone(),
             brought_in: 0,

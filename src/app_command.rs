@@ -29,6 +29,9 @@ pub(crate) enum AppCommand {
     ImportFiles,
     /// Asks for a folder to bring into the vault (D66).
     ImportFolder,
+    /// Asks for a folder to write the whole vault into as plain files
+    /// (D75).
+    ExportVault,
     /// Opens the quick switcher.
     OpenSwitcher,
     /// Shows or hides the Context panel.
@@ -50,7 +53,7 @@ pub(crate) enum AppCommand {
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 18] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -60,6 +63,7 @@ impl AppCommand {
         Self::EncryptFolder,
         Self::ImportFiles,
         Self::ImportFolder,
+        Self::ExportVault,
         Self::OpenSwitcher,
         Self::ToggleContextPanel,
         Self::GoBack,
@@ -82,6 +86,7 @@ impl AppCommand {
             Self::EncryptFolder => "vault.encrypt-folder",
             Self::ImportFiles => "vault.import-files",
             Self::ImportFolder => "vault.import-folder",
+            Self::ExportVault => "vault.export",
             Self::OpenSwitcher => "switcher.open",
             Self::ToggleContextPanel => "context-panel.toggle",
             Self::GoBack => "navigation.back",

@@ -8,6 +8,7 @@
 //! made by other programs.
 
 use crate::app_command::{AppCommand, Command, is_known};
+use crate::background_run::{Run, RunTicket};
 use crate::comparison::{Comparison, Row};
 use crate::config_change::ConfigChange;
 use crate::config_file::{self, Config};
@@ -18,14 +19,13 @@ use crate::drag_label::drag_label;
 use crate::editor_menu;
 use crate::editor_settings::TEXT_SIZES;
 use crate::explorer::Explorer;
+use crate::export_flow::{self, ExportFlow};
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
 use crate::folder_encryption::{FolderEncryption, Refusal};
 use crate::idle_lock::IdleLock;
-use crate::import_flow::{
-    self, ClashChoice, ImportFlow, Original, OriginalTrash, Run, RunTicket, Stage,
-};
+use crate::import_flow::{self, ClashChoice, ImportFlow, Original, OriginalTrash, Stage};
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::main_menu::{self, MenuState};
 use crate::menu_entry::{EntryState, MenuEntry};
@@ -70,8 +70,8 @@ use pothi_editor::{
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_vault::{
-    Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Import, ImportReport, LeftOutReason,
-    Stretching, Tree, Vault, VaultError, VaultPath,
+    Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Export, ExportReport, Import,
+    ImportReport, LeftOutReason, Stretching, Tree, Vault, VaultError, VaultPath,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -188,6 +188,29 @@ pub(crate) enum ImportEvent {
     /// How that move went, with the reason when the trash did not take
     /// the folder.
     OriginalTrashed(Result<(), String>),
+}
+
+/// What happens around an export of notes from the vault as plain files
+/// (D75).
+#[derive(Debug, Clone)]
+pub(crate) enum ExportEvent {
+    /// Ask the user for a folder to write the whole vault into.
+    ChooseForVault,
+    /// The folder the user chose for the entry at this path, or for the
+    /// whole vault for no path; no folder when they chose none.
+    Into(Option<VaultPath>, Option<PathBuf>),
+    /// The export with its place settled, or why it can't start.
+    Planned(Result<Export, String>),
+    /// Write the copy the user was asked about.
+    Confirm,
+    /// How many files and folders a run of writing has written so far.
+    Progress(RunTicket, usize),
+    /// A run of writing ended, with what it did.
+    Finished(RunTicket, ExportReport),
+    /// Stop the writing after the file it is on.
+    Stop,
+    /// Close the question, writing nothing, or the report.
+    Close,
 }
 
 /// What happens around encrypted vaults (D56): making one, giving its
@@ -314,6 +337,8 @@ pub(crate) struct Pothi {
     /// The import under way or just over, with its questions and report
     /// (D66).
     import: ImportFlow,
+    /// The export of notes as plain files that is under way (D75).
+    export: ExportFlow,
     /// The folder being encrypted into a new vault, from the moment it is
     /// chosen until that vault opens and takes its contents (D74).
     encrypting: Option<FolderEncryption>,
@@ -346,6 +371,9 @@ pub(crate) enum EntryAction {
     CopyFullPath,
     /// Copy the entry's path from the vault's folder, as links write it.
     CopyRelativePath,
+    /// Write the entry, with all under it, outside the vault as plain
+    /// files (D75).
+    Export,
 }
 
 impl menu::Action for EntryAction {
@@ -523,6 +551,8 @@ pub(crate) enum Message {
     EncryptedVault(EncryptedVaultEvent),
     /// Something to do with importing files into the vault (D66).
     Import(ImportEvent),
+    /// Something happened around an export of notes as plain files (D75).
+    Export(ExportEvent),
     /// A listing of the vault arrived, or why it failed.
     Scanned(FlightTicket, Result<Tree, String>),
     /// An index of the vault arrived, read alongside the listing with the
@@ -645,6 +675,7 @@ impl cosmic::Application for Pothi {
             recovery_key_is_copied: false,
             copied_secret: CopiedSecret::default(),
             import: ImportFlow::default(),
+            export: ExportFlow::default(),
             encrypting: None,
             idle_lock: IdleLock::default(),
             stretching: Stretching::Full,
@@ -826,6 +857,11 @@ impl cosmic::Application for Pothi {
             // name waits for its answer.
             self.import.close();
             Task::none()
+        } else if self.export.is_active() {
+            // The question whether to export and a report close; writing
+            // stops by its button.
+            self.export.close();
+            Task::none()
         } else if self.form.is_some() {
             self.update(Message::FormCancel)
         } else {
@@ -854,6 +890,9 @@ impl cosmic::Application for Pothi {
                     self.explorer.tree(),
                     self.has_encrypted_vault(),
                 ));
+            }
+            if let Some(stage) = self.export.stage() {
+                return Some(export_dialog(&stage, self.has_encrypted_vault()));
             }
         }
         match (self.session.prompt(), &self.form, &self.switcher) {
@@ -1078,6 +1117,7 @@ impl Pothi {
             Message::VaultOpened(ticket, opening) => return self.vault_opened(ticket, opening),
             Message::EncryptedVault(event) => return self.encrypted_vault_event(event),
             Message::Import(event) => return self.import_event(event),
+            Message::Export(event) => return self.export_event(event),
             Message::CloseRequested => self.session.request(Intent::Exit),
             Message::DismissError => {
                 self.session.dismiss_error();
@@ -1445,6 +1485,69 @@ impl Pothi {
         Task::none()
     }
 
+    /// Carries out one step of an export (D75): asking where it goes,
+    /// settling its place in the background, the question whether to
+    /// write it, the writing, and the report. A run that writes counts as
+    /// the vault being used, so an encrypted vault never locks under it.
+    fn export_event(&mut self, event: ExportEvent) -> Task<Message> {
+        match event {
+            ExportEvent::ChooseForVault => return self.ask_where_to_export(None),
+            ExportEvent::Into(what, Some(into)) => {
+                if let Some(vault) = self.vault.clone() {
+                    return in_background(move || {
+                        let planned = Export::of(vault, what.as_ref(), &into);
+                        Message::Export(ExportEvent::Planned(planned.map_err(
+                            |error| match error {
+                                VaultError::IntoItself(_) => fl!("export-inside-vault"),
+                                error => fl!("export-failed", reason = error.to_string()),
+                            },
+                        )))
+                    });
+                }
+            }
+            ExportEvent::Into(_, None) => {}
+            ExportEvent::Planned(Ok(export)) => {
+                if self.vault.is_some() {
+                    self.export.propose(export);
+                }
+            }
+            ExportEvent::Planned(Err(reason)) => self.session.fail(reason),
+            ExportEvent::Confirm => {
+                if let Some((run, export)) = self.export.confirm() {
+                    return export_in_background(export, run);
+                }
+            }
+            ExportEvent::Progress(ticket, so_far) => {
+                if self.export.progress(ticket, so_far) {
+                    self.idle_lock.active(Instant::now());
+                }
+            }
+            ExportEvent::Finished(ticket, report) => {
+                if self.export.finish(ticket, report) {
+                    self.idle_lock.active(Instant::now());
+                }
+            }
+            ExportEvent::Stop => self.export.stop(),
+            ExportEvent::Close => self.export.close(),
+        }
+        Task::none()
+    }
+
+    /// Asks the user for the folder to write the entry at `what` into as
+    /// plain files, or the whole vault for `None`; the answer arrives as
+    /// [`ExportEvent::Into`]. Nothing is asked without a vault, or while
+    /// another export is under way.
+    fn ask_where_to_export(&self, what: Option<VaultPath>) -> Task<Message> {
+        if self.vault.is_none() || self.export.is_active() {
+            return Task::none();
+        }
+        choose(
+            fl!("choose-export-folder"),
+            Wanted::Folder,
+            move |folders| Message::Export(ExportEvent::Into(what, folders.into_iter().next())),
+        )
+    }
+
     /// Asks the user which files, or which folder, to bring into the vault
     /// folder `into` (the vault's top level for `None`); the answer arrives
     /// as [`ImportEvent::Chosen`]. Nothing is asked without a vault, or
@@ -1480,6 +1583,7 @@ impl Pothi {
         self.outline = NoteOutline::default();
         self.reveal = None;
         self.import.abandon();
+        self.export.abandon();
     }
 
     /// Locks the encrypted vault (D56), once the session has saved the open
@@ -1699,6 +1803,7 @@ impl Pothi {
             EntryAction::ImportFolder => {
                 return self.ask_what_to_import(Wanted::Folder, file_form::folder_for_new(&entry));
             }
+            EntryAction::Export => return self.ask_where_to_export(Some(entry.path)),
             EntryAction::Rename => FileForm::rename(entry),
             EntryAction::Trash => FileForm::trash(entry),
             EntryAction::ShowInFolder => {
@@ -2302,6 +2407,7 @@ impl Pothi {
             }
             AppCommand::ImportFiles => Message::Import(ImportEvent::ChooseFiles),
             AppCommand::ImportFolder => Message::Import(ImportEvent::ChooseFolder),
+            AppCommand::ExportVault => Message::Export(ExportEvent::ChooseForVault),
             AppCommand::OpenSwitcher => Message::OpenSwitcher,
             AppCommand::ToggleContextPanel => Message::ShowContext(!self.shows_context_panel()),
             AppCommand::GoBack => Message::Go(Direction::Back),
@@ -2369,6 +2475,7 @@ impl Pothi {
             has_encrypted_vault: self.has_encrypted_vault(),
             // One import runs at a time.
             can_import: has_vault && !self.import.is_active(),
+            can_export: has_vault && !self.export.is_active(),
             can_save: self.session.is_dirty(),
             can_go_back: navigation.can_go(Direction::Back),
             can_go_forward: navigation.can_go(Direction::Forward),
@@ -2821,6 +2928,22 @@ fn import_in_background(import: Import, run: Run) -> Task<Message> {
     .map(cosmic::Action::App)
 }
 
+/// Writes what `export` holds off the UI thread, as the run `run` names
+/// (D75): how far it is arrives as [`ExportEvent::Progress`] and its end
+/// as [`ExportEvent::Finished`].
+fn export_in_background(export: Export, run: Run) -> Task<Message> {
+    cosmic::iced::runtime::task::blocking(move |mut sender| {
+        let report = export_flow::write(export, &run.stop, |so_far| {
+            let progress = ExportEvent::Progress(run.ticket, so_far);
+            sender.try_send(Message::Export(progress)).ok();
+        });
+        // The end must arrive, so it waits for room in the channel.
+        let end = Message::Export(ExportEvent::Finished(run.ticket, report));
+        cosmic::iced::futures::executor::block_on(sender.send(end)).ok();
+    })
+    .map(cosmic::Action::App)
+}
+
 /// Reads the copies `check` holds back off the UI thread, as the run `run`
 /// names (D74): how far it is arrives as [`ImportEvent::CheckProgress`]
 /// and its end as [`ImportEvent::Checked`].
@@ -3147,6 +3270,7 @@ fn entry_menu(kind: EntryKind, is_encrypted: bool) -> Vec<menu::Tree<cosmic::Act
             None,
             EntryAction::CopyRelativePath,
         ),
+        menu::Item::Button(fl!("export-entry"), None, EntryAction::Export),
         menu::Item::Divider,
         menu::Item::Button(fl!("rename"), None, EntryAction::Rename),
         menu::Item::Button(fl!("move-to-trash"), None, EntryAction::Trash),
@@ -3414,6 +3538,102 @@ fn import_dialog<'a>(stage: &Stage<'_>, tree: &Tree, is_encrypted: bool) -> Elem
             original,
         } => import_report_dialog(report, *was_stopped, *into, is_encrypted, original.as_ref()),
     }
+}
+
+/// The dialog of an export at `stage` (D75): the question whether to
+/// write the plain copy, how far the writing is, or the report. From an
+/// encrypted vault each says that the copy is readable by other programs.
+fn export_dialog<'a>(stage: &export_flow::Stage<'_>, is_encrypted: bool) -> Element<'a, Message> {
+    let event = |event| Message::Export(event);
+    let shown = |target: &Path| target.display().to_string();
+    let mut lines = cosmic::iced::widget::Column::new().spacing(4);
+    if is_encrypted {
+        lines = lines.push(text::body(fl!("export-readable")));
+    }
+    match stage {
+        export_flow::Stage::Confirming { target } => widget::dialog()
+            .title(fl!("export-confirm-title"))
+            .body(fl!("export-confirm-body", target = shown(target)))
+            .control(lines.push(text::body(fl!("export-keeps"))))
+            .primary_action(
+                button::suggested(fl!("export-confirm")).on_press(event(ExportEvent::Confirm)),
+            )
+            .secondary_action(button::standard(fl!("cancel")).on_press(event(ExportEvent::Close)))
+            .into(),
+        export_flow::Stage::Writing {
+            written,
+            is_stopping,
+            target,
+        } => {
+            let stop = if *is_stopping {
+                button::standard(fl!("import-stopping"))
+            } else {
+                button::standard(fl!("import-stop")).on_press(event(ExportEvent::Stop))
+            };
+            let count: usize = *written;
+            widget::dialog()
+                .title(fl!("exporting"))
+                .body(fl!("exporting-progress", count = count))
+                .control(text::body(fl!("export-to", target = shown(target))))
+                .primary_action(stop)
+                .into()
+        }
+        export_flow::Stage::Finished {
+            report,
+            was_stopped,
+            target,
+        } => {
+            let title = if *was_stopped {
+                fl!("export-stopped")
+            } else {
+                fl!("export-finished")
+            };
+            lines = lines.push(text::body(fl!("export-to", target = shown(target))));
+            if report.not_written_count > 0 {
+                let count: usize = report.not_written_count;
+                lines = lines.push(text::body(fl!("export-not-written", count = count)));
+                lines = lines.push(not_written_list(report));
+            }
+            widget::dialog()
+                .title(title)
+                .body(fl!(
+                    "export-summary",
+                    notes = report.notes,
+                    images = report.images,
+                    folders = report.folders
+                ))
+                .control(lines)
+                .primary_action(button::suggested(fl!("close")).on_press(event(ExportEvent::Close)))
+                .into()
+        }
+    }
+}
+
+/// The list of what an export did not write: each by its place, with the
+/// reason. The list scrolls once it is taller than
+/// [`LEFT_OUT_LIST_HEIGHT`], and counts what is past [`LEFT_OUT_SHOWN`]
+/// entries.
+fn not_written_list<'a>(report: &ExportReport) -> Element<'a, Message> {
+    let mut list = cosmic::iced::widget::Column::new()
+        .spacing(4)
+        .width(Length::Fill);
+    for entry in report.not_written.iter().take(LEFT_OUT_SHOWN) {
+        let name = entry.place.display().to_string();
+        let reason = entry.reason.as_str();
+        list = list.push(text::caption(fl!(
+            "export-not-written-line",
+            name = name,
+            reason = reason
+        )));
+    }
+    let shown = report.not_written.len().min(LEFT_OUT_SHOWN);
+    if report.not_written_count > shown {
+        let more = report.not_written_count - shown;
+        list = list.push(text::caption(fl!("import-and-more", count = more)));
+    }
+    widget::container(widget::scrollable(list))
+        .max_height(LEFT_OUT_LIST_HEIGHT)
+        .into()
 }
 
 /// Tells how many copies of an encrypted folder have been read back and

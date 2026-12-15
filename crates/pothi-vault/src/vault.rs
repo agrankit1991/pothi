@@ -229,16 +229,26 @@ impl Vault {
     }
 
     /// Reads the image at `path` as bytes, for showing it in a note that
-    /// embeds it (D55): kept inside the vault and to regular files as notes
-    /// are, and to [`MAX_IMAGE_BYTES`], so a huge or growing file costs a
-    /// bounded read.
+    /// embeds it (D55), within the bounds of [`read_file`](Self::read_file).
+    ///
+    /// # Errors
+    ///
+    /// As [`read_file`](Self::read_file).
+    pub fn read_image(&self, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
+        self.read_file(path)
+    }
+
+    /// Reads the note or image at `path` as bytes, whatever they are, for
+    /// copying it out of the vault or comparing it with a copy (D74, D75):
+    /// kept inside the vault and to regular files, and to
+    /// [`MAX_IMAGE_BYTES`], so a huge or growing file costs a bounded read.
     ///
     /// # Errors
     ///
     /// [`VaultError::OutsideVault`], [`VaultError::NotAFile`] and
     /// [`VaultError::Io`] as for [`read`](Self::read), and
     /// [`VaultError::TooLarge`] for a file over [`MAX_IMAGE_BYTES`].
-    pub fn read_image(&self, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
+    pub fn read_file(&self, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
         let file = self.file_at(path)?;
         // Read one byte past the limit, so a file that grew after the
         // check is still caught without reading all of it.
@@ -261,7 +271,7 @@ impl Vault {
     /// `false` too when nothing readable is there.
     #[must_use]
     pub fn file_holds(&self, path: &VaultPath, contents: &[u8]) -> bool {
-        self.read_image(path).is_ok_and(|stored| stored == contents)
+        self.read_file(path).is_ok_and(|stored| stored == contents)
     }
 
     /// Saves `text` as the note at `path`, provided the note on disk is still

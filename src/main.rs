@@ -9,6 +9,7 @@
 
 mod app;
 mod app_command;
+mod background_run;
 mod command_names;
 mod comparison;
 mod config_change;
@@ -21,6 +22,7 @@ mod drag_label;
 mod editor_menu;
 mod editor_settings;
 mod explorer;
+mod export_flow;
 mod file_change;
 mod file_drag;
 mod file_form;

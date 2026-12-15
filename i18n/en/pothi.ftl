@@ -261,6 +261,32 @@ encrypt-move-to-trash = Move old folder to trash
 encrypt-trash-moving = Moving the old folder to the trash...
 encrypt-trash-moved = The old folder is in the trash. Its notes stay readable there until you empty the trash.
 encrypt-trash-failed = The old folder could not be moved to the trash: { $reason }
+
+## Exporting from a vault as plain files (D75)
+export-vault = Export the vault
+export-entry = Export...
+choose-export-folder = Choose a folder to export into
+export-failed = The export could not start: { $reason }
+export-inside-vault = Choose a folder outside the vault: plain files are never written into the vault's own folder.
+export-confirm-title = Export as plain files
+export-confirm-body = A copy will be written to: { $target }
+export-keeps = The vault keeps what it holds. Nothing in it changes.
+export-readable = The exported files are not encrypted: other programs can read them.
+export-confirm = Export
+exporting = Exporting
+exporting-progress = { $count ->
+    [one] 1 file or folder written
+   *[other] { $count } files and folders written
+}
+export-finished = Export finished
+export-stopped = Export stopped
+export-summary = Written: notes { $notes }, images { $images }, folders { $folders }.
+export-to = To: { $target }
+export-not-written = { $count ->
+    [one] 1 entry was not written:
+   *[other] { $count } entries were not written:
+}
+export-not-written-line = { $name }: { $reason }
 close = Close
 table-row = Table row
 table-insert-row-above = Insert row above
@@ -291,6 +317,7 @@ menu-help = Help
 open-folder-menu = Open folder...
 import-files-menu = Import files...
 encrypt-folder-menu = Encrypt a folder...
+export-vault-menu = Export the vault...
 import-folder-menu = Import a folder...
 find-note-menu = Find a note...
 new-encrypted-vault-menu = New encrypted vault...

@@ -1756,6 +1756,7 @@ fn every_app_command_has_its_message() {
             "EncryptedVault(EncryptFolder)",
             "Import(ChooseFiles)",
             "Import(ChooseFolder)",
+            "Export(ChooseForVault)",
             "OpenSwitcher",
             "ShowContext(true)",
             "Go(Back)",
@@ -4988,4 +4989,229 @@ fn a_check_of_copies_shows_how_far_it_is_and_stops_when_asked() {
     assert!(dialog_shows(&pothi, &fl!("import-stopped")));
     assert!(dialog_shows(&pothi, &fl!("encrypt-not-checked")));
     assert!(!dialog_shows(&pothi, &fl!("encrypt-move-to-trash")));
+}
+
+/// A folder outside every vault, in `home`, to export into.
+fn export_folder(home: &TempDir) -> PathBuf {
+    let outside = fs::canonicalize(home.path()).unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    outside
+}
+
+fn export_event(event: ExportEvent) -> Message {
+    Message::Export(event)
+}
+
+#[test]
+fn a_vault_is_exported_as_plain_files_once_the_user_confirms() {
+    let (home, old) = readable_notes();
+    let outside = export_folder(&home);
+    let mut pothi = start(None);
+    assert!(from_menu_bar(&pothi, AppCommand::ExportVault).is_none());
+    encrypt(&mut pothi, &old);
+    send(&mut pothi, Message::Import(ImportEvent::Close));
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::ExportVault),
+        Some(Message::Export(ExportEvent::ChooseForVault))
+    ));
+    // The desktop's chooser is never opened here: its task is dropped unrun.
+    drop(pothi.update(export_event(ExportEvent::ChooseForVault)));
+    send(&mut pothi, export_event(ExportEvent::Into(None, None)));
+    assert!(pothi.dialog().is_none());
+
+    send(
+        &mut pothi,
+        export_event(ExportEvent::Into(None, Some(outside.clone()))),
+    );
+    let target = outside.join("notes-encrypted-exported");
+    assert!(dialog_shows(&pothi, &fl!("export-confirm-title")));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("export-confirm-body", target = target.display().to_string())
+    ));
+    assert!(dialog_shows(&pothi, &fl!("export-readable")));
+    assert!(dialog_shows(&pothi, &fl!("export-keeps")));
+    assert!(!target.exists(), "nothing is written before the answer");
+    // One export at a time.
+    assert!(from_menu_bar(&pothi, AppCommand::ExportVault).is_none());
+    drop(pothi.update(export_event(ExportEvent::ChooseForVault)));
+
+    let pressed = click_in_dialog(&pothi, &fl!("export-confirm"));
+    assert!(matches!(
+        pressed[..],
+        [Message::Export(ExportEvent::Confirm)]
+    ));
+    send(&mut pothi, export_event(ExportEvent::Confirm));
+    assert!(dialog_shows(&pothi, &fl!("export-finished")));
+    let (notes, images, folders): (usize, usize, usize) = (2, 1, 2);
+    assert!(dialog_shows(
+        &pothi,
+        &fl!(
+            "export-summary",
+            notes = notes,
+            images = images,
+            folders = folders
+        )
+    ));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("export-to", target = target.display().to_string())
+    ));
+    assert_eq!(fs::read_to_string(target.join("plan.md")).unwrap(), "plan");
+    assert_eq!(
+        fs::read_to_string(target.join("sub/idea.md")).unwrap(),
+        "idea"
+    );
+    assert_eq!(
+        fs::read(target.join("dot.png")).unwrap(),
+        [0x89, b'P', b'N', b'G']
+    );
+    // The vault keeps what it holds.
+    assert_eq!(pothi.explorer.tree().entries().len(), 4);
+    send(&mut pothi, export_event(ExportEvent::Close));
+    assert!(pothi.dialog().is_none());
+}
+
+#[test]
+fn an_entry_is_exported_from_its_menu_and_escape_gives_the_question_up() {
+    let folder = notes();
+    let home = TempDir::new().unwrap();
+    let outside = export_folder(&home);
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    // The desktop's chooser is never opened here: its task is dropped unrun.
+    drop(menu_task(&mut pothi, "projects", EntryAction::Export));
+    let projects = VaultPath::new("projects").unwrap();
+    let into = |what: &VaultPath| {
+        export_event(ExportEvent::Into(Some(what.clone()), Some(outside.clone())))
+    };
+    send(&mut pothi, into(&projects));
+    let target = outside.join("projects");
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("export-confirm-body", target = target.display().to_string())
+    ));
+    // A plain vault's files are readable already.
+    assert!(!dialog_shows(&pothi, &fl!("export-readable")));
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.dialog().is_none());
+    assert!(!target.exists());
+
+    send(&mut pothi, into(&projects));
+    send(&mut pothi, export_event(ExportEvent::Confirm));
+    assert!(target.join("old.md").is_file());
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.dialog().is_none(), "escape closes the report");
+
+    // An entry that left the vault, and a folder inside the vault, are
+    // refused with the reason.
+    send(&mut pothi, into(&VaultPath::new("gone.md").unwrap()));
+    let reason = pothi.session.error().expect("the refusal shows").to_owned();
+    assert!(reason.contains("gone.md"), "{reason}");
+    assert!(pothi.dialog().is_none());
+    send(&mut pothi, Message::DismissError);
+    let inside = folder.path().join("projects");
+    send(
+        &mut pothi,
+        export_event(ExportEvent::Into(None, Some(inside))),
+    );
+    assert_eq!(
+        pothi.session.error(),
+        Some(fl!("export-inside-vault").as_str())
+    );
+}
+
+#[test]
+fn an_export_shows_how_far_it_is_stops_when_asked_and_lists_what_it_did_not_write() {
+    let folder = notes();
+    let home = TempDir::new().unwrap();
+    let outside = export_folder(&home);
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let vault = pothi.vault.clone().unwrap();
+    let export = Export::of(vault, None, &outside).unwrap();
+    assert!(pothi.export.propose(export));
+    let (run, _) = pothi.export.confirm().unwrap();
+    let progress = |count: usize| fl!("exporting-progress", count = count);
+    assert!(dialog_shows(&pothi, &fl!("exporting")));
+    assert!(dialog_shows(&pothi, &progress(0)));
+    send(
+        &mut pothi,
+        export_event(ExportEvent::Progress(run.ticket, 64)),
+    );
+    assert!(dialog_shows(&pothi, &progress(64)));
+
+    let pressed = click_in_dialog(&pothi, &fl!("import-stop"));
+    assert!(matches!(pressed[..], [Message::Export(ExportEvent::Stop)]));
+    send(&mut pothi, export_event(ExportEvent::Stop));
+    assert!(dialog_shows(&pothi, &fl!("import-stopping")));
+    // Escape leaves the writing to its Stop button.
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.export.is_active());
+
+    let not_written = (0..3)
+        .map(|number| pothi_vault::NotWritten {
+            place: outside.join(format!("note-{number}.md")),
+            reason: "no room".to_owned(),
+        })
+        .collect();
+    let report = ExportReport {
+        notes: 1,
+        not_written,
+        not_written_count: 60,
+        ..ExportReport::default()
+    };
+    send(
+        &mut pothi,
+        export_event(ExportEvent::Finished(run.ticket, report)),
+    );
+    assert!(dialog_shows(&pothi, &fl!("export-stopped")));
+    let count: usize = 60;
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("export-not-written", count = count)
+    ));
+    let line = fl!(
+        "export-not-written-line",
+        name = outside.join("note-0.md").display().to_string(),
+        reason = "no room"
+    );
+    assert!(dialog_shows(&pothi, &line));
+    let more: usize = 57;
+    assert!(dialog_shows(&pothi, &fl!("import-and-more", count = more)));
+}
+
+#[test]
+fn an_export_ends_with_its_vault_and_nothing_is_planned_without_one() {
+    let (home, old) = readable_notes();
+    let outside = export_folder(&home);
+    let mut pothi = start(None);
+    // With no vault there is nothing to export.
+    drop(pothi.update(export_event(ExportEvent::ChooseForVault)));
+    send(
+        &mut pothi,
+        export_event(ExportEvent::Into(None, Some(outside.clone()))),
+    );
+    assert!(pothi.dialog().is_none() && pothi.session.error().is_none());
+
+    encrypt(&mut pothi, &old);
+    send(&mut pothi, Message::Import(ImportEvent::Close));
+    let planned = Export::of(pothi.vault.clone().unwrap(), None, &outside).unwrap();
+    send(
+        &mut pothi,
+        export_event(ExportEvent::Into(None, Some(outside.clone()))),
+    );
+    assert!(pothi.export.is_active());
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Lock),
+    );
+    assert!(!pothi.has_encrypted_vault());
+    assert!(!pothi.export.is_active(), "a locked vault exports nothing");
+    // A plan that arrives after the vault locked is dropped.
+    send(&mut pothi, export_event(ExportEvent::Planned(Ok(planned))));
+    assert!(!pothi.export.is_active());
+    send(&mut pothi, export_event(ExportEvent::Confirm));
+    assert!(!outside.join("notes-encrypted-exported").exists());
 }
