@@ -252,6 +252,68 @@ impl<'a, Message> LivePreview<'a, Message> {
             && !self.is_covered
     }
 
+    /// Shades what of line `index`, laid out as `laid` with its top-left
+    /// corner at `origin`, the selection holds: the cells it takes whole
+    /// in a grid (D71), or its text with a mark for a selected line break.
+    fn draw_selection(
+        &self,
+        renderer: &mut cosmic::Renderer,
+        look: &Look,
+        laid: &LaidOutLine,
+        index: usize,
+        origin: Point,
+    ) {
+        let at = |rect: Rectangle| {
+            Rectangle::new(
+                Point::new(origin.x + rect.x, origin.y + rect.y),
+                rect.size(),
+            )
+        };
+        if let Some(cells) = self.document.selected_cells() {
+            let Some(row) = &laid.row else { return };
+            for (column, placed) in row.grid.columns().iter().enumerate() {
+                if cells.holds(index, column) {
+                    let (left, width) = row.grid.cell_span(*placed);
+                    let cell = Rectangle::new(Point::new(left, 0.0), Size::new(width, row.height));
+                    fill(renderer, at(cell), look.selection);
+                }
+            }
+            return;
+        }
+        let Some((start, end)) = self.document.selection() else {
+            return;
+        };
+        if !(start.line..=end.line).contains(&index) {
+            return;
+        }
+        for piece in &laid.pieces {
+            let from = if index == start.line {
+                piece.shown_at(start.byte)
+            } else {
+                0
+            };
+            let to = if index == end.line {
+                piece.shown_at(end.byte)
+            } else {
+                piece.display.text().len()
+            };
+            for rect in piece.paragraph.highlight(
+                0,
+                (from, text::Affinity::After),
+                (to, text::Affinity::Before),
+            ) {
+                fill(renderer, at(piece.placed(rect)), look.selection);
+            }
+        }
+        if index < end.line {
+            // Show that the line break is selected too.
+            let line_end = self.document.line(index).len();
+            let (corner, height) = caret_in_line(laid, line_end, look);
+            let marker = Rectangle::new(corner, Size::new(look.text_size * 0.4, height));
+            fill(renderer, at(marker), look.selection);
+        }
+    }
+
     /// Draws what line `index`, laid out as `laid` with its top-left corner
     /// at `origin`, shows behind its text: the box of the code block it
     /// belongs to, the grid of its table (D71), a task's checkbox (D51),
@@ -308,12 +370,13 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Decides whether a line shows its source: it does when the caret or the
     /// selection touches it. A table is one unit (D71): its rows show
     /// their source when the caret or the selection touches any of them,
-    /// unless it lies within one cell, which the grid shows.
+    /// unless it lies within one cell or takes whole cells, which the
+    /// grid shows.
     fn view_of(&self, line: usize) -> LineView {
         let head = self.document.head();
         let (start, end) = self.document.selection().unwrap_or((head, head));
         let (first, last) = match self.document.table_row(line) {
-            Some(_) if self.document.cell_in_use().is_some() => return LineView::Rendered,
+            Some(_) if self.document.is_in_grid() => return LineView::Rendered,
             Some((_, table)) => (table.first_line, table.last_line),
             None => (line, line),
         };
@@ -1384,7 +1447,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         let bounds = layout.bounds();
         let text_area = bounds.shrink(self.padding);
         let head = self.document.head();
-        let selection = self.document.selection();
+        let selects_cells = self.document.selected_cells().is_some();
         let is_composing = state
             .preedit
             .as_ref()
@@ -1409,37 +1472,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 };
                 self.draw_code_backgrounds(renderer, &look, laid, index, text_area, origin);
 
-                if let Some((start, end)) = selection
-                    && (start.line..=end.line).contains(&index)
-                {
-                    for piece in &laid.pieces {
-                        let from = if index == start.line {
-                            piece.shown_at(start.byte)
-                        } else {
-                            0
-                        };
-                        let to = if index == end.line {
-                            piece.shown_at(end.byte)
-                        } else {
-                            piece.display.text().len()
-                        };
-                        for rect in piece.paragraph.highlight(
-                            0,
-                            (from, text::Affinity::After),
-                            (to, text::Affinity::Before),
-                        ) {
-                            fill(renderer, at(piece.placed(rect)), look.selection);
-                        }
-                    }
-                    if index < end.line {
-                        // Show that the line break is selected too.
-                        let line_end = self.document.line(index).len();
-                        let (corner, height) = caret_in_line(laid, line_end, &look);
-                        let marker =
-                            Rectangle::new(corner, Size::new(look.text_size * 0.4, height));
-                        fill(renderer, at(marker), look.selection);
-                    }
-                }
+                self.draw_selection(renderer, &look, laid, index, origin);
 
                 for piece in &laid.pieces {
                     renderer.fill_paragraph(
@@ -1452,7 +1485,8 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
 
                 draw_text_lines(renderer, laid, origin, &look, defaults.text_color);
 
-                if state.is_focused && index == head.line && !is_composing {
+                let shows_caret = state.is_focused && !is_composing && !selects_cells;
+                if shows_caret && index == head.line {
                     let (corner, height) = caret_in_line(laid, head.byte, &look);
                     fill(
                         renderer,

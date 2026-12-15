@@ -73,6 +73,13 @@ impl Grid {
         &self.columns
     }
 
+    /// Where a cell of `column` starts and how wide it is, between the
+    /// rules beside it: its text with the space on either side.
+    pub(crate) fn cell_span(&self, column: Column) -> (f32, f32) {
+        let pad = self.spacing.pad;
+        (column.left - pad, column.width + 2.0 * pad)
+    }
+
     /// The grid's whole width, its outer rules included.
     pub(crate) fn width(&self) -> f32 {
         self.columns.last().map_or(self.spacing.rule, |last| {

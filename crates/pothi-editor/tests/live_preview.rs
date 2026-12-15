@@ -1995,12 +1995,12 @@ fn a_grid_stays_drawn_with_the_caret_in_a_cell() {
 }
 
 #[test]
-fn a_table_shows_its_source_while_a_selection_crosses_its_cells() {
+fn a_table_shows_its_source_while_a_selection_reaches_beyond_it() {
     // As source every row is a line of text, the `|---|` row too, and a
     // click at a line's start lands before its first pipe.
     let mut document = with_caret(Document::new(TABLE), 4, 3);
     document.perform(Action::MoveTo {
-        position: Position::new(4, 9),
+        position: Position::new(6, 2),
         select: true,
     });
     assert_eq!(
@@ -2033,6 +2033,39 @@ fn a_table_shows_its_source_while_a_selection_crosses_its_cells() {
     assert_eq!(
         clicked(&typed, Point::new(700.0, row(0))),
         Position::new(0, 9)
+    );
+}
+
+#[test]
+fn whole_cells_selected_stay_a_grid_and_are_shaded() {
+    let caret = with_caret(Document::new(TABLE), 4, 3);
+    let mut cells = caret.clone();
+    cells.perform(Action::MoveTo {
+        position: Position::new(2, 9),
+        select: true,
+    });
+    // Still a grid: a click at a row's left lands in its first cell's
+    // text, past the pipe a line of source would start with.
+    let [header, body, _] = grid_rows(2);
+    assert_eq!(
+        clicked(&cells, Point::new(17.0, header)),
+        Position::new(2, 2)
+    );
+    assert_eq!(clicked(&cells, Point::new(17.0, body)), Position::new(4, 2));
+    // The cells taken are shaded, so the picture differs from the caret's.
+    let caret_image = render(&caret, "cells-caret");
+    let element: Element<'_, Action> = live_preview(&cells).into();
+    let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(&caret_image)
+        .expect("the snapshot is compared");
+    assert!(!matches, "selected cells look different from a caret");
+    // Shift+Down from a cell draws the selection into the row below.
+    let header_cell = with_caret(Document::new(TABLE), 2, 9);
+    assert_eq!(
+        actions(&header_cell, [press(Named::ArrowDown, Modifiers::SHIFT)]),
+        [moved_to(4, 9, true)]
     );
 }
 

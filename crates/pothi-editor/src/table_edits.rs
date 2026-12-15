@@ -9,10 +9,10 @@
 //! a caret that a motion brought into a table inside a cell with these
 //! functions, each worked out from the lines and the rows found on them.
 
-use crate::Position;
 use crate::list_edits::Replacement;
 use crate::markdown::{RowKind, Table, TableRow};
-use std::ops::Range;
+use crate::{Motion, Position};
+use std::ops::{Range, RangeInclusive};
 
 /// A cell a row's line holds, as a place for the caret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,23 @@ impl Cell {
     /// Tells whether a caret at `position` is in the cell.
     fn holds(&self, position: Position) -> bool {
         position.line == self.line && (self.text.start..=self.reach).contains(&position.byte)
+    }
+}
+
+/// The cells of one table a selection takes whole (D71): every cell of the
+/// rows and columns between the two cells its ends are in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SelectedCells {
+    /// The first and the last line whose rows are taken.
+    pub(crate) lines: RangeInclusive<usize>,
+    /// The first and the last column taken, from 0.
+    pub(crate) columns: RangeInclusive<usize>,
+}
+
+impl SelectedCells {
+    /// Tells whether the cell of `column` on line `line` is one of them.
+    pub(crate) fn holds(&self, line: usize, column: usize) -> bool {
+        self.lines.contains(&line) && self.columns.contains(&column)
     }
 }
 
@@ -100,6 +117,106 @@ impl NoteTables<'_> {
     /// ends are in the same one: the selections a grid shows.
     pub(crate) fn cell_of(&self, (anchor, head): (Position, Position)) -> Option<Cell> {
         self.cell_at(head).filter(|cell| cell.holds(anchor))
+    }
+
+    /// The cells a selection (anchor, then head) takes whole: those
+    /// between its ends, when the two are in different cells of one
+    /// table.
+    pub(crate) fn cells_between(
+        &self,
+        (anchor, head): (Position, Position),
+    ) -> Option<SelectedCells> {
+        let (from, to) = (self.cell_at(anchor)?, self.cell_at(head)?);
+        let is_one_table = self.row(from.line)?.table == self.row(to.line)?.table;
+        (is_one_table && from != to).then(|| SelectedCells {
+            lines: from.line.min(to.line)..=from.line.max(to.line),
+            columns: from.column.min(to.column)..=from.column.max(to.column),
+        })
+    }
+
+    /// The text of `cells` for the clipboard, as spreadsheets write it:
+    /// one line per row, a tab between two cells, and nothing for a cell
+    /// its row lacks.
+    pub(crate) fn text_of(&self, cells: &SelectedCells) -> String {
+        let rows = cells
+            .lines
+            .clone()
+            .filter(|line| self.row(*line).is_some_and(|row| row.kind != RowKind::Rule));
+        let texts = rows.map(|line| {
+            let row = cells.columns.clone().map(|column| {
+                self.cell(line, column)
+                    .map_or("", |cell| &self.lines[line][cell.text])
+            });
+            row.collect::<Vec<_>>().join("\t")
+        });
+        texts.collect::<Vec<_>>().join("\n")
+    }
+
+    /// The edit that empties `cells`, each keeping the spaces around its
+    /// text, with the selection (anchor, then head) left on the same
+    /// cells. `None` when every one of them is empty.
+    pub(crate) fn emptied(
+        &self,
+        cells: &SelectedCells,
+        selection: (Position, Position),
+    ) -> Option<Replacement> {
+        let (first, last) = (*cells.lines.start(), *cells.lines.end());
+        let mut ends = [selection.0, selection.1];
+        let mut rows = Vec::new();
+        let mut empties_any = false;
+        for line in first..=last {
+            let source = &self.lines[line];
+            let mut kept = String::with_capacity(source.len());
+            let mut copied = 0;
+            for cell in self.cells(line) {
+                if !cells.columns.contains(&cell.column) {
+                    continue;
+                }
+                // An empty cell's place for the caret is one space into
+                // the blank between its pipes.
+                let is_blank = |character: char| matches!(character, ' ' | '\t');
+                let before = &source[copied..cell.text.start];
+                let blank = before.len() - before.trim_end_matches(is_blank).len();
+                let after = &source[cell.text.end..];
+                let has_blank = blank > 0 || after.starts_with(is_blank);
+                kept.push_str(&before[..before.len() - blank]);
+                let place = Position::new(line, kept.len() + usize::from(has_blank));
+                for end in &mut ends {
+                    if cell.holds(*end) {
+                        *end = place;
+                    }
+                }
+                kept.push_str(&before[before.len() - blank..]);
+                empties_any |= !cell.text.is_empty();
+                copied = cell.text.end;
+            }
+            kept.push_str(&source[copied..]);
+            rows.push(kept);
+        }
+        empties_any.then(|| Replacement {
+            start: Position::new(first, 0),
+            end: Position::new(last, self.lines[last].len()),
+            text: rows.join("\n"),
+            selection: (ends[0], ends[1]),
+        })
+    }
+
+    /// The cell beside `cell` in its row that a selection reaches with
+    /// `motion`: the one before or after it, or the row's first or last;
+    /// `cell` itself where the row has none there. `None` for a motion
+    /// that leaves the row.
+    pub(crate) fn reached(&self, cell: &Cell, motion: Motion) -> Option<Cell> {
+        let beside = match motion {
+            Motion::Left | Motion::WordLeft => {
+                let before = cell.column.checked_sub(1);
+                before.and_then(|column| self.cell(cell.line, column))
+            }
+            Motion::Right | Motion::WordRight => self.cell(cell.line, cell.column + 1),
+            Motion::LineStart => self.cells(cell.line).next(),
+            Motion::LineEnd => self.cells(cell.line).last(),
+            Motion::DocumentStart | Motion::DocumentEnd => return None,
+        };
+        Some(beside.unwrap_or_else(|| cell.clone()))
     }
 
     /// The nearest place in a cell for a caret at `position`: where it is

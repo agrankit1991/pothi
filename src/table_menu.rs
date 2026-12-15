@@ -12,7 +12,8 @@ use pothi_editor::{CellAlignment, ColumnChange, Document, EditorCommand, RowChan
 
 /// The entries for the cell the caret of `document` is in, each change
 /// greyed out where it does not apply and the column's alignment ticked;
-/// with the caret in no cell of a grid, every entry greyed out.
+/// with the caret in no cell of a grid, every entry greyed out. Whole
+/// cells selected leave only the table's markdown on offer.
 pub(crate) fn entries(document: &Document) -> Vec<MenuEntry<EditorCommand>> {
     let is_in_cell = document.is_in_cell();
     let change = |label: String, change: TableChange| {
@@ -70,7 +71,7 @@ pub(crate) fn entries(document: &Document) -> Vec<MenuEntry<EditorCommand>> {
         MenuEntry::command(
             fl!("table-show-markdown"),
             EditorCommand::ShowTableSource,
-            is_in_cell,
+            document.can_show_table_source(),
         ),
     ]
 }

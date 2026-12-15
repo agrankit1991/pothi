@@ -281,3 +281,124 @@ fn text_for_a_cell_keeps_pipes_as_text_and_stays_on_one_line() {
     assert_eq!(cell_text("नमस्ते"), "नमस्ते");
     assert_eq!(cell_text(""), "");
 }
+
+/// The lines and columns of the cells a selection from `from` to `to`
+/// (each a line and a byte) takes whole in `note`.
+fn between(
+    note: &Note,
+    from: (usize, usize),
+    to: (usize, usize),
+) -> Option<(RangeInclusive<usize>, RangeInclusive<usize>)> {
+    note.tables()
+        .cells_between((at(from.0, from.1), at(to.0, to.1)))
+        .map(|cells| (cells.lines, cells.columns))
+}
+
+#[test]
+fn a_selection_takes_the_cells_between_its_ends() {
+    let note = Note::new("| ab | c | d |\n|---|---|---|\n| x | y | z |\n\n| q |\n|---|\n| r |");
+    // Within one cell it is a selection of text.
+    assert_eq!(between(&note, (0, 2), (0, 4)), None);
+    assert_eq!(between(&note, (0, 3), (0, 7)), Some((0..=0, 0..=1)));
+    // Whichever way it was drawn.
+    assert_eq!(between(&note, (2, 10), (0, 7)), Some((0..=2, 1..=2)));
+    assert_eq!(between(&note, (0, 11), (2, 2)), Some((0..=2, 0..=2)));
+    // An end on a pipe, outside the table or in another table takes none.
+    assert_eq!(between(&note, (0, 0), (0, 7)), None);
+    assert_eq!(between(&note, (0, 2), (3, 0)), None);
+    assert_eq!(between(&note, (0, 2), (6, 2)), None);
+}
+
+#[test]
+fn selected_cells_give_their_text_row_by_row() {
+    let note = Note::new("| ab | c | d |\n|---|---|---|\n| x | y\n| **b** |  | z |");
+    let cells = SelectedCells {
+        lines: 0..=3,
+        columns: 1..=2,
+    };
+    // The `|---|` row gives no line, and a cell its row lacks no text.
+    assert_eq!(note.tables().text_of(&cells), "c\td\ny\t\n\tz");
+    assert!(cells.holds(3, 2));
+    assert!(!cells.holds(3, 0));
+    assert!(!cells.holds(4, 1));
+    let first = SelectedCells {
+        lines: 3..=3,
+        columns: 0..=0,
+    };
+    assert_eq!(note.tables().text_of(&first), "**b**");
+}
+
+#[test]
+fn emptied_cells_keep_their_blanks_and_the_selection_its_cells() {
+    for table in [
+        "| ab | c |\n|---|---|\n| x | y |",
+        "|ab|c|\n|---|---|\n|x|y|",
+        "|   ab|  c  |\n|---|---|\n|x   |\ty\t|",
+    ] {
+        let note = Note::new(table);
+        let tables = note.tables();
+        let selection = (note.cell(0, 0).end(), note.cell(2, 1).start());
+        let cells = tables.cells_between(selection).unwrap();
+        let emptied = tables.emptied(&cells, selection).unwrap();
+        assert_eq!(emptied.start, at(0, 0), "{table:?}");
+        assert_eq!(emptied.end, at(2, note.lines[2].len()), "{table:?}");
+        // Only the cells' text is gone.
+        assert_eq!(emptied.text.len(), table.len() - "abcxy".len(), "{table:?}");
+        let after = Note::new(&emptied.text);
+        assert_eq!(after.lines[1], note.lines[1]);
+        for (line, column) in [(0, 0), (0, 1), (2, 0), (2, 1)] {
+            assert!(after.cell(line, column).text.is_empty(), "{table:?}");
+        }
+        // The selection is on the same cells, which have no more to give.
+        let kept = after.tables().cells_between(emptied.selection);
+        assert_eq!(kept, Some(cells.clone()), "{table:?}");
+        assert_eq!(after.tables().emptied(&cells, emptied.selection), None);
+    }
+}
+
+#[test]
+fn a_row_without_its_closing_pipe_loses_the_last_cell_it_is_emptied_of() {
+    // Markdown reads `|  | ` as one cell, so the emptied cell is one the
+    // row lacks from then on, as it is when its text is deleted by hand.
+    let note = Note::new("| ab | c\n|---|---\n| x | y");
+    let selection = (at(2, 2), at(2, 6));
+    let cells = note.tables().cells_between(selection).unwrap();
+    let emptied = note.tables().emptied(&cells, selection).unwrap();
+    assert_eq!(emptied.text, "|  | ");
+    assert_eq!(emptied.selection, (at(2, 2), at(2, 5)));
+    let after = Note::new("| ab | c\n|---|---\n|  | ");
+    assert_eq!(after.tables().cells(2).count(), 1);
+}
+
+#[test]
+fn emptying_takes_only_the_columns_selected() {
+    let note = Note::new("| ab | c | d |\n|---|---|---|\n| x | y | z |");
+    let selection = (at(0, 7), at(2, 6));
+    let cells = note.tables().cells_between(selection).unwrap();
+    let emptied = note.tables().emptied(&cells, selection).unwrap();
+    assert_eq!(emptied.text, "| ab |  | d |\n|---|---|---|\n| x |  | z |");
+    assert_eq!(emptied.selection, (at(0, 7), at(2, 6)));
+}
+
+#[test]
+fn a_selection_reaches_the_cell_beside_its_head_within_the_row() {
+    let note = Note::new("| ab | c | d |\n|---|---|---|\n| x | y");
+    let column = |line: usize, column: usize, motion: Motion| {
+        let reached = note.tables().reached(&note.cell(line, column), motion);
+        reached.map(|cell| (cell.line, cell.column))
+    };
+    assert_eq!(column(0, 1, Motion::Left), Some((0, 0)));
+    assert_eq!(column(0, 1, Motion::WordLeft), Some((0, 0)));
+    assert_eq!(column(0, 1, Motion::Right), Some((0, 2)));
+    assert_eq!(column(0, 1, Motion::WordRight), Some((0, 2)));
+    assert_eq!(column(0, 1, Motion::LineStart), Some((0, 0)));
+    assert_eq!(column(0, 1, Motion::LineEnd), Some((0, 2)));
+    // At the row's ends, and where a short row lacks the cell, it stays.
+    assert_eq!(column(0, 0, Motion::Left), Some((0, 0)));
+    assert_eq!(column(0, 2, Motion::Right), Some((0, 2)));
+    assert_eq!(column(2, 1, Motion::Right), Some((2, 1)));
+    assert_eq!(column(2, 0, Motion::LineEnd), Some((2, 1)));
+    // Other motions leave the row.
+    assert_eq!(column(0, 1, Motion::DocumentStart), None);
+    assert_eq!(column(0, 1, Motion::DocumentEnd), None);
+}

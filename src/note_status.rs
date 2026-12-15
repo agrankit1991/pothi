@@ -23,7 +23,8 @@ pub(crate) struct NoteStatus {
 
 impl NoteStatus {
     /// The status of `session`'s text. Words are counted line by line, so
-    /// the text is never copied.
+    /// the text is never copied; only whole cells of a table are, which
+    /// are few.
     pub(crate) fn of(session: &Session) -> Self {
         let document = session.document();
         let head = document.head();
@@ -38,11 +39,18 @@ impl NoteStatus {
             let end = Position::new(last, document.line(last).len());
             (Position::new(0, 0), end, false)
         };
+        // Whole cells of a table hold less than the text between the
+        // selection's ends.
+        let words = if document.selects_whole_cells() {
+            document.selected_text().as_deref().map_or(0, words_in)
+        } else {
+            words_between(document, start, end)
+        };
         Self {
             save: session.save_state(),
             line: head.line + 1,
             column: column + 1,
-            words: words_between(document, start, end),
+            words,
             counts_selection,
         }
     }

@@ -55,3 +55,20 @@ fn the_column_counts_characters_not_bytes() {
     let status = NoteStatus::of(&session);
     assert_eq!((status.line, status.column), (1, 7));
 }
+
+#[test]
+fn whole_cells_selected_count_the_words_they_hold() {
+    let mut session = session("| one two | three |\n|---|---|\n| four | five six |");
+    session.edit(Action::MoveTo {
+        position: Position::new(0, 12),
+        select: false,
+    });
+    session.edit(Action::MoveTo {
+        position: Position::new(2, 9),
+        select: true,
+    });
+    // The second column's two cells in full, "three" and "five six",
+    // without "four", which lies between the selection's ends.
+    let status = NoteStatus::of(&session);
+    assert_eq!((status.words, status.counts_selection), (3, true));
+}

@@ -70,3 +70,12 @@ fn a_grid_without_columns_is_one_rule_wide() {
     assert_eq!(grid.column_at(3.0), None);
     assert_eq!(grid.rules().collect::<Vec<_>>(), [0.0]);
 }
+
+#[test]
+fn a_cell_spans_from_one_rule_to_the_next() {
+    let grid = Grid::new(&[30.0, 50.0], 400.0, SPACING);
+    let [first, second] = [grid.columns()[0], grid.columns()[1]];
+    // Rules at 0, 39 and 98, each 1 wide.
+    assert_eq!(grid.cell_span(first), (1.0, 38.0));
+    assert_eq!(grid.cell_span(second), (40.0, 58.0));
+}

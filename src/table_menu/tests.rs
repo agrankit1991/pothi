@@ -159,3 +159,25 @@ fn the_columns_alignment_is_the_one_ticked() {
         EntryState::Ticked(true)
     );
 }
+
+#[test]
+fn whole_cells_selected_offer_the_tables_markdown_alone() {
+    let mut document = with_caret(4, 2);
+    document.perform(Action::MoveTo {
+        position: Position::new(5, 6),
+        select: true,
+    });
+    assert_eq!(document.selected_text().as_deref(), Some("1\t2\n3\t4"));
+    for (command, state) in states(&entries(&document)) {
+        let expected = if command == EditorCommand::ShowTableSource {
+            EntryState::Enabled
+        } else {
+            EntryState::Disabled
+        };
+        assert_eq!(state, expected, "{command:?}");
+    }
+    assert_eq!(
+        shape(&entries(&document)),
+        shape(&entries(&with_caret(4, 2)))
+    );
+}

@@ -8,7 +8,7 @@ use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, Table, TableRow, TextStyle};
 use crate::table_changes::{self, TableChange};
-use crate::table_edits::{self, Cell, CellKey, CellMove, NoteTables};
+use crate::table_edits::{self, Cell, CellKey, CellMove, NoteTables, SelectedCells};
 use pothi_highlight::CodeHighlights;
 use pothi_markdown::Embed;
 use std::ops::Range;
@@ -364,14 +364,23 @@ impl Document {
     /// it and moves the caret otherwise. False while nothing is selected.
     #[must_use]
     pub fn selection_holds(&self, position: Position) -> bool {
+        if let Some(cells) = self.selected_cells() {
+            let pressed = self.tables().cell_at(position);
+            return pressed.is_some_and(|cell| cells.holds(cell.line, cell.column));
+        }
         self.selection()
             .is_some_and(|(start, end)| (start..=end).contains(&position))
     }
 
     /// The selected text for the clipboard, lines joined with `\n`; `None`
-    /// when the selection is empty.
+    /// when the selection is empty. Whole cells of a table (D71) give
+    /// their text as spreadsheets write it: a line per row, a tab between
+    /// two cells.
     #[must_use]
     pub fn selected_text(&self) -> Option<String> {
+        if let Some(cells) = self.selected_cells() {
+            return Some(self.tables().text_of(&cells));
+        }
         let (start, end) = self.selection()?;
         Some(self.text_between(start, end))
     }
@@ -493,14 +502,26 @@ impl Document {
     /// source until the caret moves; in a table shown as its markdown the
     /// caret goes anywhere.
     fn settle_in_a_cell(&mut self) {
-        if self.anchor != self.head || self.source_table.is_some() {
+        if self.source_table.is_some() {
             return;
         }
-        let settled = self.tables().settled(self.head);
+        let tables = self.tables();
+        let is_caret = self.anchor == self.head;
+        // A selection drawn out of a cell takes whole cells while its
+        // head stays in the cell's table, so the head rests in a cell too.
+        let table_of = |position: Position| tables.row(position.line).map(|row| row.table);
+        let extends_from_a_cell =
+            tables.cell_at(self.anchor).is_some() && table_of(self.anchor) == table_of(self.head);
+        if !is_caret && !extends_from_a_cell {
+            return;
+        }
+        let settled = tables.settled(self.head);
         if settled != self.head {
             self.history.close_group();
-            self.anchor = settled;
             self.head = settled;
+            if is_caret {
+                self.anchor = settled;
+            }
         }
     }
 
@@ -521,6 +542,22 @@ impl Document {
             return None;
         }
         self.tables().cell_of((self.anchor, self.head))
+    }
+
+    /// The cells the selection takes whole (D71): those between its ends
+    /// when the two are in different cells of one table, which its grid
+    /// shows shaded. None in a table shown as its markdown.
+    pub(crate) fn selected_cells(&self) -> Option<SelectedCells> {
+        if self.is_in_source_table() {
+            return None;
+        }
+        self.tables().cells_between((self.anchor, self.head))
+    }
+
+    /// Tells whether the selection is one a table's grid shows (D71):
+    /// within one cell, or of whole cells.
+    pub(crate) fn is_in_grid(&self) -> bool {
+        self.cell_in_use().is_some() || self.selected_cells().is_some()
     }
 
     /// Tells whether the caret is in the table shown as its markdown.
@@ -544,12 +581,26 @@ impl Document {
     }
 
     /// Tells whether the caret, or the whole selection, is in one cell of
-    /// a table drawn as a grid (D71): where [`Action::ChangeTable`] and
-    /// [`Action::ShowTableSource`] have a table to act on, so a menu for
-    /// tables has something to offer.
+    /// a table drawn as a grid (D71): where [`Action::ChangeTable`] has a
+    /// table to act on, so a menu for tables has something to offer.
     #[must_use]
     pub fn is_in_cell(&self) -> bool {
         self.cell_in_use().is_some()
+    }
+
+    /// Tells whether the selection takes whole cells of a table (D71), in
+    /// which case [`selected_text`](Self::selected_text) holds less than
+    /// the text between its ends.
+    #[must_use]
+    pub fn selects_whole_cells(&self) -> bool {
+        self.selected_cells().is_some()
+    }
+
+    /// Tells whether [`Action::ShowTableSource`] has a table to show: the
+    /// selection is in one cell of a grid or takes whole cells of it.
+    #[must_use]
+    pub fn can_show_table_source(&self) -> bool {
+        self.is_in_grid()
     }
 
     /// Tells whether [`Action::ChangeTable`] with `change` would change
@@ -576,10 +627,23 @@ impl Document {
 
     /// Shows the table the caret is in as its markdown.
     fn show_table_source(&mut self) {
-        if let Some(cell) = self.cell_in_use() {
+        if self.is_in_grid() {
             self.history.close_group();
-            self.source_table = self.tables().row(cell.line).map(|row| row.table);
+            self.source_table = self.tables().row(self.head.line).map(|row| row.table);
         }
+    }
+
+    /// Empties the cells the selection takes whole, their rows and
+    /// columns staying, and tells whether it takes any.
+    fn empty_selected_cells(&mut self) -> bool {
+        let Some(cells) = self.selected_cells() else {
+            return false;
+        };
+        let emptied = self.tables().emptied(&cells, (self.anchor, self.head));
+        if let Some(emptied) = emptied {
+            self.apply(emptied);
+        }
+        true
     }
 
     /// `target` kept inside the cell in use, so a deletion from the caret
@@ -593,7 +657,14 @@ impl Document {
     /// whether the selection was in one.
     fn move_by_cell(&mut self, key: CellKey) -> bool {
         let tables = self.tables();
-        let Some(cell) = tables.cell_of((self.anchor, self.head)) else {
+        let selection = (self.anchor, self.head);
+        // From whole cells the key moves on from the cell the selection
+        // ends in.
+        let cell = tables.cell_of(selection).or_else(|| {
+            let cells = tables.cells_between(selection);
+            cells.and_then(|_| tables.cell_at(self.head))
+        });
+        let Some(cell) = cell else {
             return false;
         };
         match tables.moved(&cell, key) {
@@ -743,6 +814,13 @@ impl Document {
         } else {
             EditKind::Other
         };
+        // Text typed over whole cells goes into the one the selection
+        // ends in, in place of its text.
+        if self.selected_cells().is_some()
+            && let Some(cell) = self.tables().cell_at(self.head)
+        {
+            (self.anchor, self.head) = (cell.start(), cell.end());
+        }
         if self.cell_in_use().is_some() {
             self.replace_selection(&table_edits::cell_text(text), kind);
         } else {
@@ -753,6 +831,9 @@ impl Document {
     /// Deletes the selection, or with none the text between the caret
     /// and `target`, as far as the cell in use reaches.
     fn delete_to(&mut self, target: Position, kind: EditKind) {
+        if self.empty_selected_cells() {
+            return;
+        }
         let range = self.selection().unwrap_or_else(|| {
             let target = self.within_cell(target);
             (self.head.min(target), self.head.max(target))
@@ -813,10 +894,17 @@ impl Document {
     /// selection is in no cell or the motion is the same there as
     /// anywhere: within its text the caret stays in the cell, and from
     /// the text's edge it steps to the cell before or after. A selection
-    /// being extended (`select`) leaves the cell from its edge as it
-    /// would leave any text.
+    /// being extended (`select`) takes whole cells from there: from its
+    /// cell's edge, and from cell to cell once it holds more than one, its
+    /// head goes to the cell beside it in the row.
     fn target_from_cell(&self, motion: Motion, select: bool) -> Option<Position> {
         let tables = self.tables();
+        if select
+            && self.selected_cells().is_some()
+            && let Some(cell) = tables.cell_at(self.head)
+        {
+            return tables.reached(&cell, motion).map(|reached| reached.start());
+        }
         let cell = tables.cell_of((self.anchor, self.head))?;
         let head = self.head;
         let (backward, is_at_edge) = match motion {
@@ -833,7 +921,15 @@ impl Document {
             Motion::LineStart | Motion::LineEnd if is_at_edge => Some(head),
             Motion::LineStart | Motion::LineEnd => Some(edge),
             _ if !is_at_edge => Some(self.motion_target(motion).clamp(cell.start(), cell.end())),
-            _ if select => None,
+            _ if select && self.is_in_source_table() => None,
+            _ if select => tables.reached(&cell, motion).map(|reached| {
+                // Back in its own cell the head stays at the edge it left.
+                if reached == cell {
+                    head
+                } else {
+                    reached.start()
+                }
+            }),
             _ if backward => Some(tables.stop_before(&cell)),
             _ => Some(tables.stop_after(&cell)),
         }
@@ -843,6 +939,9 @@ impl Document {
     /// item's indentation when the caret is in it (D51), otherwise one
     /// character, and nothing before a table cell's text (D71).
     fn backspace(&mut self) {
+        if self.empty_selected_cells() {
+            return;
+        }
         let range = if let Some(selection) = self.selection() {
             selection
         } else {
