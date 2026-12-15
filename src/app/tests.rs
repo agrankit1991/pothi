@@ -6136,3 +6136,27 @@ fn a_question_about_a_link_does_not_outlive_its_vault() {
     pothi.forget_vault();
     assert!(pothi.link_question.is_none());
 }
+
+#[test]
+fn tags_typed_in_the_vault_search_narrow_it_and_follow_the_index() {
+    let (folder, mut pothi) = searchable();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "---\ntags: [archive]\n---\nold\nan old plan",
+    )
+    .unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    search_vault(&mut pothi, "plan");
+    assert_eq!(found_lines(&pothi).len(), 3);
+
+    vault_search(&mut pothi, VaultSearchEvent::Tags("#Archive".into()));
+    assert_eq!(found_lines(&pothi), [("projects/old.md", 4)]);
+
+    // A tag another program writes is found once the index has read it.
+    fs::write(folder.path().join("top.md"), "top plan #archive/2026").unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    assert_eq!(found_lines(&pothi), [("projects/old.md", 4), ("top.md", 0)]);
+
+    vault_search(&mut pothi, VaultSearchEvent::Tags(String::new()));
+    assert_eq!(found_lines(&pothi).len(), 4);
+}

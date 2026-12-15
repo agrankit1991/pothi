@@ -32,7 +32,7 @@ fn vault_of(files: &[(&str, &str)]) -> (TempDir, Vault, Tree) {
 /// found, as the app does in the background.
 fn carry_out(search: &mut VaultSearch, vault: &Vault, tree: &Tree, reading: Option<Reading>) {
     let reading = reading.expect("a reading starts");
-    let found = reading.carried_out(vault, tree, None);
+    let found = reading.carried_out(vault, tree, &Index::default(), None);
     search.finished(reading.run.ticket, found);
 }
 
@@ -104,6 +104,7 @@ fn a_scope_is_a_folder_with_all_under_it_and_the_names_that_pass() {
     let work = Scope {
         folder: Some(path("work")),
         names: NameFilter::default(),
+        tags: TagFilter::default(),
     };
     assert!(work.holds(&path("work/c.md")));
     assert!(work.holds(&path("work/deep/d.md")));
@@ -113,6 +114,7 @@ fn a_scope_is_a_folder_with_all_under_it_and_the_names_that_pass() {
     let named = Scope {
         folder: Some(path("work")),
         names: NameFilter::new("d"),
+        tags: TagFilter::default(),
     };
     assert!(named.holds(&path("work/deep/d.md")));
     assert!(!named.holds(&path("work/c.md")));
@@ -293,7 +295,12 @@ fn the_open_notes_text_is_read_in_the_place_of_its_file() {
     let reading = search.set_query("alpha".to_owned()).unwrap();
     let open = path("a.md");
     let found = reading
-        .carried_out(&vault, &tree, Some((&open, "typed\nsince: alpha")))
+        .carried_out(
+            &vault,
+            &tree,
+            &Index::default(),
+            Some((&open, "typed\nsince: alpha")),
+        )
         .unwrap();
     search.finished(reading.run.ticket, Some(found));
     assert_eq!(
@@ -395,7 +402,10 @@ fn a_newer_reading_stops_the_one_before_and_alone_is_taken() {
     assert_ne!(first.run.ticket, second.run.ticket);
 
     // The first was stopped: it gives nothing, and nothing changes.
-    assert_eq!(first.carried_out(&vault, &tree, None), None);
+    assert_eq!(
+        first.carried_out(&vault, &tree, &Index::default(), None),
+        None
+    );
     search.finished(first.run.ticket, None);
     assert_eq!(search.tally(), VaultTally::Reading);
     // Even a result it had found by then is not taken.
@@ -408,7 +418,7 @@ fn a_newer_reading_stops_the_one_before_and_alone_is_taken() {
     search.finished(first.run.ticket, Some(stale));
     assert_eq!(search.tally(), VaultTally::Reading);
 
-    let found = second.carried_out(&vault, &tree, None);
+    let found = second.carried_out(&vault, &tree, &Index::default(), None);
     search.finished(second.run.ticket, found);
     assert_eq!(search.lines().len(), 2);
     // A second answer under the same ticket changes nothing.
@@ -705,4 +715,122 @@ fn a_folder_is_chosen_by_its_number_among_the_trees_folders() {
     assert_eq!(search.lines().len(), 1);
     // The folder gone from the vault, no choice is the one read.
     assert_eq!(search.folder_index(&Tree::default()), None);
+}
+
+#[test]
+fn tags_pass_in_any_case_with_or_without_the_mark_and_with_what_is_nested() {
+    let tagged =
+        |tags: &[&str]| -> Vec<String> { tags.iter().map(|tag| (*tag).to_owned()).collect() };
+    let filter = TagFilter::new(" #Work, idea/  \tनोट ");
+    assert!(filter.passes(&tagged(&["work"])));
+    assert!(filter.passes(&tagged(&["other", "WORK/urgent"])));
+    assert!(filter.passes(&tagged(&["Idea"])));
+    assert!(filter.passes(&tagged(&["नोट"])));
+    assert!(!filter.passes(&tagged(&["workshop"])));
+    assert!(!filter.passes(&tagged(&["my/work"])));
+    assert!(!filter.passes(&tagged(&[])));
+
+    // Without a tag asked for, every note passes.
+    for none in ["", " , # /"] {
+        let filter = TagFilter::new(none);
+        assert!(filter.is_empty());
+        assert!(filter.passes(&tagged(&[])));
+        assert!(filter.passes(&tagged(&["any"])));
+    }
+}
+
+/// Carries `reading` out with the tags `index` holds, the note `open`
+/// read as the editor holds it.
+fn carry_out_with(
+    search: &mut VaultSearch,
+    vault: &Vault,
+    tree: &Tree,
+    index: &Index,
+    open: Option<(&VaultPath, &str)>,
+    reading: Option<Reading>,
+) {
+    let reading = reading.expect("a reading starts");
+    let found = reading.carried_out(vault, tree, index, open);
+    search.finished(reading.run.ticket, found);
+}
+
+#[test]
+fn tags_narrow_the_notes_read_by_what_the_index_holds() {
+    let files = [
+        ("plan.md", "---\ntags: [work]\n---\nalpha plan"),
+        ("ideas.md", "alpha idea #idea/new"),
+        ("bare.md", "alpha bare"),
+    ];
+    let (_folder, vault, tree) = vault_of(&files);
+    let index = Index::read(&vault, &tree, &Index::default());
+    let mut search = searched(&vault, &tree, "alpha");
+    assert_eq!(search.lines().len(), 3);
+    assert!(!search.filters_by_tag());
+
+    let reading = search.set_tags("work".to_owned());
+    assert_eq!(search.tags(), "work");
+    assert!(search.filters_by_tag());
+    carry_out_with(&mut search, &vault, &tree, &index, None, reading);
+    assert_eq!(listed(&search), [("plan.md", 3, "alpha plan")]);
+
+    let reading = search.set_tags("#idea, work".to_owned());
+    carry_out_with(&mut search, &vault, &tree, &index, None, reading);
+    assert_eq!(
+        listed(&search),
+        [
+            ("ideas.md", 0, "alpha idea #idea/new"),
+            ("plan.md", 3, "alpha plan")
+        ]
+    );
+
+    // A note the index has not read carries no tag.
+    let reading = search.read_again();
+    carry_out_with(&mut search, &vault, &tree, &Index::default(), None, reading);
+    assert_eq!(search.lines().len(), 0);
+
+    let reading = search.set_tags(String::new());
+    carry_out_with(&mut search, &vault, &tree, &index, None, reading);
+    assert_eq!(search.lines().len(), 3);
+}
+
+#[test]
+fn the_open_notes_tags_are_those_in_the_editor() {
+    let files = [
+        ("plan.md", "---\ntags: [work]\n---\nalpha plan"),
+        ("bare.md", "alpha bare"),
+    ];
+    let (_folder, vault, tree) = vault_of(&files);
+    let index = Index::read(&vault, &tree, &Index::default());
+    let mut search = VaultSearch::default();
+    search.set_query("alpha".to_owned());
+    let reading = search.set_tags("work".to_owned());
+    // The tag was taken off the plan and put on the other note, neither
+    // saved yet.
+    let plan = path("plan.md");
+    carry_out_with(
+        &mut search,
+        &vault,
+        &tree,
+        &index,
+        Some((&plan, "alpha plan")),
+        reading,
+    );
+    assert_eq!(search.lines().len(), 0);
+    let bare = path("bare.md");
+    let reading = search.read_again();
+    carry_out_with(
+        &mut search,
+        &vault,
+        &tree,
+        &index,
+        Some((&bare, "alpha bare #work")),
+        reading,
+    );
+    assert_eq!(
+        listed(&search),
+        [
+            ("bare.md", 0, "alpha bare #work"),
+            ("plan.md", 3, "alpha plan")
+        ]
+    );
 }

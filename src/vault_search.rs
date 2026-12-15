@@ -15,6 +15,8 @@ use crate::file_form;
 use crate::note_spot::{NoteSpot, SpotInNote};
 use crate::text_query::{MatchSwitch, Matching, TextQuery};
 use pothi_editor::{Document, Mark, Reveal, note_lines};
+use pothi_index::Index;
+use pothi_markdown::outline;
 use pothi_vault::{EntryKind, Tree, Vault, VaultPath};
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
@@ -84,6 +86,48 @@ impl NameFilter {
     }
 }
 
+/// Which notes a search reads, by the tags they carry (D84).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TagFilter {
+    /// The tags asked for, in lower case, without `#`; none when every
+    /// note passes.
+    wanted: Vec<String>,
+}
+
+impl TagFilter {
+    /// The filter `typed` asks for: tags separated by commas or blanks,
+    /// with or without `#`, whatever the case of letters. A note passes
+    /// when it carries one of them, or a tag nested under one: `work`
+    /// passes a note tagged `work/urgent`. Without a tag, every note
+    /// passes.
+    pub(crate) fn new(typed: &str) -> Self {
+        let wanted = typed
+            .split(|character: char| character == ',' || character.is_whitespace())
+            .map(|tag| tag.trim_start_matches('#').trim_end_matches('/'))
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        Self { wanted }
+    }
+
+    /// Whether the filter leaves every note in.
+    fn is_empty(&self) -> bool {
+        self.wanted.is_empty()
+    }
+
+    /// Whether a note that carries `tags` is read.
+    fn passes(&self, tags: &[String]) -> bool {
+        self.is_empty()
+            || tags.iter().any(|tag| {
+                let tag = tag.to_lowercase();
+                self.wanted.iter().any(|wanted| {
+                    tag.strip_prefix(wanted.as_str())
+                        .is_some_and(|nested| nested.is_empty() || nested.starts_with('/'))
+                })
+            })
+    }
+}
+
 /// One name of a [`NameFilter`] as a pattern.
 fn pattern_of(mask: &str) -> String {
     if !mask.contains(['*', '?']) {
@@ -102,7 +146,7 @@ fn pattern_of(mask: &str) -> String {
 }
 
 /// Where a search looks: the notes of one folder, or of the whole vault,
-/// whose names pass a filter.
+/// whose names and tags pass their filters.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scope {
     /// The folder whose notes are read, those of the folders in it
@@ -110,10 +154,12 @@ pub(crate) struct Scope {
     pub(crate) folder: Option<VaultPath>,
     /// Which of them are read, by name.
     pub(crate) names: NameFilter,
+    /// Which of them are read, by tag.
+    pub(crate) tags: TagFilter,
 }
 
 impl Scope {
-    /// Whether `note` is one the search reads.
+    /// Whether `note` is one the search reads, by its place and name.
     fn holds(&self, note: &VaultPath) -> bool {
         self.folder
             .as_ref()
@@ -237,20 +283,33 @@ impl Reading {
     /// change not yet saved is found. `None` when the reading was asked
     /// to stop, which it notices between two notes.
     ///
+    /// With a tag filter, a note's tags are those `index` holds for it,
+    /// and the open note's are read from its text in the editor: a note
+    /// the index has not read yet carries none.
+    ///
     /// When a reading is cut at [`MAX_LINES`], which notes it got to
     /// depends on how the cores shared the work.
     pub(crate) fn carried_out(
         &self,
         vault: &Vault,
         tree: &Tree,
+        index: &Index,
         open: Option<(&VaultPath, &str)>,
     ) -> Option<Found> {
+        let tags = &self.scope.tags;
+        let open_tags = open
+            .filter(|_| !tags.is_empty())
+            .map(|(note, text)| (note, outline(text).tags));
+        let is_tagged = |note: &VaultPath| match &open_tags {
+            Some((open, in_editor)) if *open == note => tags.passes(in_editor),
+            _ => tags.passes(index.tags(note)),
+        };
         let notes: Vec<&VaultPath> = tree
             .entries()
             .iter()
             .filter(|entry| entry.kind == EntryKind::Note)
             .map(|entry| &entry.path)
-            .filter(|note| self.scope.holds(note))
+            .filter(|note| self.scope.holds(note) && is_tagged(note))
             .collect();
         let taken = AtomicUsize::new(0);
         let read = pothi_parallel_map::mapped(&notes, |note| {
@@ -354,6 +413,8 @@ pub(crate) struct VaultSearch {
     matching: Matching,
     /// The names typed for the [`NameFilter`].
     names: String,
+    /// The tags typed for the [`TagFilter`].
+    tags: String,
     folder: Option<VaultPath>,
     is_shown: bool,
     /// Whether `query` is taken as a pattern and is none.
@@ -433,6 +494,24 @@ impl VaultSearch {
         self.read()
     }
 
+    /// The tags typed that say which notes are read.
+    pub(crate) fn tags(&self) -> &str {
+        &self.tags
+    }
+
+    /// Reads only the notes `tags` pass ([`TagFilter::new`]); gives the
+    /// reading to carry out, if any.
+    pub(crate) fn set_tags(&mut self, tags: String) -> Option<Reading> {
+        self.tags = tags;
+        self.read()
+    }
+
+    /// Whether the search reads notes by their tags, so that it is read
+    /// again when the vault's index, which holds them, is.
+    pub(crate) fn filters_by_tag(&self) -> bool {
+        !TagFilter::new(&self.tags).is_empty()
+    }
+
     /// Reads only the notes in `folder`, or with `None` the whole
     /// vault's; gives the reading to carry out, if any.
     pub(crate) fn set_folder(&mut self, folder: Option<VaultPath>) -> Option<Reading> {
@@ -494,6 +573,7 @@ impl VaultSearch {
             scope: Scope {
                 folder: self.folder.clone(),
                 names: NameFilter::new(&self.names),
+                tags: TagFilter::new(&self.tags),
             },
         })
     }

@@ -593,6 +593,8 @@ pub(crate) enum VaultSearchEvent {
     Toggle(MatchSwitch),
     /// The names of the notes to read changed.
     Names(String),
+    /// The tags of the notes to read changed.
+    Tags(String),
     /// A folder to read was picked, by its number among the choices.
     Folder(usize),
     /// A reading of the vault ended with what it found; `None` when it
@@ -1304,10 +1306,15 @@ impl Pothi {
         };
         // An index read while the vault changed again is taken in all the
         // same: the read that follows shares everything it got right.
+        let mut search = Task::none();
         if let Some(index) = index {
             self.index = index;
+            // The tags a search goes by are the index's (D84).
+            if self.vault_search.filters_by_tag() {
+                search = self.search_vault_again();
+            }
         }
-        self.index_in_background(landing.next)
+        Task::batch([search, self.index_in_background(landing.next)])
     }
 
     /// Carries out one step of making, unlocking or locking an encrypted
@@ -3177,6 +3184,7 @@ impl Pothi {
             VaultSearchEvent::Query(query) => self.vault_search.set_query(query),
             VaultSearchEvent::Toggle(switch) => self.vault_search.toggle(switch),
             VaultSearchEvent::Names(names) => self.vault_search.set_names(names),
+            VaultSearchEvent::Tags(tags) => self.vault_search.set_tags(tags),
             VaultSearchEvent::Folder(index) => {
                 self.vault_search.choose_folder(self.explorer.tree(), index)
             }
@@ -3234,19 +3242,20 @@ impl Pothi {
             return Task::none();
         };
         let tree = self.explorer.tree().clone();
+        let index = Arc::clone(&self.index);
         let open = self
             .session
             .note()
             .map(|note| (note.clone(), self.session.document().text()));
         in_background(move || {
             let open = open.as_ref().map(|(note, text)| (note, text.as_str()));
-            let found = reading.carried_out(&vault, &tree, open);
+            let found = reading.carried_out(&vault, &tree, &index, open);
             Message::VaultSearch(VaultSearchEvent::Read(reading.run.ticket, found))
         })
     }
 
     /// Reads the vault again for the search its dialog shows, after the
-    /// vault's files changed.
+    /// vault's files changed, or its index when the search goes by tags.
     fn search_vault_again(&mut self) -> Task<Message> {
         if !self.vault_search.is_shown() {
             return Task::none();
@@ -3380,7 +3389,11 @@ impl Pothi {
             .on_input(|names| Message::VaultSearch(VaultSearchEvent::Names(names)))
             .on_submit(|_| Message::VaultSearch(VaultSearchEvent::Open))
             .width(Length::Fill);
-        let filters = cosmic::iced::widget::row![folder, names]
+        let tags = text_input(fl!("vault-search-tags"), search.tags())
+            .on_input(|tags| Message::VaultSearch(VaultSearchEvent::Tags(tags)))
+            .on_submit(|_| Message::VaultSearch(VaultSearchEvent::Open))
+            .width(Length::Fill);
+        let filters = cosmic::iced::widget::row![folder, names, tags]
             .spacing(2 * SEARCH_BAR_SPACING)
             .align_y(Alignment::Center);
         let selected = search.selected();
