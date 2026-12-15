@@ -32,7 +32,7 @@ mod table_edits;
 mod table_grid;
 mod widget;
 
-pub use document::{Action, Document, DocumentId, Fold, Motion, Position, TextId};
+pub use document::{Action, Document, DocumentId, Fold, Motion, Position, TextId, note_lines};
 pub use embed_view::{EmbedImage, EmbedView};
 pub use mark::Mark;
 pub use markup_edits::{Formatting, HeadingLevel, Markup};

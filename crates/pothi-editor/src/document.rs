@@ -1374,18 +1374,28 @@ fn is_one_character(text: &str) -> bool {
     !text.contains(['\n', '\r']) && text.graphemes(true).count() == 1
 }
 
-/// The lines of a note as read from disk: split at `\n`, with the `\r` of
-/// each `\r\n` break dropped. A `\r` anywhere else, the last line's end
-/// included, is the note's own content and stays.
+/// The lines of a note's text as a [`Document`] made of it numbers them,
+/// for work on a note that is not open (a search across the vault) which
+/// must name the lines the editor will show. The text is split at `\n`,
+/// with the `\r` of each `\r\n` break dropped; a `\r` anywhere else, the
+/// last line's end included, is the note's own content and stays. There
+/// is always at least one line.
+pub fn note_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut lines = text.split('\n').peekable();
+    std::iter::from_fn(move || {
+        let line = lines.next()?;
+        let is_broken = lines.peek().is_some();
+        Some(if is_broken {
+            line.strip_suffix('\r').unwrap_or(line)
+        } else {
+            line
+        })
+    })
+}
+
+/// [`note_lines`] as the lines a document keeps.
 fn lines_of_note(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-    let broken = lines.len() - 1;
-    for line in &mut lines[..broken] {
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
-    lines
+    note_lines(text).map(str::to_owned).collect()
 }
 
 /// Returns the byte offsets where words (segments with a letter or digit) start.

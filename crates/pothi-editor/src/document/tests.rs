@@ -20,6 +20,19 @@ fn move_by(document: &mut Document, motion: Motion) {
 }
 
 #[test]
+fn a_notes_lines_are_numbered_as_its_document_numbers_them() {
+    for text in ["", "one", "a\r\nb\n", "a\rb\r\n\r\nc\r", "\n\n", "last\r"] {
+        let document = Document::new(text);
+        let lines: Vec<&str> = note_lines(text).collect();
+        let kept: Vec<&str> = (0..document.line_count())
+            .map(|line| document.line(line))
+            .collect();
+        assert_eq!(lines, kept, "{text:?}");
+    }
+    assert_eq!(note_lines("a\r\nb\r").collect::<Vec<_>>(), ["a", "b\r"]);
+}
+
+#[test]
 fn crlf_reads_as_lf_and_there_is_always_a_line() {
     assert_eq!(Document::new("a\r\nb").text(), "a\nb");
     assert_eq!(Document::new("").line_count(), 1);
