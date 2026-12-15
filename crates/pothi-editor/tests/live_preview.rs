@@ -993,6 +993,20 @@ fn a_click_on_a_rendered_link_follows_it() {
 }
 
 #[test]
+fn a_click_on_a_link_to_a_heading_follows_it() {
+    // A heading of another note, then one of the note itself.
+    let document = Document::new("first\n[[Plan#Next steps]] here\n[[#Later]] too");
+    assert_eq!(
+        click_with(&document, Point::new(20.0, row(1)), Modifiers::empty()),
+        [Published::Follow(Position::new(1, 2))]
+    );
+    assert_eq!(
+        click_with(&document, Point::new(20.0, row(2)), Modifiers::empty()),
+        [Published::Follow(Position::new(2, 2))]
+    );
+}
+
+#[test]
 fn on_the_carets_line_a_click_edits_and_a_ctrl_click_follows() {
     let document = Document::new("[[Plan]] here");
     assert!(matches!(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use pothi_editor::Position;
 use std::fs;
 use tempfile::TempDir;
 
@@ -604,43 +605,14 @@ fn a_result_opens_at_its_lines_first_place() {
     let place = search.place().unwrap();
     assert_eq!(
         place,
-        PlaceToShow {
+        SpotInNote {
             note: path("work/c.md"),
-            line: 1,
-            bytes: 2..7
+            spot: NoteSpot::Run {
+                line: 1,
+                bytes: 2..7
+            }
         }
     );
-    let mut document = Document::new("gamma\n  alpha and alpha");
-    for action in place.selecting() {
-        document.perform(action);
-    }
-    assert_eq!(document.selected_text().as_deref(), Some("alpha"));
-    assert_eq!(document.head(), Position::new(1, 7));
-}
-
-#[test]
-fn a_place_waits_for_its_note_and_is_given_up_when_another_shows() {
-    let place = PlaceToShow {
-        note: path("a.md"),
-        line: 0,
-        bytes: 0..1,
-    };
-    let (left, notes, other) = (Document::new(""), Document::new(""), Document::new(""));
-    let awaited = AwaitedPlace::new(place.clone(), left.id());
-    assert_eq!(awaited.place, place);
-    let (here, elsewhere) = (path("a.md"), path("b.md"));
-    // The editor still shows what it showed, on its way elsewhere.
-    assert_eq!(awaited.wait(Some(&elsewhere), left.id(), true), Wait::Going);
-    assert_eq!(awaited.wait(None, left.id(), true), Wait::Going);
-    // The note could not be read, or the request was taken back.
-    assert_eq!(awaited.wait(Some(&elsewhere), left.id(), false), Wait::Lost);
-    assert_eq!(awaited.wait(Some(&here), notes.id(), false), Wait::Arrived);
-    assert_eq!(awaited.wait(Some(&here), notes.id(), true), Wait::Arrived);
-    assert_eq!(
-        awaited.wait(Some(&elsewhere), other.id(), false),
-        Wait::Lost
-    );
-    assert_eq!(awaited.wait(None, other.id(), false), Wait::Lost);
 }
 
 #[test]

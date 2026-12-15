@@ -2,8 +2,10 @@
 
 //! Where going to a note by name leads, from a followed link or a name typed
 //! in the quick switcher: the note it names, or the note to create when it
-//! names none yet, so links and names can be written before their notes.
+//! names none yet, so links and names can be written before their notes;
+//! and the heading of a note a link leads to when it names one (D80).
 
+use crate::note_spot::{NoteSpot, SpotInNote};
 use pothi_index::Index;
 use pothi_markdown::{Link, LinkForm};
 use pothi_vault::{EntryKind, Tree, VaultPath};
@@ -43,6 +45,30 @@ pub(crate) fn destination(
         return (file != from && file.is_note()).then(|| Destination::Note(file.clone()));
     }
     new_note(&link.target, from.parent(), tree)
+}
+
+/// The spot following `link`, written in the note `from`, leads to when
+/// the link names a heading (D80): the heading in the note the link
+/// resolves to, or in `from` itself for a link without a note
+/// (`[[#Heading]]`). `None` for a link that names no heading, for an
+/// embed, and for a link whose note does not exist, which
+/// [`destination`] leads to the note to create.
+pub(crate) fn heading_spot(link: &Link, from: &VaultPath, index: &Index) -> Option<SpotInNote> {
+    if link.form == LinkForm::Embed {
+        return None;
+    }
+    let spot = link.heading.as_deref().and_then(NoteSpot::of_link)?;
+    let note = if link.target.is_empty() {
+        from
+    } else {
+        index
+            .resolve(&link.target, from)
+            .filter(|file| file.is_note())?
+    };
+    Some(SpotInNote {
+        note: note.clone(),
+        spot,
+    })
 }
 
 /// The note to create for `target`, a name that may have folders before it,

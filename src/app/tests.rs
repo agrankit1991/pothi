@@ -5875,7 +5875,7 @@ fn opening_a_found_line_shows_its_note_with_the_place_selected() {
         pothi.session.document().selection(),
         Some((Position::new(1, 7), Position::new(1, 11)))
     );
-    assert!(pothi.awaited_place.is_none());
+    assert!(pothi.awaited_spot.is_none());
     let revealed = pothi.reveal.expect("the editor is asked to show the place");
 
     // A press selects a line, and a second press on it opens it.
@@ -5923,7 +5923,7 @@ fn a_found_line_whose_note_is_gone_opens_nothing() {
     fs::remove_file(folder.path().join("projects/old.md")).unwrap();
     vault_search(&mut pothi, VaultSearchEvent::Open);
     assert_eq!(open_note(&pothi), Some("plan.md"));
-    assert!(pothi.awaited_place.is_none());
+    assert!(pothi.awaited_spot.is_none());
     assert_eq!(pothi.session.document().head(), Position::new(0, 0));
     // The note opened another way later is not taken to the old place.
     fs::write(folder.path().join("projects/old.md"), "old\nan old plan").unwrap();
@@ -6002,4 +6002,59 @@ fn the_vault_searchs_dialog_publishes_what_is_pressed_in_it() {
     // Without a line found there is nothing to open.
     vault_search(&mut pothi, VaultSearchEvent::Query("nowhere".into()));
     assert_eq!(pressed(&pothi, "Open"), "[]");
+}
+
+/// `notes()` with headings, opened in Pothi with `plan.md` open: `plan.md`
+/// links to headings of `projects/old.md` and of itself.
+fn with_heading_links() -> (TempDir, Pothi) {
+    let folder = notes();
+    fs::write(
+        folder.path().join("plan.md"),
+        "[[old#Next steps]] [[#Later]] [[old#Nowhere]] [[#nowhere]]\n\n# Sooner\n\ntext\n\n## Later\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "# Old\n\nabout\n\n## Next steps\n\nto do\n",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    (folder, pothi)
+}
+
+#[test]
+fn a_followed_link_to_a_heading_opens_the_note_at_the_heading() {
+    let (_folder, mut pothi) = with_heading_links();
+    send(&mut pothi, Message::Follow(Position::new(0, 5)));
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(4, 0));
+    assert!(pothi.reveal.is_some());
+    assert!(pothi.awaited_spot.is_none());
+    assert!(!pothi.session.is_dirty());
+}
+
+#[test]
+fn a_followed_link_to_a_heading_of_the_open_note_goes_there() {
+    let (_folder, mut pothi) = with_heading_links();
+    send(&mut pothi, Message::Follow(Position::new(0, 22)));
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(6, 0));
+    let revealed = pothi
+        .reveal
+        .expect("the editor is asked to show the heading");
+    // A heading the note does not have moves nothing.
+    send(&mut pothi, Message::Follow(Position::new(0, 50)));
+    assert_eq!(pothi.session.document().head(), Position::new(6, 0));
+    assert_eq!(pothi.reveal, Some(revealed));
+}
+
+#[test]
+fn a_link_to_a_heading_its_note_lacks_still_opens_the_note() {
+    let (_folder, mut pothi) = with_heading_links();
+    send(&mut pothi, Message::Follow(Position::new(0, 36)));
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(0, 0));
+    assert!(pothi.reveal.is_none());
+    assert!(pothi.awaited_spot.is_none());
 }

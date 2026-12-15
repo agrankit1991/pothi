@@ -143,3 +143,53 @@ fn md_is_cut_once_in_any_case() {
     assert_eq!(without_md("md"), "md");
     assert_eq!(without_md("खाना"), "खाना");
 }
+
+/// Where a wikilink to `target` with `heading` after its `#`, written in
+/// `from`, leads within a note.
+fn spot_of(target: &str, heading: &str, form: LinkForm, from: &str) -> Option<(String, NoteSpot)> {
+    let (index, _) = vault();
+    let link = Link {
+        heading: Some(heading.into()),
+        ..link(target, form)
+    };
+    heading_spot(&link, &path(from), &index)
+        .map(|place| (place.note.as_str().to_owned(), place.spot))
+}
+
+#[test]
+fn a_link_to_a_heading_leads_to_it_in_the_links_note_or_the_note_itself() {
+    let heading = |name: &str| NoteSpot::Heading(name.into());
+    assert_eq!(
+        spot_of("old", "Plans", LinkForm::Wikilink, "plan.md"),
+        Some(("projects/old.md".into(), heading("Plans")))
+    );
+    assert_eq!(
+        spot_of("projects/old.md", "Plans", LinkForm::Markdown, "plan.md"),
+        Some(("projects/old.md".into(), heading("Plans")))
+    );
+    // Without a note the heading is one of the linking note.
+    assert_eq!(
+        spot_of("", "Plans", LinkForm::Wikilink, "plan.md"),
+        Some(("plan.md".into(), heading("Plans")))
+    );
+    assert_eq!(
+        spot_of("plan", "Plans", LinkForm::Wikilink, "plan.md"),
+        Some(("plan.md".into(), heading("Plans")))
+    );
+}
+
+#[test]
+fn a_link_leads_to_no_heading_without_one_or_without_its_note() {
+    let (index, _) = vault();
+    let plain = link("old", LinkForm::Wikilink);
+    assert_eq!(heading_spot(&plain, &path("plan.md"), &index), None);
+    // A missing note is asked for, whatever heading the link names.
+    assert_eq!(
+        spot_of("missing", "Plans", LinkForm::Wikilink, "plan.md"),
+        None
+    );
+    assert_eq!(spot_of("old", "Plans", LinkForm::Embed, "plan.md"), None);
+    // A reference to a block is no heading.
+    assert_eq!(spot_of("old", "^a1b2", LinkForm::Wikilink, "plan.md"), None);
+    assert_eq!(spot_of("old", "", LinkForm::Wikilink, "plan.md"), None);
+}

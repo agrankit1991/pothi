@@ -43,6 +43,7 @@ mod note_images;
 mod note_lookup;
 mod note_outline;
 mod note_search;
+mod note_spot;
 mod note_status;
 mod password_form;
 mod press_sensor;

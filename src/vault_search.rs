@@ -2,8 +2,8 @@
 
 //! The search across the vault's notes (D79): the text looked for with
 //! its switches, which notes are read (a folder's, by name), the lines
-//! found, the one selected with its note shown around it, and the place
-//! a result opens. The app shows it as a dialog and carries out each
+//! found, the one selected with its note shown around it, and the spot
+//! of its note a result opens. The app shows it as a dialog and carries out each
 //! [`Reading`] of the vault in the background; a reading overtaken by a
 //! newer one is asked to stop and changes nothing.
 //!
@@ -12,8 +12,9 @@
 
 use crate::background_run::{Run, RunTicket, Runs};
 use crate::file_form;
+use crate::note_spot::{NoteSpot, SpotInNote};
 use crate::text_query::{MatchSwitch, Matching, TextQuery};
-use pothi_editor::{Action, Document, DocumentId, Mark, Position, Reveal, note_lines};
+use pothi_editor::{Document, Mark, Reveal, note_lines};
 use pothi_vault::{EntryKind, Tree, Vault, VaultPath};
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
@@ -35,10 +36,6 @@ const LEAD_BYTES: usize = 40;
 /// How large the pattern made of the names typed may get, in bytes: far
 /// more than names need, and small enough to refuse quickly.
 const NAMES_SIZE_LIMIT: usize = 1 << 20;
-
-/// How many lines show over the line of a place brought into view, so
-/// the place is read with what leads up to it.
-const LINES_ABOVE: usize = 2;
 
 /// How many of the lines found show over the selected one after the
 /// keyboard moved the selection.
@@ -312,90 +309,6 @@ fn lines_found(query: &TextQuery, note: &VaultPath, text: &str, at_most: usize) 
         })
         .take(at_most)
         .collect()
-}
-
-/// A place of a note to select in the editor: what opening a result
-/// asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PlaceToShow {
-    /// The note.
-    pub(crate) note: VaultPath,
-    /// The line of the note, from 0.
-    pub(crate) line: usize,
-    /// The bytes of the line to select.
-    pub(crate) bytes: Range<usize>,
-}
-
-impl PlaceToShow {
-    /// The request that brings the place into the view of an editor
-    /// showing `document`, a text of its note, with a few lines over it.
-    pub(crate) fn revealed_in(&self, document: &Document) -> Reveal {
-        Reveal::new(document, self.line.saturating_sub(LINES_ABOVE))
-    }
-
-    /// The actions that select the place in a document of its note, the
-    /// caret at its end.
-    pub(crate) fn selecting(&self) -> [Action; 2] {
-        [
-            Action::MoveTo {
-                position: Position::new(self.line, self.bytes.start),
-                select: false,
-            },
-            Action::MoveTo {
-                position: Position::new(self.line, self.bytes.end),
-                select: true,
-            },
-        ]
-    }
-}
-
-/// What became of a place waiting for its note to show in the editor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wait {
-    /// The editor still shows what it showed when the place was asked
-    /// for.
-    Going,
-    /// The note shows: the place can be selected.
-    Arrived,
-    /// The editor went on to another note: the place is given up.
-    Lost,
-}
-
-/// A place waiting for its note to show in the editor, which reads the
-/// note in the background.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AwaitedPlace {
-    /// The place.
-    pub(crate) place: PlaceToShow,
-    /// The document the editor showed when the place was asked for: the
-    /// note will show in another.
-    left: DocumentId,
-}
-
-impl AwaitedPlace {
-    /// `place`, asked for while the editor shows the document `left`.
-    pub(crate) fn new(place: PlaceToShow, left: DocumentId) -> Self {
-        Self { place, left }
-    }
-
-    /// How the wait stands while the editor shows `document`, the text
-    /// of `note`, and `is_going_elsewhere` tells whether it is still on
-    /// its way to other text: a note that could not be read, or a
-    /// request the user took back, ends the wait.
-    pub(crate) fn wait(
-        &self,
-        note: Option<&VaultPath>,
-        document: DocumentId,
-        is_going_elsewhere: bool,
-    ) -> Wait {
-        if document != self.left && note == Some(&self.place.note) {
-            Wait::Arrived
-        } else if document == self.left && is_going_elsewhere {
-            Wait::Going
-        } else {
-            Wait::Lost
-        }
-    }
 }
 
 /// The note of the line selected, as the dialog shows it under the
@@ -677,7 +590,7 @@ impl VaultSearch {
     /// Takes a press on the line numbered `index`: it selects the
     /// line, and a press on the line already selected gives its place
     /// for the app to open.
-    pub(crate) fn pressed(&mut self, index: usize) -> Option<PlaceToShow> {
+    pub(crate) fn pressed(&mut self, index: usize) -> Option<SpotInNote> {
         if self.selected() == Some(index) {
             return self.place();
         }
@@ -713,11 +626,13 @@ impl VaultSearch {
     }
 
     /// The place the selected line opens: its first place found.
-    pub(crate) fn place(&self) -> Option<PlaceToShow> {
-        self.picked().map(|found| PlaceToShow {
+    pub(crate) fn place(&self) -> Option<SpotInNote> {
+        self.picked().map(|found| SpotInNote {
             note: found.note.clone(),
-            line: found.line,
-            bytes: found.place.clone(),
+            spot: NoteSpot::Run {
+                line: found.line,
+                bytes: found.place.clone(),
+            },
         })
     }
 
@@ -775,11 +690,12 @@ impl VaultSearch {
         };
         if let Some(preview) = &mut self.preview
             && preview.note == place.note
+            && let Some(shown) = place.spot.shown_in(&preview.document)
         {
-            for action in place.selecting() {
+            for action in shown.actions {
                 preview.document.perform(action);
             }
-            preview.reveal = place.revealed_in(&preview.document);
+            preview.reveal = shown.reveal;
         }
     }
 }

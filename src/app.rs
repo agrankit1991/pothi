@@ -14,7 +14,7 @@ use crate::config_change::ConfigChange;
 use crate::config_file::{self, Config};
 use crate::context_sections::{ContextSection, ContextSections};
 use crate::copied_secret::{self, CopiedSecret};
-use crate::destination::{Destination, destination};
+use crate::destination::{Destination, destination, heading_spot};
 use crate::drag_label::drag_label;
 use crate::editor_menu;
 use crate::editor_settings::TEXT_SIZES;
@@ -35,6 +35,7 @@ use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
 use crate::note_outline::NoteOutline;
 use crate::note_search::{NoteSearch, Step, Tally};
+use crate::note_spot::{AwaitedSpot, NoteSpot, SpotInNote, Wait};
 use crate::note_status::NoteStatus;
 use crate::password_form::{self, Field, PasswordForm, Submission};
 use crate::press_sensor::press_sensor;
@@ -48,9 +49,7 @@ use crate::settings_screen::{
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
 use crate::text_query::{MatchSwitch, Matching};
-use crate::vault_search::{
-    self, AwaitedPlace, FoundLine, PlaceToShow, VaultSearch, VaultTally, Wait,
-};
+use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
@@ -302,9 +301,9 @@ pub(crate) struct Pothi {
     search: NoteSearch,
     /// The search across the vault's notes, shown as a dialog (D79).
     vault_search: VaultSearch,
-    /// The place a result of that search opens, while its note is on
-    /// its way into the editor.
-    awaited_place: Option<AwaitedPlace>,
+    /// The spot of a note a found line or a followed link leads to,
+    /// while its note is on its way into the editor (D79, D80).
+    awaited_spot: Option<AwaitedSpot>,
     /// Which shortcut runs which command (D43).
     keymap: Keymap,
     /// The keymap's shortcuts as the editor answers them.
@@ -746,7 +745,7 @@ impl cosmic::Application for Pothi {
             links: LinkSuggestions::default(),
             search: NoteSearch::default(),
             vault_search: VaultSearch::default(),
-            awaited_place: None,
+            awaited_spot: None,
             keymap: Keymap::default(),
             shortcuts: Shortcuts::default(),
             key_binds: HashMap::new(),
@@ -1147,9 +1146,10 @@ impl cosmic::Application for Pothi {
         if self.search.is_shown() {
             self.search.refresh(self.session.document());
         }
-        // Any message may bring the note a result of the vault's search
-        // opens, or change which note the search's dialog previews (D79).
-        self.arrive_at_place();
+        // Any message may bring the note a found line or a followed link
+        // leads into (D79, D80), or change which note the search's dialog
+        // previews.
+        self.arrive_at_spot();
         let preview = self.read_preview();
         // Any message may add, resolve or drop an embed (an edit, another
         // note, a new index), so the open note's images are checked after
@@ -1717,7 +1717,7 @@ impl Pothi {
         // vault being open (D79).
         self.vault_search.hide();
         self.vault_search.forget();
-        self.awaited_place = None;
+        self.awaited_spot = None;
         self.links = LinkSuggestions::default();
         self.history.forget();
         self.images.forget();
@@ -2421,15 +2421,19 @@ impl Pothi {
         }
     }
 
-    /// Follows the link at `position` in the open note: opens its note, or
-    /// asks for the missing note it names, with the name and folder filled
-    /// in, so a misclick never leaves an empty note behind.
+    /// Follows the link at `position` in the open note: opens its note, at
+    /// the heading the link names when it names one (D80), or asks for the
+    /// missing note it names, with the name and folder filled in, so a
+    /// misclick never leaves an empty note behind. A link to a heading of
+    /// the open note goes there.
     fn follow(&mut self, position: Position) -> Task<Message> {
-        let destination = self
-            .session
-            .note()
-            .zip(self.session.link_at(position))
-            .and_then(|(from, link)| destination(&link, from, &self.index, self.explorer.tree()));
+        let Some((from, link)) = self.session.note().zip(self.session.link_at(position)) else {
+            return Task::none();
+        };
+        if let Some(place) = heading_spot(&link, from, &self.index) {
+            return self.show_spot(place);
+        }
+        let destination = destination(&link, from, &self.index, self.explorer.tree());
         destination.map_or_else(Task::none, |destination| self.go_to(destination))
     }
 
@@ -3130,7 +3134,7 @@ impl Pothi {
             }
             VaultSearchEvent::Press(index) => {
                 return match self.vault_search.pressed(index) {
-                    Some(place) => self.show_place(place),
+                    Some(place) => self.open_found(place),
                     // The press took the keyboard from the field.
                     None => text_input::focus(vault_query_field()),
                 };
@@ -3141,7 +3145,7 @@ impl Pothi {
             }
             VaultSearchEvent::Open => {
                 return match self.vault_search.place() {
-                    Some(place) => self.show_place(place),
+                    Some(place) => self.open_found(place),
                     None => Task::none(),
                 };
             }
@@ -3235,33 +3239,42 @@ impl Pothi {
         )
     }
 
-    /// Closes the search's dialog and shows `place` in the editor: at
-    /// once in the open note, and in any other once it has opened.
-    fn show_place(&mut self, place: PlaceToShow) -> Task<Message> {
+    /// Closes the search's dialog and takes the editor to `place`, the
+    /// run of a line it found.
+    fn open_found(&mut self, place: SpotInNote) -> Task<Message> {
         self.vault_search.hide();
+        self.show_spot(place)
+    }
+
+    /// Takes the editor to `place`: at once in the open note, and in any
+    /// other once it has opened.
+    fn show_spot(&mut self, place: SpotInNote) -> Task<Message> {
         if self.session.note() == Some(&place.note) {
-            self.select_place(&place);
+            self.go_to_spot(&place.spot);
             return Task::none();
         }
         let note = place.note.clone();
-        self.awaited_place = Some(AwaitedPlace::new(place, self.session.document().id()));
+        self.awaited_spot = Some(AwaitedSpot::new(place, self.session.document().id()));
         self.go_to(Destination::Note(note))
     }
 
-    /// Selects `place` in the open note and asks the editor to bring it
-    /// into view and take the keyboard.
-    fn select_place(&mut self, place: &PlaceToShow) {
-        for action in place.selecting() {
+    /// Puts the caret or the selection on `spot` of the open note and
+    /// asks the editor to bring it into view and take the keyboard. A
+    /// heading the note does not have changes nothing.
+    fn go_to_spot(&mut self, spot: &NoteSpot) {
+        let Some(shown) = spot.shown_in(self.session.document()) else {
+            return;
+        };
+        for action in shown.actions {
             self.edit(action);
         }
-        self.reveal = Some(place.revealed_in(self.session.document()));
+        self.reveal = Some(shown.reveal);
     }
 
-    /// Selects the place a result of the vault's search opens, once its
-    /// note shows in the editor, and gives it up when the note will not
-    /// come.
-    fn arrive_at_place(&mut self) {
-        let Some(awaited) = &self.awaited_place else {
+    /// Takes the editor to the spot that waits for its note, once the
+    /// note shows, and gives the spot up when the note will not come.
+    fn arrive_at_spot(&mut self) {
+        let Some(awaited) = &self.awaited_spot else {
             return;
         };
         let wait = awaited.wait(
@@ -3272,10 +3285,10 @@ impl Pothi {
         if wait == Wait::Going {
             return;
         }
-        if let Some(awaited) = self.awaited_place.take()
+        if let Some(awaited) = self.awaited_spot.take()
             && wait == Wait::Arrived
         {
-            self.select_place(&awaited.place);
+            self.go_to_spot(&awaited.place.spot);
         }
     }
 
