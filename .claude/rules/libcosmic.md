@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-16 (a dialog that fills the window's height, text with shaded runs, scrolling a list from the app, isolation marks around selections).
+> - **Last updated:** 2026-12-16 (a dialog that fills the window's height, text with shaded runs, scrolling a list from the app, isolation marks around selections; the headless renderer starts a GPU device unless told otherwise, D89).
 
 ## Dependency
 
@@ -38,7 +38,7 @@ paths:
 ## Testing without a window
 
 - **`iced_test` works with libcosmic.** It is in the fork; take it as a dev-dependency from the libcosmic git URL (`iced_test = { git = "https://github.com/pop-os/libcosmic.git" }`) so it resolves to the same commit and shares iced's types. `cosmic::Theme` and `cosmic::Renderer` meet its bounds.
-- Build with `Simulator::with_size(cosmic::iced::Settings::default(), size, element)`; `iced_test::simulator::Settings` is private. It renders with tiny-skia; `ICED_TEST_BACKEND` picks another backend.
+- Build with `Simulator::with_size(cosmic::iced::Settings::default(), size, element)`; `iced_test::simulator::Settings` is private. **It starts a GPU device unless told otherwise:** with `ICED_TEST_BACKEND` unset, the headless renderer tries wgpu first and uses tiny-skia only when no GPU answers; Pothi pins `tiny-skia` in `.cargo/config.toml` (D89), because a Vulkan device per simulated view made one test take 42 s and test threads starting Vulkan together crashed the binary. Set `ICED_TEST_BACKEND=wgpu` on the command line for one test to render a view with the GPU.
 - Its helpers send key events without modifiers; build `keyboard::Event::KeyPressed` by hand for Ctrl or Shift. A hand-built press with `text: None` types nothing (the key map inserts the event's text), so type with `ui.typewrite(..)`. One `Simulator` keeps its widget state across `simulate` calls while its element stays the same. Its clipboard is null: copy writes nowhere, paste reads nothing.
 - `snapshot(&theme)` renders at 2x scale; `matches_image(path)` writes the PNG (named with the renderer, such as `-tiny-skia.png`) when the file is missing, otherwise compares.
 - **The active theme is a crate-private global** (`cosmic::theme::active()`), set only by the app runtime. Headless code always sees the default dark theme and cannot switch it.

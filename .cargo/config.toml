@@ -1,0 +1,15 @@
+# Settings cargo reads for every command run in this repository.
+
+[env]
+# Headless UI tests draw with the software renderer (tiny-skia) on every
+# machine. Left unset, iced's test renderer starts a GPU device (wgpu) for
+# every simulated view wherever a GPU is found: on a machine with one, a
+# single UI test took 42 s where tiny-skia takes under 1 s, and test
+# threads starting Vulkan at once crashed the test binary now and then
+# (D89). Runners without a GPU already fall back to tiny-skia, so this
+# also makes a machine with one test what CI tests.
+#
+# `force = false` keeps a value given on the command line, as when one
+# view is rendered with the GPU to look at it:
+# `ICED_TEST_BACKEND=wgpu cargo test ... -- --test-threads=1`.
+ICED_TEST_BACKEND = { value = "tiny-skia", force = false }

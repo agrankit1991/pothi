@@ -1,4 +1,7 @@
-.cargo/
+# The repository's own cargo settings are shared (D89); anything else
+# a tool writes there stays local.
+.cargo/*
+!.cargo/config.toml
 *.pdb
 **/*.rs.bk
 debug/
