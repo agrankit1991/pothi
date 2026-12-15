@@ -23,7 +23,7 @@ pub struct WebAddress(String);
 impl WebAddress {
     /// The address a link's destination names; `None` for any other
     /// kind (`file:`, `javascript:`, a path in the vault), for a web
-    /// address without `//` and something after it, for an empty mail
+    /// address without `//` and a site after it, for an empty mail
     /// address, and for one too long or holding a blank or a control
     /// character.
     #[must_use]
@@ -37,9 +37,7 @@ impl WebAddress {
         }
         let (scheme, rest) = destination.split_once(':')?;
         let is_named = match scheme.to_ascii_lowercase().as_str() {
-            "http" | "https" => rest
-                .strip_prefix("//")
-                .is_some_and(|host| !host.is_empty() && !host.starts_with('/')),
+            "http" | "https" => site_of(rest).is_some_and(|site| !site.is_empty()),
             "mailto" => !rest.is_empty(),
             _ => false,
         };
@@ -51,6 +49,38 @@ impl WebAddress {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The site a web page's address leads to, as a browser reads it:
+    /// the host with its port, without a name or password written
+    /// before `@`. A question that shows it tells the user whose page a
+    /// link opens (`https://bank.example@other.example/` leads to
+    /// `other.example`). `None` for a mail address.
+    #[must_use]
+    pub fn site(&self) -> Option<&str> {
+        let (scheme, rest) = self.0.split_once(':')?;
+        if scheme.eq_ignore_ascii_case("mailto") {
+            None
+        } else {
+            site_of(rest)
+        }
+    }
+}
+
+/// The host and port in `after_scheme`, what follows the `:` of a web
+/// address: between `//` and the first `/`, `?` or `#`, after the last
+/// `@`. A `\` ends it too, as browsers read one as `/`. `None` without
+/// `//`; empty when nothing names a host.
+fn site_of(after_scheme: &str) -> Option<&str> {
+    let authority = after_scheme.strip_prefix("//")?;
+    let end = authority
+        .find(['/', '\\', '?', '#'])
+        .unwrap_or(authority.len());
+    let authority = &authority[..end];
+    Some(
+        authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host),
+    )
 }
 
 /// A link from a note to a web page or a mail address.

@@ -41,6 +41,10 @@ fn web_and_mail_addresses_are_taken_and_every_other_kind_refused() {
         "https://",
         "https:example.org",
         "https:///etc",
+        "https://?x",
+        "https://#x",
+        "https://user@",
+        "https://user@/x",
         "mailto:",
         "https://example.org/a b",
         "https://example.org/\u{7}",
@@ -95,4 +99,48 @@ fn a_reference_link_leads_where_its_definition_says() {
         found(text),
         [("https://example.org".to_owned(), "[the site][site]")]
     );
+}
+
+#[test]
+fn the_site_is_the_host_a_browser_goes_to() {
+    let site = |address: &str| {
+        WebAddress::new(address)
+            .expect("an address Pothi opens")
+            .site()
+            .map(str::to_owned)
+    };
+    assert_eq!(site("https://example.org").as_deref(), Some("example.org"));
+    assert_eq!(
+        site("HTTP://Example.org/a/b").as_deref(),
+        Some("Example.org")
+    );
+    assert_eq!(
+        site("https://example.org:8080?x#y").as_deref(),
+        Some("example.org:8080")
+    );
+    assert_eq!(
+        site("https://example.org#y").as_deref(),
+        Some("example.org")
+    );
+    assert_eq!(site("https://[::1]:8080/x").as_deref(), Some("[::1]:8080"));
+    // A name before `@` is not where the link leads.
+    assert_eq!(
+        site("https://bank.example@other.example/login").as_deref(),
+        Some("other.example")
+    );
+    assert_eq!(
+        site("https://bank.example:pw@a@other.example").as_deref(),
+        Some("other.example")
+    );
+    // An `@` after the site ends is part of the page's path.
+    assert_eq!(
+        site("https://example.org/@name").as_deref(),
+        Some("example.org")
+    );
+    assert_eq!(
+        site("https://bank.example\\@other.example").as_deref(),
+        Some("bank.example")
+    );
+    assert_eq!(site("mailto:someone@example.org"), None);
+    assert_eq!(site("MAILTO://someone@example.org"), None);
 }
