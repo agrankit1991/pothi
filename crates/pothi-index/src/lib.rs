@@ -13,4 +13,4 @@ mod index;
 mod resolution;
 
 pub use file_moves::{FileMoves, Retargeted, TargetEdit, apply};
-pub use index::{Backlink, Index};
+pub use index::{Backlink, Index, TagInUse};

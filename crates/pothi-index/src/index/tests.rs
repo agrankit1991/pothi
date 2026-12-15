@@ -482,6 +482,48 @@ fn a_notes_tags_are_its_frontmatters_then_its_texts() {
 }
 
 #[test]
+fn the_vaults_tags_are_listed_by_name_with_the_notes_that_carry_them() {
+    let index = index(&[
+        ("b.md", "#Work and #work again, #idea/new/raw"),
+        ("a.md", "---\ntags: [work/urgent, zeta]\n---\n#WORK"),
+        ("bare.md", "no tags here"),
+        ("shot.png", ""),
+    ]);
+    let tags: Vec<(&str, usize)> = index
+        .tags_in_use()
+        .map(|tag| (tag.name, tag.notes))
+        .collect();
+    // A tag is named as the first note by path writes it, and counts each
+    // note once, the notes of the tags nested in it too.
+    assert_eq!(
+        tags,
+        [
+            ("idea", 1),
+            ("idea/new", 1),
+            ("idea/new/raw", 1),
+            ("work", 2),
+            ("work/urgent", 1),
+            ("zeta", 1)
+        ]
+    );
+    assert_eq!(index.notes_tagged("WORK"), [&path("a.md"), &path("b.md")]);
+    assert_eq!(index.notes_tagged("work/urgent"), [&path("a.md")]);
+    assert_eq!(index.notes_tagged("idea/new"), [&path("b.md")]);
+    assert_eq!(index.notes_tagged("nowhere").len(), 0);
+    assert_eq!(Index::default().tags_in_use().count(), 0);
+}
+
+#[test]
+fn a_tags_parts_that_name_nothing_give_no_tag() {
+    let names = |tag| with_parents(tag).collect::<Vec<_>>();
+    assert_eq!(names("a/b/c"), ["a", "a/b", "a/b/c"]);
+    assert_eq!(names("plain"), ["plain"]);
+    assert_eq!(names("a//b"), ["a", "a//b"]);
+    assert_eq!(names("/a"), ["/a"]);
+    assert_eq!(names("a/"), ["a"]);
+}
+
+#[test]
 fn a_notes_headings_are_given_in_its_order() {
     let index = index(&[
         ("plan.md", "# Plan\n\ntext\n\n## Steps\n"),

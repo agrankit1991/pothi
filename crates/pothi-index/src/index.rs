@@ -40,6 +40,38 @@ pub struct Index {
     /// the index is built, since listing backlinks would otherwise look at
     /// every link in the vault each time.
     linked_from: Vec<Vec<LinkPlace>>,
+    /// The notes that carry each tag, by the tag's name lowercased, so
+    /// listing the vault's tags reads no note.
+    by_tag: BTreeMap<String, Tagged>,
+}
+
+/// The notes that carry one tag.
+#[derive(Debug, PartialEq, Eq)]
+struct Tagged {
+    /// The tag's name as the first note that carries it writes it.
+    written: String,
+    /// The notes' numbers, in path order, each once.
+    notes: Vec<usize>,
+}
+
+/// A tag some note of the vault carries, for a list of the vault's tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagInUse<'a> {
+    /// The tag's name without the `#`, as the first note by path that
+    /// carries it writes it.
+    pub name: &'a str,
+    /// How many notes carry it, or a tag nested in it.
+    pub notes: usize,
+}
+
+/// `tag` after each tag it is nested in: `work`, then `work/urgent`. A
+/// part that names nothing (a `/` at either end, or two in a row) gives
+/// no tag.
+fn with_parents(tag: &str) -> impl Iterator<Item = &str> {
+    tag.match_indices('/')
+        .map(|(end, _)| &tag[..end])
+        .chain(std::iter::once(tag))
+        .filter(|name| !name.is_empty() && !name.ends_with('/'))
 }
 
 /// One file as the index holds it.
@@ -222,7 +254,48 @@ impl Index {
             file.targets = targets;
         }
         index.linked_from = linked_from;
+        for (number, file) in index.files.iter().enumerate() {
+            let tags = &file.contents.outline.tags;
+            for name in tags.iter().flat_map(|tag| with_parents(tag)) {
+                let tagged = index
+                    .by_tag
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| Tagged {
+                        written: name.to_owned(),
+                        notes: Vec::new(),
+                    });
+                // Numbers come in order, so a note that names a tag twice
+                // is the last one listed.
+                if tagged.notes.last() != Some(&number) {
+                    tagged.notes.push(number);
+                }
+            }
+        }
         index
+    }
+
+    /// Every tag the vault's notes carry, by name whatever its letters'
+    /// case, each with how many notes carry it. A nested tag counts for
+    /// the tags it is nested in too: a note tagged `work/urgent` is one of
+    /// `work`'s, as the vault search's tag filter reads it (D84).
+    pub fn tags_in_use(&self) -> impl Iterator<Item = TagInUse<'_>> {
+        self.by_tag.values().map(|tagged| TagInUse {
+            name: &tagged.written,
+            notes: tagged.notes.len(),
+        })
+    }
+
+    /// The notes that carry `tag` (its name without the `#`, letter case
+    /// ignored) or a tag nested in it, in path order. None for a tag no
+    /// note carries.
+    #[must_use]
+    pub fn notes_tagged(&self, tag: &str) -> Vec<&VaultPath> {
+        self.by_tag
+            .get(&tag.to_lowercase())
+            .into_iter()
+            .flat_map(|tagged| &tagged.notes)
+            .map(|&number| &self.files[number].path)
+            .collect()
     }
 
     /// The number of the file each link in `file` points to, resolved

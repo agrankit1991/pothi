@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the rules for `crates/pothi-index`, which knows what every note holds and which note each link points to. Loads when a file in that crate is read or edited.
 > - **Why:** following links, backlinks, the quick switcher and renames that update links all ask the index, so it must give one answer for every caller and never drift from the notes on disk (D32).
-> - **Last updated:** 2026-12-16 (a note's tags, D84, and headings, D85).
+> - **Last updated:** 2026-12-16 (a note's tags, D84, and headings, D85; the notes of each tag, D87).
 
 ## A snapshot
 
@@ -19,6 +19,7 @@ paths:
 - `cargo bench -p pothi-index` measures all of it (20,000 notes, 800,000 links, 2026-12-13: 0.34 s for a first read, 0.08 s after one note changed, 0.21 s after a file was added).
 - **A note's headings are a lookup** (`Index::headings`, D85), for the suggestions under a link being typed.
 - **A note's tags are a lookup** (`Index::tags`, D84): the outline's, its frontmatter's first, as written. The vault's search filters by them, so it reads no note the filter leaves out; a caller that needs the open note's unsaved tags reads them from its text.
+- **The notes of each tag are collected while building** (`by_tag`, D87), keyed by the tag's name lowercased and holding the name as the first note by path writes it. A nested tag is entered under every tag it is nested in, so `notes_tagged("work")` holds the notes of `work/urgent`, the same reading as the vault search's tag filter (D84). A note is entered once per tag however often it names it.
 - Work that every query would repeat is done once while building: links are resolved then, so backlinks are a lookup, and each link's line is kept with its note (D35), so showing backlinks never reads a note. Queries run on the UI thread and stay well under a frame.
 - `Index::new` takes notes in any order and holds them in path order; a path given twice keeps its last text. Links are resolved only once every note is known, since a note listed later can change where an earlier note's link points.
 - Notes are read only through `pothi_vault::Vault::read`, which keeps every read inside the vault.
