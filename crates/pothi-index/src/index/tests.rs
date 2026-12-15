@@ -524,6 +524,19 @@ fn a_tags_parts_that_name_nothing_give_no_tag() {
 }
 
 #[test]
+fn a_notes_aliases_are_its_frontmatters() {
+    let index = index(&[
+        ("plan.md", "---\naliases: [Road map, Q3]\n---\ntext"),
+        ("bare.md", "aliases: none here"),
+        ("shot.png", ""),
+    ]);
+    assert_eq!(index.aliases(&path("plan.md")), ["Road map", "Q3"]);
+    assert_eq!(index.aliases(&path("bare.md")).len(), 0);
+    assert_eq!(index.aliases(&path("shot.png")).len(), 0);
+    assert_eq!(index.aliases(&path("missing.md")).len(), 0);
+}
+
+#[test]
 fn a_notes_headings_are_given_in_its_order() {
     let index = index(&[
         ("plan.md", "# Plan\n\ntext\n\n## Steps\n"),

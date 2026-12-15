@@ -335,6 +335,16 @@ impl Index {
             .map_or(&[], |file| file.contents.outline.tags.as_slice())
     }
 
+    /// The other names `note`'s frontmatter gives it (D88), as written, for
+    /// finding the note by one of them. None for an image and for a file
+    /// the index does not hold.
+    #[must_use]
+    pub fn aliases(&self, note: &VaultPath) -> &[String] {
+        self.number_of(note)
+            .and_then(|number| self.files.get(number))
+            .map_or(&[], |file| file.contents.outline.aliases.as_slice())
+    }
+
     /// The file (a note or an image) a link in `from` points to, given its
     /// written `target` (`Link::target`); `None` when no file matches. An
     /// empty target is a link within `from` itself.

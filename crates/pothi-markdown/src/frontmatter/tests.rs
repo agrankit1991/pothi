@@ -107,6 +107,31 @@ fn values_that_are_no_tags_and_other_properties_give_none() {
 }
 
 #[test]
+fn aliases_are_read_in_every_form_and_keep_their_blanks() {
+    let aliases = |text: &str| frontmatter(text).map(|found| found.aliases());
+    assert_eq!(
+        aliases("---\naliases: [Road map, \"The Plan\"]\n---\n"),
+        Some(vec!["Road map".to_owned(), "The Plan".to_owned()])
+    );
+    assert_eq!(
+        aliases("---\naliases:\n  - Road map\n  - 'Q3'\nalias: Sketch, Draft one\n---\n"),
+        Some(vec![
+            "Road map".to_owned(),
+            "Q3".to_owned(),
+            "Sketch".to_owned(),
+            "Draft one".to_owned()
+        ])
+    );
+    // A value that would break the label of a link is no alias, and
+    // neither is an empty one.
+    assert_eq!(
+        aliases("---\nAliases: [a|b, , c]d, ok]\ntags: [work]\n---\n"),
+        Some(vec!["ok".to_owned()])
+    );
+    assert_eq!(aliases("---\ntags: [work]\n---\n"), Some(Vec::new()));
+}
+
+#[test]
 fn quotes_come_off_in_pairs() {
     assert_eq!(unquoted(" \"a b\" "), "a b");
     assert_eq!(unquoted("'a'"), "a");

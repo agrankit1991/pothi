@@ -21,6 +21,8 @@ pub struct Outline {
     pub links: Vec<Link>,
     /// Every tag's name, without the `#`, as written.
     pub tags: Vec<String>,
+    /// The other names the note's frontmatter gives it (D88).
+    pub aliases: Vec<String>,
 }
 
 /// A heading, for jumping to it and for links that name it.
@@ -67,7 +69,8 @@ pub enum LinkForm {
 /// Reads `text` in Pothi's dialect and collects its outline. Code blocks and
 /// inline code hold no links or tags, and a link's own text holds no tags.
 /// Frontmatter gives the tags its `tags` property names (D83), before those
-/// written in the note, and nothing else.
+/// written in the note, the aliases its `aliases` property names (D88), and
+/// nothing else.
 #[must_use]
 pub fn outline(text: &str) -> Outline {
     let mut outline = Outline::default();
@@ -87,9 +90,13 @@ pub fn outline(text: &str) -> Outline {
             Event::Start(Tag::CodeBlock(_)) => in_literal_block = true,
             Event::Start(Tag::MetadataBlock(_)) => {
                 in_literal_block = true;
+                let properties = frontmatter(text);
                 outline
                     .tags
-                    .extend(frontmatter(text).iter().flat_map(Frontmatter::tags));
+                    .extend(properties.iter().flat_map(Frontmatter::tags));
+                outline
+                    .aliases
+                    .extend(properties.iter().flat_map(Frontmatter::aliases));
             }
             Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => in_literal_block = false,
             Event::Start(Tag::Link {

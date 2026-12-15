@@ -16,6 +16,13 @@ const FENCE: &str = "---";
 /// The properties that hold a note's tags.
 const TAG_KEYS: [&str; 2] = ["tags", "tag"];
 
+/// The properties that hold a note's aliases.
+const ALIAS_KEYS: [&str; 2] = ["aliases", "alias"];
+
+/// The characters an alias may not hold: it is written as a link's label
+/// (`[[Note|alias]]`), which these would end or split.
+const ALIAS_BREAKS: [char; 3] = ['[', ']', '|'];
+
 /// A note's frontmatter: where it is in the note, for showing it as one
 /// block, and what its properties say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +86,23 @@ impl Frontmatter<'_> {
             .flat_map(|value| value.split([',', ' ', '\t']))
             .map(|name| name.strip_prefix('#').unwrap_or(name))
             .filter(|name| is_tag_name(name))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The other names the properties give the note (D88), in the order
+    /// written: the values of `aliases` (or `alias`), written as a list
+    /// in brackets, a list of `- ` items under the key, or on the key's
+    /// line. A comma always separates two aliases, also between quotes.
+    /// An empty value and one holding `[`, `]` or `|` are left out, since
+    /// an alias is written as a link's label.
+    #[must_use]
+    pub fn aliases(&self) -> Vec<String> {
+        self.values_of(&ALIAS_KEYS)
+            .into_iter()
+            .flat_map(|value| value.split(','))
+            .map(unquoted)
+            .filter(|alias| !alias.is_empty() && !alias.contains(ALIAS_BREAKS))
             .map(str::to_owned)
             .collect()
     }
