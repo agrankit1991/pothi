@@ -1722,3 +1722,21 @@ fn a_session_is_going_elsewhere_from_a_request_until_its_note_shows() {
     assert!(!session.is_going_elsewhere());
     assert_eq!(session.note(), Some(&path("other.md")));
 }
+
+#[test]
+fn a_web_link_is_found_under_a_position_and_a_link_to_a_note_is_none() {
+    let session = Session::new("intro\nSee [the site](https://example.org) or [[plan]].");
+    let at = |byte: usize| {
+        session
+            .web_address_at(Position::new(1, byte))
+            .map(|address| address.as_str().to_owned())
+    };
+    assert_eq!(at(4).as_deref(), Some("https://example.org"));
+    assert_eq!(at(34).as_deref(), Some("https://example.org"));
+    assert_eq!(at(3), None);
+    assert_eq!(at(42), None);
+    assert_eq!(session.web_address_at(Position::new(0, 2)), None);
+    // The link to a note is one of the other kind.
+    assert!(session.link_at(Position::new(1, 42)).is_some());
+    assert!(session.link_at(Position::new(1, 4)).is_none());
+}

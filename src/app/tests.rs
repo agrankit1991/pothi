@@ -1578,7 +1578,7 @@ fn showing_an_entry_gone_from_disk_says_why_without_asking_the_desktop() {
         error.starts_with("Couldn't open the containing folder"),
         "{error}"
     );
-    send(&mut pothi, Message::ShownInFolder(Ok(())));
+    send(&mut pothi, Message::DesktopAnswered(Ok(())));
     assert_eq!(pothi.session.error(), Some(error.as_str()));
 }
 
@@ -6057,4 +6057,35 @@ fn a_link_to_a_heading_its_note_lacks_still_opens_the_note() {
     assert_eq!(pothi.session.document().head(), Position::new(0, 0));
     assert!(pothi.reveal.is_none());
     assert!(pothi.awaited_spot.is_none());
+}
+
+#[test]
+fn a_followed_web_link_is_handed_to_the_desktop_and_opens_no_note() {
+    let folder = notes();
+    fs::write(
+        folder.path().join("plan.md"),
+        "first\nSee [the site](https://example.org) or [run](javascript:alert).",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    // The task that asks the desktop is dropped unrun: a test opens no
+    // browser. Never `send` a follow of a web link.
+    drop(pothi.update(Message::Follow(Position::new(1, 6))));
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert!(pothi.form.is_none());
+    assert_eq!(pothi.session.error(), None);
+    // An address of another kind is no link to follow.
+    send(&mut pothi, Message::Follow(Position::new(1, 42)));
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert!(pothi.form.is_none());
+
+    // The desktop's answer: nothing to tell, or the reason it failed.
+    send(&mut pothi, Message::DesktopAnswered(Ok(())));
+    assert_eq!(pothi.session.error(), None);
+    send(
+        &mut pothi,
+        Message::DesktopAnswered(Err("no browser".into())),
+    );
+    assert_eq!(pothi.session.error(), Some("no browser"));
 }

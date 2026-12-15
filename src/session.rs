@@ -36,7 +36,7 @@ use crate::note_folds::NoteFolds;
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_index::FileMoves;
-use pothi_markdown::{Link, outline};
+use pothi_markdown::{Link, WebAddress, outline, web_links};
 use pothi_vault::{Fingerprint, Note, Vault, VaultError, VaultPath};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -475,14 +475,31 @@ impl Session {
     /// The link at `position` in the text, for following it; `None` when the
     /// position is on no link to a note or file.
     pub(crate) fn link_at(&self, position: Position) -> Option<Link> {
-        let offset = (0..position.line)
-            .map(|line| self.document.line(line).len() + 1)
-            .sum::<usize>()
-            + position.byte;
+        let offset = self.offset_of(position);
         outline(&self.document.text())
             .links
             .into_iter()
             .find(|link| link.range.contains(&offset))
+    }
+
+    /// The web page or mail address the link at `position` in the
+    /// editor's text leads to (D81), for opening it outside Pothi;
+    /// `None` where no such link is. The text needs no note: the welcome
+    /// text's links count too.
+    pub(crate) fn web_address_at(&self, position: Position) -> Option<WebAddress> {
+        let offset = self.offset_of(position);
+        web_links(&self.document.text())
+            .into_iter()
+            .find(|link| link.range.contains(&offset))
+            .map(|link| link.address)
+    }
+
+    /// Where `position` is in the editor's text as one string, in bytes.
+    fn offset_of(&self, position: Position) -> usize {
+        (0..position.line)
+            .map(|line| self.document.line(line).len() + 1)
+            .sum::<usize>()
+            + position.byte
     }
 
     /// The notes shown in this session, newest first, for the quick

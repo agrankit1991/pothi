@@ -1007,6 +1007,20 @@ fn a_click_on_a_link_to_a_heading_follows_it() {
 }
 
 #[test]
+fn a_click_on_a_link_to_a_web_page_or_a_mail_address_follows_it() {
+    let document =
+        Document::new("first\n[the site](https://example.org) here\n<someone@example.org>");
+    assert_eq!(
+        click_with(&document, Point::new(20.0, row(1)), Modifiers::empty()),
+        [Published::Follow(Position::new(1, 1))]
+    );
+    assert!(matches!(
+        click_with(&document, Point::new(20.0, row(2)), Modifiers::empty())[..],
+        [Published::Follow(Position { line: 2, .. })]
+    ));
+}
+
+#[test]
 fn on_the_carets_line_a_click_edits_and_a_ctrl_click_follows() {
     let document = Document::new("[[Plan]] here");
     assert!(matches!(

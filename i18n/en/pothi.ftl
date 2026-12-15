@@ -49,6 +49,7 @@ open-containing-folder = Open containing folder
 copy-full-path = Copy full path
 copy-relative-path = Copy relative path
 show-in-folder-failed = Couldn't open the containing folder: { $reason }
+open-address-failed = Couldn't open the link: { $reason }
 not-a-note-or-folder = it is not a note or a folder
 create = Create
 name = Name

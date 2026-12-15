@@ -12,7 +12,7 @@ paths:
 > - **What this is:** the security and licensing rules for Pothi's code and dependencies. Loads when Rust code, a manifest, `Cargo.lock` or `deny.toml` is read or edited.
 > - **Why:** the user asked, on 2026-12-12, for no vulnerabilities and no licenses the project cannot legally ship under MIT OR Apache-2.0 (D12). Pothi opens notes that may come from anyone and will run third-party plugins, so notes and plugins are untrusted input.
 > - **Enforced by:** `cargo deny check` (advisories, licenses, bans, sources; policy in `deny.toml`), `unsafe_code = "forbid"` and the lint bar (D11). Both run in `just check`.
-> - **Last updated:** 2026-12-16 (what a search finds, D79).
+> - **Last updated:** 2026-12-16 (what a search finds, D79; which addresses a click hands to the desktop, D81).
 
 ## Dependencies
 
@@ -35,7 +35,7 @@ paths:
 - **Patterns typed into a search are bounded** (D77, D79). Text looked for, as typed or as a regular expression, and the names that filter a vault search are matched by the `regex` crate, whose work grows with the text read whatever the pattern, and which refuses a pattern too large to build (`InvalidPattern`, and a name filter over 1 MiB passes no note). A vault search keeps at most 1,000 lines of about 200 bytes each, reads off the UI thread, and stops when a newer search starts.
 - **Paths stay inside the vault.** Every path that comes from note content (wikilinks, embeds, attachments) is resolved, canonicalised and checked to lie under the vault root; `..` and symlinks that lead outside are refused.
 - **Check at the moment of use, on every path.** Containment is checked each time a file is opened, the vault folder itself included, never from a path resolved earlier; only regular files are read or written, since a pipe or device can block or misbehave. (A top-level note once skipped the check; D20.)
-- **Links open only on a user's click,** and only for `http`, `https` and `mailto`. Local file targets are shown inside Pothi or revealed in the file manager, never executed.
+- **Links open only on a user's click,** and only for `http`, `https` and `mailto`. Local file targets are shown inside Pothi or revealed in the file manager, never executed. `pothi_markdown::WebAddress` is the one place that says which addresses leave Pothi (D81): it refuses every other scheme, an address without a host, blanks and control characters, and anything over 8 KiB, and only a `WebAddress` reaches the desktop's `OpenURI` portal. A new kind of address is added there, with its reason in `docs/decisions.md`. The address is note text: it goes into no log record.
 - **Plugin data is untrusted.** The host validates everything a plugin returns. Plugins run in the WebAssembly sandbox (D7) with explicit, least-privilege capability grants; a plugin reaches files or the network only through capabilities the user granted.
 
 ## Privacy and data safety

@@ -52,7 +52,7 @@ use crate::text_query::{MatchSwitch, Matching};
 use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
-use ashpd::desktop::open_uri::OpenDirectoryRequest;
+use ashpd::desktop::open_uri::{OpenDirectoryRequest, OpenFileRequest};
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_theme::palette::WithAlpha;
@@ -75,6 +75,7 @@ use pothi_editor::{
 };
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
+use pothi_markdown::WebAddress;
 use pothi_vault::{
     Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Export, ExportReport, Import,
     ImportReport, LeftOutReason, Stretching, Tree, Vault, VaultError, VaultPath,
@@ -702,8 +703,10 @@ pub(crate) enum Message {
     DismissLinkReport,
     /// Another program changed files in the vault.
     FilesChanged,
-    /// The desktop showed an entry in its folder, or why it could not.
-    ShownInFolder(Result<(), String>),
+    /// The desktop answered a request to show something outside Pothi: an
+    /// entry in its folder (D39), or a web page or mail address a note
+    /// links to (D81). A failure carries what to tell the user.
+    DesktopAnswered(Result<(), String>),
     /// The vault and note open were remembered for the next start, or why
     /// they could not be (D49).
     PlaceKept(Result<(), String>),
@@ -1175,12 +1178,10 @@ impl Pothi {
             Message::Go(direction) => self.session.go(direction),
             Message::Key(event) => return self.key_pressed(&event),
             Message::FolderChosen(None)
-            | Message::ShownInFolder(Ok(()))
+            | Message::DesktopAnswered(Ok(()))
             | Message::PlaceKept(Ok(())) => None,
             Message::PlaceKept(Err(error)) => {
-                // Losing the place costs a click at the next start, so the
-                // user is not interrupted.
-                tracing::warn!(target: "pothi::app", %error, "the vault and note open couldn't be remembered");
+                log_place_not_kept(&error);
                 None
             }
             Message::OpenSwitcher => return self.open_switcher(),
@@ -1238,7 +1239,7 @@ impl Pothi {
             }
             Message::History(event) => return self.history_event(event),
             Message::FilesChanged => return self.files_changed(),
-            Message::ShownInFolder(Err(error)) | Message::WatchFailed(error) => {
+            Message::DesktopAnswered(Err(error)) | Message::WatchFailed(error) => {
                 self.session.fail(error);
                 None
             }
@@ -2425,8 +2426,12 @@ impl Pothi {
     /// the heading the link names when it names one (D80), or asks for the
     /// missing note it names, with the name and folder filled in, so a
     /// misclick never leaves an empty note behind. A link to a heading of
-    /// the open note goes there.
+    /// the open note goes there, and a link to a web page or a mail
+    /// address is handed to the desktop to open (D81).
     fn follow(&mut self, position: Position) -> Task<Message> {
+        if let Some(address) = self.session.web_address_at(position) {
+            return open_address(&address);
+        }
         let Some((from, link)) = self.session.note().zip(self.session.link_at(position)) else {
             return Task::none();
         };
@@ -3658,9 +3663,41 @@ fn check_in_background(check: CopyCheck, run: Run) -> Task<Message> {
     .map(cosmic::Action::App)
 }
 
+/// Records that the vault and note open could not be written to the state
+/// file (D49). Losing the place costs a click at the next start, so the
+/// log is told and the user is not interrupted.
+fn log_place_not_kept(error: &str) {
+    tracing::warn!(target: "pothi::app", %error, "the vault and note open couldn't be remembered");
+}
+
+/// Asks the desktop to open `address`, a web page or a mail address a
+/// note links to, in the program it has for it (the `OpenURI` portal);
+/// the answer arrives as [`Message::DesktopAnswered`]. Nothing leaves the
+/// computer by Pothi's own doing: the browser or the mail program does
+/// the rest. The address goes into no log record, being a note's text.
+fn open_address(address: &WebAddress) -> Task<Message> {
+    let uri = ashpd::Uri::parse(address.as_str());
+    cosmic::task::future(async move {
+        let opened = match uri {
+            Ok(uri) => {
+                let _portal = private_memory::open_for_portal();
+                OpenFileRequest::default()
+                    .send_uri(&uri)
+                    .await
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        Message::DesktopAnswered(
+            opened.map_err(|reason| fl!("open-address-failed", reason = reason)),
+        )
+    })
+}
+
 /// Asks the desktop to show `path` selected in its folder, in the file
 /// manager (the `OpenURI` portal's `OpenDirectory`, which reveals and never
-/// runs it); the answer arrives as [`Message::ShownInFolder`]. Only a
+/// runs it); the answer arrives as [`Message::DesktopAnswered`]. Only a
 /// plain note or folder is handed over, opened read-only for the handle
 /// the portal takes: a link could lead out of the vault, and opening a pipe
 /// would wait for a writer.
@@ -3681,7 +3718,7 @@ fn show_in_folder(path: PathBuf) -> Task<Message> {
             Ok(_) => Err(fl!("not-a-note-or-folder")),
             Err(error) => Err(error.to_string()),
         };
-        Message::ShownInFolder(
+        Message::DesktopAnswered(
             shown.map_err(|reason| fl!("show-in-folder-failed", reason = reason)),
         )
     })
