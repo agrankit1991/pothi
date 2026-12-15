@@ -45,6 +45,9 @@ fn app(command: AppCommand) -> String {
         AppCommand::FindPrevious => fl!("find-previous"),
         AppCommand::FindInVault => fl!("find-in-vault"),
         AppCommand::ReplaceInVault => fl!("replace-in-vault"),
+        AppCommand::CloseTab => fl!("close-tab"),
+        AppCommand::NextTab => fl!("next-tab"),
+        AppCommand::PreviousTab => fl!("previous-tab"),
     }
 }
 

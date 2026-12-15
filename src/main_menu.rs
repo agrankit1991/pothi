@@ -41,6 +41,8 @@ pub(crate) struct MenuState {
     pub(crate) can_go_back: bool,
     /// There is a note to go forward to.
     pub(crate) can_go_forward: bool,
+    /// How many notes are open in tabs (D91).
+    pub(crate) open_tabs: usize,
     /// The file tree shows.
     pub(crate) shows_file_tree: bool,
     /// The Context panel shows.
@@ -142,8 +144,8 @@ fn edit(state: MenuState, document: &Document) -> Vec<MenuEntry<Command>> {
     entries
 }
 
-/// The View menu: the panels beside the note, the way between notes, and
-/// the section under the caret folded away.
+/// The View menu: the panels beside the note, the way between notes, the
+/// tabs, and the section under the caret folded away.
 fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
     vec![
         MenuEntry::setting(
@@ -168,6 +170,14 @@ fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
             AppCommand::OpenSwitcher,
             state.has_vault,
         ),
+        MenuEntry::Divider,
+        app(fl!("next-tab"), AppCommand::NextTab, state.open_tabs > 1),
+        app(
+            fl!("previous-tab"),
+            AppCommand::PreviousTab,
+            state.open_tabs > 1,
+        ),
+        app(fl!("close-tab"), AppCommand::CloseTab, state.open_tabs > 0),
         MenuEntry::Divider,
         editor(fl!("toggle-fold"), EditorCommand::ToggleFold, true),
     ]

@@ -33,6 +33,7 @@ use crate::fl;
 use crate::link_update::{LinkReport, LinkUpdate, files_in, update_links};
 use crate::navigation_history::{Direction, NavigationHistory};
 use crate::note_folds::NoteFolds;
+use crate::note_tabs::NoteTabs;
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_index::FileMoves;
@@ -57,6 +58,9 @@ pub(crate) enum SaveState {
 pub(crate) enum Intent {
     /// Open this note of the current vault.
     Open(VaultPath),
+    /// Close the open note's tab (D91) and show this note, the tab
+    /// beside it, in its place; with none, no note is open.
+    CloseTab(Option<VaultPath>),
     /// Open this folder as the vault.
     OpenVault(PathBuf),
     /// Lock the encrypted vault that is open (D56).
@@ -414,6 +418,9 @@ pub(crate) struct Session {
     folds: NoteFolds,
     /// The notes to go back and forward to (D42).
     navigation: NavigationHistory,
+    /// The notes open in tabs, with the documents of those not showing
+    /// (D91).
+    tabs: NoteTabs,
     /// Changes to files the user asked for, waiting for their turn.
     queued_changes: VecDeque<FileChange>,
     /// The change last made, until the shell takes it.
@@ -456,6 +463,7 @@ impl Session {
             recent: RecentNotes::default(),
             folds: NoteFolds::default(),
             navigation: NavigationHistory::default(),
+            tabs: NoteTabs::default(),
             queued_changes: VecDeque::new(),
             made_change: None,
             start_text: text.to_owned(),
@@ -523,9 +531,42 @@ impl Session {
     }
 
     /// Drops notes `exists` says are gone from the vault, such as notes
-    /// another program deleted, from the way back and forward.
+    /// another program deleted, from the way back and forward and from
+    /// the tabs; the open note keeps its tab until it closes itself.
     pub(crate) fn forget_missing(&mut self, exists: impl Fn(&VaultPath) -> bool) {
+        let open = self.note().cloned();
+        self.tabs
+            .forget_missing(|note| Some(note) == open.as_ref() || exists(note));
         self.navigation.retain(exists);
+    }
+
+    /// The notes open in tabs, in the strip's order (D91). The open note
+    /// is one of them.
+    pub(crate) fn tabs(&self) -> &[VaultPath] {
+        self.tabs.notes()
+    }
+
+    /// Goes to the tab one step from the open note's along the strip,
+    /// forward or back and round at its ends, as any open goes. Nothing
+    /// happens with no other tab.
+    pub(crate) fn step_tab(&mut self, forward: bool) -> Option<Effect> {
+        let open = self.note()?;
+        let to = self.tabs.beside(open, forward)?.clone();
+        self.request(Intent::Open(to))
+    }
+
+    /// Closes the tab of `note` (D91). A tab that is not showing just
+    /// goes, with the document kept for it. The tab showing gives way to
+    /// the one beside it, or to no note when it is the only one, as any
+    /// open goes: its unsaved text is saved first, and it stays while a
+    /// save fails or a question waits.
+    pub(crate) fn close_tab(&mut self, note: &VaultPath) -> Option<Effect> {
+        if self.note() != Some(note) {
+            self.tabs.close(note);
+            return None;
+        }
+        let heir = self.tabs.heir_of(note).cloned();
+        self.request(Intent::CloseTab(heir))
     }
 
     /// The open note, if the text belongs to one.
@@ -973,15 +1014,19 @@ impl Session {
     /// editor is saved, or the user let it go.
     fn carry_out(&mut self, intent: Intent) -> Option<Effect> {
         match intent {
-            Intent::Open(path) => {
-                // The shown text is being replaced, so a save still on its
-                // way no longer speaks for it, and neither does a queued save.
-                if let Some(write) = &mut self.writing
-                    && write.is_save
-                {
-                    write.applies = false;
+            Intent::CloseTab(heir) => {
+                if let Some(note) = self.note().cloned() {
+                    self.tabs.close(&note);
                 }
-                self.save_queued = false;
+                if let Some(path) = heir {
+                    return self.carry_out(Intent::Open(path));
+                }
+                self.let_go_of_the_save();
+                self.close_note();
+                None
+            }
+            Intent::Open(path) => {
+                self.let_go_of_the_save();
                 let ticket = self.next_ticket();
                 self.loading = Some(ticket);
                 if self.writing.is_some_and(|write| !write.is_save) {
@@ -1007,6 +1052,18 @@ impl Session {
             }
             Intent::Exit => Some(Effect::Exit),
         }
+    }
+
+    /// Stops a save from speaking for the shown text, which is being
+    /// replaced: one still on its way changes nothing when it lands, and
+    /// a queued one is dropped.
+    fn let_go_of_the_save(&mut self) {
+        if let Some(write) = &mut self.writing
+            && write.is_save
+        {
+            write.applies = false;
+        }
+        self.save_queued = false;
     }
 
     /// Whether the editor's text is about to be replaced, by a note loading
@@ -1070,7 +1127,10 @@ impl Session {
             Ok(Some(note)) if note.fingerprint != check.note.fingerprint => {
                 self.reread(check.note.path, &note);
             }
-            Ok(None) => self.close_note(),
+            Ok(None) => {
+                self.tabs.close(&check.note.path);
+                self.close_note();
+            }
             Ok(Some(_)) | Err(_) => {}
         }
     }
@@ -1090,16 +1150,38 @@ impl Session {
         });
     }
 
-    /// Shows `note`, read from `path`, as the open note with nothing unsaved.
+    /// Shows `note`, read from `path`, as the open note with nothing
+    /// unsaved, in its tab (D91). A note coming back to its tab shows the
+    /// document kept for it, with its undo history, caret and folds; what
+    /// another program changed on disk meanwhile goes into it in place,
+    /// as into the open note (D69). The document being left is kept for
+    /// its own tab when it holds nothing unsaved: unsaved text that got
+    /// this far is text the user let go.
     fn show(&mut self, path: VaultPath, note: &Note) {
         if let Some(left) = &self.note {
             self.folds
                 .remember(&left.path, self.document.folded_headings());
         }
-        self.document = Document::new(&note.text);
-        self.document.perform(Action::Fold {
-            headings: self.folds.of(&path).to_vec(),
-        });
+        let shown = if let Some((mut kept, read_at)) = self.tabs.take(&path) {
+            if read_at != note.fingerprint {
+                kept.perform(Action::Reread(note.text.clone()));
+            }
+            kept
+        } else {
+            let mut read = Document::new(&note.text);
+            read.perform(Action::Fold {
+                headings: self.folds.of(&path).to_vec(),
+            });
+            read
+        };
+        let left = std::mem::replace(&mut self.document, shown);
+        if let Some(note_left) = &self.note
+            && note_left.path != path
+            && left.text_id() == self.clean_text
+        {
+            self.tabs.keep(&note_left.path, left, note_left.fingerprint);
+        }
+        self.tabs.opened(&path);
         self.clean_text = self.document.text_id();
         self.autosave_seen = None;
         self.autosave_tried = None;
@@ -1229,23 +1311,36 @@ impl Session {
     }
 
     /// Brings the session in line with a change made on disk: the open note,
-    /// a note waiting to load and a waiting request follow a rename, the open
-    /// note closes once it went to the trash, and a created note opens unless
-    /// the user asked for another note meanwhile.
+    /// the tabs, a note waiting to load and a waiting request follow a
+    /// rename, the open note closes once it went to the trash, giving way
+    /// to the tab beside it, and a created note opens unless the user asked
+    /// for another note meanwhile.
     fn follow(&mut self, change: &FileChange) -> Option<Effect> {
         self.recent.follow(change);
         self.folds.follow(change);
         self.navigation.follow(change);
+        // The tab that takes the open note's place if the change trashes
+        // it, where the change leaves that tab.
+        let mut heir = None;
         if let Some(note) = self.note.take() {
-            match change.follow(&note.path) {
-                Some(path) => self.note = Some(OpenNote { path, ..note }),
-                None => self.close_note(),
+            if let Some(path) = change.follow(&note.path) {
+                self.note = Some(OpenNote { path, ..note });
+            } else {
+                heir = self
+                    .tabs
+                    .heir_of(&note.path)
+                    .and_then(|heir| change.follow(heir));
+                self.close_note();
             }
         }
-        if let Some(Intent::Open(path)) = &self.pending {
-            let followed = change.follow(path).map(Intent::Open);
-            self.pending = followed;
-        }
+        self.tabs.follow(change);
+        self.pending = match self.pending.take() {
+            Some(Intent::Open(path)) => change.follow(&path).map(Intent::Open),
+            Some(Intent::CloseTab(heir)) => {
+                Some(Intent::CloseTab(heir.and_then(|heir| change.follow(&heir))))
+            }
+            other => other,
+        };
         if let Some(path) = self.load_after_change.take() {
             self.load_after_change = change.follow(&path);
             if self.load_after_change.is_none() {
@@ -1255,6 +1350,9 @@ impl Session {
         match change {
             FileChange::CreateNote(path) if self.loading.is_none() && self.pending.is_none() => {
                 self.request(Intent::Open(path.clone()))
+            }
+            _ if self.loading.is_none() && self.pending.is_none() => {
+                heir.and_then(|heir| self.request(Intent::Open(heir)))
             }
             _ => None,
         }

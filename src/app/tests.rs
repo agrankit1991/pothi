@@ -1812,6 +1812,9 @@ fn every_app_command_has_its_message() {
             "Search(Step(Previous))",
             "VaultSearch(Show)",
             "VaultSearch(Replace(Show))",
+            "Tab(CloseShown)",
+            "Tab(Step(true))",
+            "Tab(Step(false))",
         ]
     );
 }
@@ -2048,7 +2051,8 @@ fn the_open_notes_editor_takes_the_drop_only_while_a_note_is_dragged() {
     let mut pothi = start(Some(folder.path().join("plan.md")));
     let release = |pothi: &Pothi| {
         let mut ui = simulator(pothi.view());
-        ui.point_at(Point::new(700.0, 28.0));
+        // In the note, under the strip of tabs.
+        ui.point_at(Point::new(700.0, 200.0));
         ui.simulate([Event::Mouse(mouse::Event::ButtonReleased(
             mouse::Button::Left,
         ))]);
@@ -3181,9 +3185,20 @@ fn the_outline_follows_what_is_typed_before_it_is_saved() {
 #[test]
 fn the_outline_is_read_only_while_it_shows() {
     let (_folder, mut pothi) = with_outline_shown();
+    // Text typed at the note's end: the outline read before is of other
+    // text, and only a panel that shows reads it again.
+    let type_at_the_end = |pothi: &mut Pothi| {
+        send(
+            pothi,
+            Message::Edit(Action::Move {
+                motion: pothi_editor::Motion::DocumentEnd,
+                select: false,
+            }),
+        );
+        send(pothi, Message::Edit(Action::Insert(" more".into())));
+    };
     send(&mut pothi, Message::ShowContext(false));
-    select(&mut pothi, "plan");
-    select(&mut pothi, "guide");
+    type_at_the_end(&mut pothi);
     assert_eq!(
         pothi.outline.entries(pothi.session.document()),
         [],
@@ -3193,8 +3208,7 @@ fn the_outline_is_read_only_while_it_shows() {
     assert_eq!(pothi.outline.entries(pothi.session.document()).len(), 4);
     // A folded Outline section reads none either.
     click_in_panel(&mut pothi, "Outline");
-    select(&mut pothi, "plan");
-    select(&mut pothi, "guide");
+    type_at_the_end(&mut pothi);
     assert_eq!(pothi.outline.entries(pothi.session.document()), []);
     click_in_panel(&mut pothi, "Outline");
     assert!(panel_shows(&pothi, "Setup"));
@@ -6109,6 +6123,126 @@ fn the_vault_searchs_dialog_publishes_what_is_pressed_in_it() {
     // Without a line found there is nothing to open.
     vault_search(&mut pothi, VaultSearchEvent::Query("nowhere".into()));
     assert_eq!(pressed(&pothi, "Open"), "[]");
+}
+
+/// The names of the notes open in tabs, in the strip's order.
+fn tab_names(pothi: &Pothi) -> Vec<String> {
+    pothi
+        .session
+        .tabs()
+        .iter()
+        .map(|note| note.stem().to_owned())
+        .collect()
+}
+
+/// Whether the strip of tabs shows `wanted` as a tab's name.
+fn strip_shows(pothi: &Pothi, wanted: &str) -> bool {
+    text_at(&mut simulator(pothi.tab_strip()), wanted).is_some()
+}
+
+/// Presses the tab named `name` in the strip and carries out what it
+/// publishes.
+fn press_tab(pothi: &mut Pothi, name: &str) {
+    let mut ui = simulator(pothi.tab_strip());
+    let place = text_at(&mut ui, name).unwrap_or_else(|| panic!("{name} has a tab"));
+    press_at(&mut ui, place.center());
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.is_empty(), "a press on {name} does something");
+    for message in messages {
+        send(pothi, message);
+    }
+}
+
+#[test]
+fn every_note_opened_gets_a_tab_in_the_strip_and_a_press_shows_it() {
+    let (_folder, mut pothi) = searchable();
+    // `searchable()` opened plan.md.
+    assert_eq!(tab_names(&pothi), ["plan"]);
+    select(&mut pothi, "top");
+    assert_eq!(tab_names(&pothi), ["plan", "top"]);
+    assert!(strip_shows(&pothi, "plan"));
+    assert!(strip_shows(&pothi, "top"));
+    assert_eq!(open_note(&pothi), Some("top.md"));
+
+    press_tab(&mut pothi, "plan");
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert_eq!(tab_names(&pothi), ["plan", "top"]);
+
+    // The tab showing carries a dot while its note has unsaved changes.
+    type_text(&mut pothi, "x");
+    assert!(strip_shows(&pothi, "plan \u{2022}"));
+    assert!(!strip_shows(&pothi, "top \u{2022}"));
+    // Leaving it saves it, and coming back brings its undo history.
+    press_tab(&mut pothi, "top");
+    press_tab(&mut pothi, "plan");
+    assert!(strip_shows(&pothi, "plan"));
+    assert!(!pothi.session.is_dirty());
+    send(&mut pothi, Message::Edit(Action::Undo));
+    assert_eq!(
+        pothi.session.document().text(),
+        "the plan\n\nsecond Plan line"
+    );
+}
+
+#[test]
+fn tabs_close_from_their_cross_the_menu_and_the_keyboard() {
+    let (_folder, mut pothi) = searchable();
+    select(&mut pothi, "top");
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    assert_eq!(tab_names(&pothi), ["plan", "top", "old"]);
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::CloseTab),
+        Some(Message::Tab(TabEvent::CloseShown))
+    ));
+
+    // A tab that is not showing goes and the note stays.
+    send(
+        &mut pothi,
+        Message::Tab(TabEvent::Close(VaultPath::new("top.md").unwrap())),
+    );
+    assert_eq!(tab_names(&pothi), ["plan", "old"]);
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+
+    // Ctrl+Tab and Ctrl+Shift+Tab step along the strip and round.
+    send(
+        &mut pothi,
+        chord(Key::Named(key::Named::Tab), key::Code::Tab, Modifiers::CTRL),
+    );
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    send(&mut pothi, Message::Tab(TabEvent::Step(false)));
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+
+    // Ctrl+W closes the tab showing: the one before it shows.
+    send(
+        &mut pothi,
+        chord_press("w", key::Code::KeyW, Modifiers::CTRL),
+    );
+    assert_eq!(tab_names(&pothi), ["plan"]);
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    // The last tab leaves no note open and no strip.
+    send(&mut pothi, Message::Tab(TabEvent::CloseShown));
+    assert_eq!(open_note(&pothi), None);
+    assert_eq!(tab_names(&pothi).len(), 0);
+    send(&mut pothi, Message::Tab(TabEvent::CloseShown));
+    send(&mut pothi, Message::Tab(TabEvent::Step(true)));
+    assert_eq!(open_note(&pothi), None);
+}
+
+#[test]
+fn two_tabs_of_one_name_show_their_paths() {
+    let folder = notes();
+    fs::write(folder.path().join("projects/plan.md"), "other plan").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    assert!(strip_shows(&pothi, "plan"));
+    send(
+        &mut pothi,
+        Message::OpenNote(VaultPath::new("projects/plan.md").unwrap()),
+    );
+    assert!(strip_shows(&pothi, "projects/plan"));
+    // The one at the top is told apart by having no folder.
+    assert!(strip_shows(&pothi, "plan"));
 }
 
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {

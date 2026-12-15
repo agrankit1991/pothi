@@ -232,6 +232,7 @@ fn a_save_asked_for_during_a_save_follows_it() {
 fn leaving_an_edited_note_saves_it_first_then_goes_ahead() {
     for intent in [
         Intent::Open(path("other.md")),
+        Intent::CloseTab(None),
         Intent::OpenVault("/notes".into()),
         Intent::Lock,
         Intent::Exit,
@@ -246,6 +247,11 @@ fn leaving_an_edited_note_saves_it_first_then_goes_ahead() {
             Intent::Open(_) => {
                 assert_eq!(effect, None);
                 assert_eq!(session.note(), Some(&path("other.md")));
+            }
+            Intent::CloseTab(_) => {
+                assert_eq!(effect, None);
+                assert_eq!(session.note(), None);
+                assert_eq!(session.tabs().len(), 0);
             }
             Intent::OpenVault(folder) => {
                 assert!(opens_vault(effect.as_ref(), folder.to_str().unwrap()));
@@ -1739,4 +1745,227 @@ fn a_web_link_is_found_under_a_position_and_a_link_to_a_note_is_none() {
     // The link to a note is one of the other kind.
     assert!(session.link_at(Position::new(1, 42)).is_some());
     assert!(session.link_at(Position::new(1, 4)).is_none());
+}
+
+fn tab_names(session: &Session) -> Vec<&str> {
+    session.tabs().iter().map(VaultPath::as_str).collect()
+}
+
+/// Saves the session's text and waits for the write.
+fn save(session: &mut Session, vault: &Vault) {
+    let effect = session.save();
+    assert_eq!(settle(session, vault, effect), None);
+}
+
+#[test]
+fn every_note_opened_gets_a_tab_and_keeps_it() {
+    let (_folder, vault) = vault();
+    let mut session = Session::new("welcome");
+    assert_eq!(session.tabs().len(), 0);
+    open(&mut session, &vault, "plan.md");
+    open(&mut session, &vault, "other.md");
+    open(&mut session, &vault, "plan.md");
+    assert_eq!(tab_names(&session), ["plan.md", "other.md"]);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    // Another vault starts with no tabs.
+    session.reset("welcome");
+    assert_eq!(session.tabs().len(), 0);
+}
+
+#[test]
+fn a_tab_comes_back_with_its_undo_history_and_its_caret() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    save(&mut session, &vault);
+    let document = session.document().id();
+    let caret = session.document().head();
+
+    open(&mut session, &vault, "other.md");
+    assert_eq!(session.document().text(), "other");
+    open(&mut session, &vault, "plan.md");
+    assert_eq!(session.document().id(), document);
+    assert_eq!(session.document().head(), caret);
+    assert_eq!(session.document().text(), "plan!");
+    assert!(!session.is_dirty());
+    // What was typed before the tab was left can still be taken back.
+    session.edit(Action::Undo);
+    assert_eq!(session.document().text(), "plan");
+    assert!(session.is_dirty());
+}
+
+#[test]
+fn a_tab_left_with_unsaved_text_is_saved_first_and_comes_back_clean() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    open(&mut session, &vault, "other.md");
+    assert_eq!(on_disk(&vault, "plan.md"), "plan!");
+    open(&mut session, &vault, "plan.md");
+    assert_eq!(session.document().text(), "plan!");
+    assert!(!session.is_dirty());
+    session.edit(Action::Undo);
+    assert_eq!(session.document().text(), "plan");
+}
+
+#[test]
+fn a_tab_takes_in_what_another_program_changed_while_it_was_away() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    let document = session.document().id();
+    open(&mut session, &vault, "other.md");
+    fs::write(vault.root().join("plan.md"), "plan, changed elsewhere").unwrap();
+    open(&mut session, &vault, "plan.md");
+    // The same document, with the change in it as one step.
+    assert_eq!(session.document().id(), document);
+    assert_eq!(session.document().text(), "plan, changed elsewhere");
+    assert!(!session.is_dirty());
+    // Saving it now meets no conflict: it was read as it is on disk.
+    type_text(&mut session, "!");
+    save(&mut session, &vault);
+    assert_eq!(session.prompt(), None);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan, changed elsewhere!");
+}
+
+#[test]
+fn text_the_user_let_go_is_not_kept_for_its_tab() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    let save = session.request(Intent::Open(path("other.md")));
+    assert_eq!(settle(&mut session, &vault, save), None);
+    assert_eq!(session.prompt(), Some(Prompt::SaveFailed));
+    let load = session.answer(Answer::Discard);
+    assert_eq!(settle(&mut session, &vault, load), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+    unlock(&vault);
+    open(&mut session, &vault, "plan.md");
+    assert_eq!(session.document().text(), "plan");
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn a_tab_that_is_not_showing_closes_at_once() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    assert_eq!(session.close_tab(&path("plan.md")), None);
+    assert_eq!(tab_names(&session), ["other.md"]);
+    assert_eq!(session.note(), Some(&path("other.md")));
+    // Its document went with it: the note is read again.
+    let document = session.document().id();
+    open(&mut session, &vault, "plan.md");
+    assert_ne!(session.document().id(), document);
+    assert_eq!(session.close_tab(&path("nowhere.md")), None);
+    assert_eq!(tab_names(&session), ["other.md", "plan.md"]);
+}
+
+#[test]
+fn the_tab_showing_gives_way_to_the_one_beside_it() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    type_text(&mut session, "!");
+    // Its unsaved text is saved before it goes.
+    let close = session.close_tab(&path("other.md"));
+    assert!(matches!(close, Some(Effect::Work(VaultWork::Save { .. }))));
+    assert_eq!(settle(&mut session, &vault, close), None);
+    assert_eq!(on_disk(&vault, "other.md"), "other!");
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert_eq!(tab_names(&session), ["plan.md"]);
+
+    // The only tab leaves no note open.
+    let close = session.close_tab(&path("plan.md"));
+    assert_eq!(settle(&mut session, &vault, close), None);
+    assert_eq!(session.note(), None);
+    assert_eq!(session.document().text(), "welcome");
+    assert_eq!(session.tabs().len(), 0);
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn a_tab_whose_save_fails_stays_until_the_user_answers() {
+    let (_folder, vault) = vault();
+    let mut session = locked(&vault);
+    let close = session.close_tab(&path("plan.md"));
+    assert_eq!(settle(&mut session, &vault, close), None);
+    assert_eq!(session.prompt(), Some(Prompt::SaveFailed));
+    assert_eq!(tab_names(&session), ["plan.md"]);
+    // Back to editing: the tab stays, with its text.
+    assert_eq!(session.answer(Answer::Cancel), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert!(session.is_dirty());
+    // Letting the text go closes it.
+    let close = session.close_tab(&path("plan.md"));
+    assert_eq!(settle(&mut session, &vault, close), None);
+    assert_eq!(session.answer(Answer::Discard), None);
+    assert_eq!(session.note(), None);
+    assert_eq!(session.tabs().len(), 0);
+    unlock(&vault);
+    assert_eq!(on_disk(&vault, "plan.md"), "plan");
+}
+
+#[test]
+fn steps_go_from_tab_to_tab_and_round() {
+    let (_folder, vault) = vault();
+    let mut session = Session::new("welcome");
+    assert_eq!(session.step_tab(true), None);
+    open(&mut session, &vault, "plan.md");
+    assert_eq!(session.step_tab(true), None);
+    open(&mut session, &vault, "other.md");
+    let step = session.step_tab(true);
+    assert_eq!(settle(&mut session, &vault, step), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    let step = session.step_tab(false);
+    assert_eq!(settle(&mut session, &vault, step), None);
+    assert_eq!(session.note(), Some(&path("other.md")));
+}
+
+#[test]
+fn a_trashed_note_gives_its_place_to_the_tab_beside_it() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    let trash = session.change_files(FileChange::Trash(path("other.md")));
+    fs::remove_file(vault.root().join("other.md")).unwrap();
+    let load = pretend_done(&mut session, trash);
+    assert_eq!(settle(&mut session, &vault, load), None);
+    assert_eq!(session.note(), Some(&path("plan.md")));
+    assert_eq!(tab_names(&session), ["plan.md"]);
+}
+
+#[test]
+fn tabs_follow_a_rename_and_leave_when_their_notes_vanish() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    let rename = session.change_files(FileChange::Rename {
+        from: path("plan.md"),
+        to: path("roadmap.md"),
+    });
+    assert_eq!(settle(&mut session, &vault, rename), None);
+    assert_eq!(tab_names(&session), ["roadmap.md", "other.md"]);
+    // The kept document moved with its note.
+    open(&mut session, &vault, "roadmap.md");
+    assert_eq!(session.document().text(), "plan");
+
+    // A note another program deleted loses its tab; the open one keeps
+    // its own until it closes itself.
+    session.forget_missing(|_| false);
+    assert_eq!(tab_names(&session), ["roadmap.md"]);
+}
+
+#[test]
+fn a_waiting_close_follows_a_change_to_the_tab_beside_it() {
+    let (_folder, vault) = vault();
+    let mut session = with_plan(&vault);
+    open(&mut session, &vault, "other.md");
+    type_text(&mut session, "!");
+    // The save the close needs waits behind the rename.
+    let rename = session.change_files(FileChange::Rename {
+        from: path("plan.md"),
+        to: path("roadmap.md"),
+    });
+    assert_eq!(session.close_tab(&path("other.md")), None);
+    let next = settle(&mut session, &vault, rename);
+    assert_eq!(settle(&mut session, &vault, next), None);
+    assert_eq!(session.note(), Some(&path("roadmap.md")));
+    assert_eq!(tab_names(&session), ["roadmap.md"]);
 }

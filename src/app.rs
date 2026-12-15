@@ -546,6 +546,18 @@ pub(crate) enum ContextEvent {
     ToggleTag(String),
 }
 
+/// What the user did with the tabs over the note (D91). A press on a tab
+/// opens its note, as any open does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TabEvent {
+    /// Close the tab of this note.
+    Close(VaultPath),
+    /// Close the tab showing.
+    CloseShown,
+    /// Go to the tab after the one showing (`true`) or before it.
+    Step(bool),
+}
+
 /// What happens to the version history in the Context panel (D53).
 #[derive(Debug, Clone)]
 pub(crate) enum HistoryEvent {
@@ -696,6 +708,8 @@ pub(crate) enum Message {
     /// The user picked a note in a list (the Context panel's backlinks) to
     /// open.
     OpenNote(VaultPath),
+    /// The user did something with the tabs over the note (D91).
+    Tab(TabEvent),
     /// Show (`true`) or hide the Context panel.
     ShowContext(bool),
     /// The user did something in the Context panel's sections (D59).
@@ -1175,6 +1189,9 @@ impl cosmic::Application for Pothi {
                     .on_close(Message::Dismiss(Notice::LinkReport)),
             );
         }
+        if !self.session.tabs().is_empty() {
+            view = view.push(self.tab_strip());
+        }
         if self.search.is_shown() {
             view = view.push(self.search_bar());
         }
@@ -1286,6 +1303,7 @@ impl Pothi {
             Message::Indexed(ticket, index) => return self.indexed(ticket, index),
             Message::Follow(position) => return self.follow(position),
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
+            Message::Tab(event) => return self.tab_event(event),
             Message::ShowContext(show) => return self.show_context_panel(show),
             Message::Context(event) => {
                 self.context_event(event);
@@ -2054,6 +2072,62 @@ impl Pothi {
         Task::batch([scan, self.list_versions(), self.finish(effect)])
     }
 
+    /// Carries out what the user did with the tabs (D91). Closing the only
+    /// tab leaves no note open at once, with no work to wait for, so the
+    /// versions listed follow here.
+    fn tab_event(&mut self, event: TabEvent) -> Task<Message> {
+        let effect = match event {
+            TabEvent::Close(note) => self.session.close_tab(&note),
+            TabEvent::CloseShown => {
+                let shown = self.session.note().cloned();
+                shown.and_then(|note| self.session.close_tab(&note))
+            }
+            TabEvent::Step(forward) => self.session.step_tab(forward),
+        };
+        Task::batch([self.list_versions(), self.finish(effect)])
+    }
+
+    /// The strip of tabs over the note (D91): one per open note, in the
+    /// order they were opened, wrapping onto more rows when they do not
+    /// fit. A press on a name shows its note and the cross beside it
+    /// closes the tab. The tab showing is shaded as the file tree shades
+    /// the open note, with a dot while it has unsaved changes; two notes
+    /// of one name show their paths.
+    fn tab_strip(&self) -> Element<'_, Message> {
+        let open = self.session.note();
+        let notes = self.session.tabs();
+        let tabs = notes.iter().map(|note| {
+            let is_shown = Some(note) == open;
+            let shares_its_name = notes
+                .iter()
+                .any(|other| other != note && other.stem() == note.stem());
+            let mut name = if shares_its_name {
+                without_md(note.as_str()).to_owned()
+            } else {
+                note.stem().to_owned()
+            };
+            if is_shown && self.session.is_dirty() {
+                name.push_str(UNSAVED_MARK);
+            }
+            let label = button::custom(text::body(name))
+                .padding([TAB_PADDING, 2 * TAB_PADDING])
+                .class(row_class(is_shown))
+                .on_press(Message::OpenNote(note.clone()));
+            let close = button::icon(icon::from_name("window-close-symbolic"))
+                .extra_small()
+                .on_press(Message::Tab(TabEvent::Close(note.clone())));
+            cosmic::iced::widget::row![label, close]
+                .align_y(Alignment::Center)
+                .into()
+        });
+        let strip = cosmic::iced::widget::Row::with_children(tabs)
+            .spacing(2 * TAB_PADDING)
+            .wrap();
+        widget::container(strip)
+            .padding([TAB_PADDING, 2 * TAB_PADDING])
+            .into()
+    }
+
     /// Lists the open note's versions again while the Context panel shows:
     /// after a save, a load or a change on disk, any of which may add a
     /// version or open another note.
@@ -2717,6 +2791,9 @@ impl Pothi {
             AppCommand::FindPrevious => Message::Search(SearchEvent::Step(Step::Previous)),
             AppCommand::FindInVault => Message::VaultSearch(VaultSearchEvent::Show),
             AppCommand::ReplaceInVault => replace_event(VaultReplaceEvent::Show),
+            AppCommand::CloseTab => Message::Tab(TabEvent::CloseShown),
+            AppCommand::NextTab => Message::Tab(TabEvent::Step(true)),
+            AppCommand::PreviousTab => Message::Tab(TabEvent::Step(false)),
         }
     }
 
@@ -2780,6 +2857,7 @@ impl Pothi {
             can_go_forward: navigation.can_go(Direction::Forward),
             shows_file_tree: self.core.nav_bar_active(),
             shows_context_panel: self.shows_context_panel(),
+            open_tabs: self.session.tabs().len(),
         }
     }
 
@@ -5011,6 +5089,14 @@ fn name_field() -> widget::Id {
 fn switcher_field() -> widget::Id {
     widget::Id::new("switcher-query")
 }
+
+/// The room around a tab's name, in pixels; twice as much at its sides
+/// and between tabs.
+const TAB_PADDING: u16 = 4;
+
+/// What follows the name on the tab showing while its note has unsaved
+/// changes.
+const UNSAVED_MARK: &str = " \u{2022}";
 
 /// How far a note listed under its tag in the Context panel is set in.
 const TAGGED_NOTE_INDENT: u16 = 16;

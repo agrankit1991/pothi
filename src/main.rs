@@ -46,6 +46,7 @@ mod note_outline;
 mod note_search;
 mod note_spot;
 mod note_status;
+mod note_tabs;
 mod password_form;
 mod press_sensor;
 mod private_memory;

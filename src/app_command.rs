@@ -63,11 +63,17 @@ pub(crate) enum AppCommand {
     /// Shows that dialog with the part that replaces what it finds
     /// (D86).
     ReplaceInVault,
+    /// Closes the tab showing, saving its note first (D91).
+    CloseTab,
+    /// Goes to the tab after the one showing, round to the first (D91).
+    NextTab,
+    /// Goes to the tab before the one showing, round to the last (D91).
+    PreviousTab,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 24] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -92,6 +98,9 @@ impl AppCommand {
         Self::FindPrevious,
         Self::FindInVault,
         Self::ReplaceInVault,
+        Self::CloseTab,
+        Self::NextTab,
+        Self::PreviousTab,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -121,6 +130,9 @@ impl AppCommand {
             Self::FindPrevious => "note.find-previous",
             Self::FindInVault => "vault.find",
             Self::ReplaceInVault => "vault.replace",
+            Self::CloseTab => "tab.close",
+            Self::NextTab => "tab.next",
+            Self::PreviousTab => "tab.previous",
         }
     }
 

@@ -35,6 +35,11 @@
 # Replacing text in every note the vault's search reads (D86).
 "vault.replace" = ["Ctrl+Shift+H"]
 
+# The tabs over the note (D91).
+"tab.close" = ["Ctrl+W"]
+"tab.next" = ["Ctrl+Tab"]
+"tab.previous" = ["Ctrl+Shift+Tab"]
+
 # Going back and forward between the notes shown (D42).
 "navigation.back" = ["Alt+Left"]
 "navigation.forward" = ["Alt+Right"]
