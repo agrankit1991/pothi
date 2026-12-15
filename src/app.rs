@@ -333,6 +333,9 @@ pub(crate) struct Pothi {
     state_file: Option<PathBuf>,
     /// The place last remembered there, or read from there at start.
     place_kept: Option<LastPlace>,
+    /// The tabs remembered from the last run with their vault's folder,
+    /// until that vault has opened (D91).
+    tabs_to_restore: Option<(PathBuf, Vec<VaultPath>)>,
     /// The open note's earlier versions, in the Context panel (D53).
     history: VersionHistory,
     /// The headings of the note in the editor, in the Context panel (D59).
@@ -821,6 +824,7 @@ impl cosmic::Application for Pothi {
             settings: None,
             state_file: flags.state_file,
             place_kept: flags.last_place.clone(),
+            tabs_to_restore: None,
             history: VersionHistory::default(),
             outline: NoteOutline::default(),
             sections: ContextSections::default(),
@@ -1547,6 +1551,7 @@ impl Pothi {
             .note
             .map(|note| place.vault.join(note.as_str()))
             .filter(|path| path.is_file());
+        self.tabs_to_restore = Some((place.vault.clone(), place.tabs));
         self.open_vault_at(place.vault, note)
     }
 
@@ -1834,7 +1839,7 @@ impl Pothi {
         let (Some(file), Some(vault)) = (&self.state_file, &self.vault) else {
             return Task::none();
         };
-        let place = LastPlace::of(vault, self.session.note());
+        let place = LastPlace::of(vault, self.session.note(), self.session.tabs());
         if self.place_kept.as_ref() == Some(&place) {
             return Task::none();
         }
@@ -1916,6 +1921,19 @@ impl Pothi {
                 Some(import_in_background(import, run))
             })
             .unwrap_or_else(Task::none);
+        // The tabs remembered for this vault come back with it (D91),
+        // less the notes that are gone.
+        if let Some((_, tabs)) = self
+            .tabs_to_restore
+            .take()
+            .filter(|(folder, _)| folder == vault.folder())
+        {
+            let listed: Vec<VaultPath> = tabs
+                .into_iter()
+                .filter(|tab| tree.kind_of(tab) == Some(EntryKind::Note))
+                .collect();
+            self.session.restore_tabs(&listed);
+        }
         self.vault = Some(vault);
         self.explorer.reset(tree);
         self.recovery_key = recovery_key;

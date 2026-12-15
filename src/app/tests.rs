@@ -2578,7 +2578,34 @@ fn place_in(folder: &Path, note: Option<&str>) -> LastPlace {
     LastPlace {
         vault: folder.to_path_buf(),
         note: note.map(|note| VaultPath::new(note).unwrap()),
+        tabs: Vec::new(),
     }
+}
+
+#[test]
+fn the_last_runs_tabs_come_back_with_the_note_that_showed() {
+    let folder = notes();
+    fs::write(folder.path().join("top.md"), "top").unwrap();
+    let tab = |note: &str| VaultPath::new(note).unwrap();
+    let place = LastPlace {
+        // One of them is gone since, and one is no note.
+        tabs: vec![
+            tab("top.md"),
+            tab("gone.md"),
+            tab("projects"),
+            tab("projects/old.md"),
+            tab("plan.md"),
+        ],
+        ..place_in(folder.path(), Some("projects/old.md"))
+    };
+    let mut pothi = start_remembering(None, Some(place), None);
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    let tabs: Vec<&str> = pothi.session.tabs().iter().map(VaultPath::as_str).collect();
+    assert_eq!(tabs, ["top.md", "projects/old.md", "plan.md"]);
+    // A tab that was not read yet shows its note when pressed.
+    send(&mut pothi, Message::OpenNote(tab("top.md")));
+    assert_eq!(pothi.session.document().text(), "top");
+    assert_eq!(pothi.session.tabs().len(), 3);
 }
 
 #[test]
@@ -2641,14 +2668,19 @@ fn the_open_vault_and_note_are_remembered_as_they_change() {
     let root = pothi.vault.as_ref().unwrap().root().to_path_buf();
     assert_eq!(state_file::load(&file), Some(place_in(&root, None)));
     select(&mut pothi, "plan");
-    assert_eq!(
-        state_file::load(&file),
-        Some(place_in(&root, Some("plan.md")))
-    );
+    let plan = VaultPath::new("plan.md").unwrap();
+    let with_its_tab = LastPlace {
+        tabs: vec![plan.clone()],
+        ..place_in(&root, Some("plan.md"))
+    };
+    assert_eq!(state_file::load(&file), Some(with_its_tab));
     // The same place is not written again.
     fs::remove_file(&file).unwrap();
     send(&mut pothi, Message::Dismiss(Notice::Error));
     assert!(!file.exists());
+    // A tab closed is a change of place.
+    send(&mut pothi, Message::Tab(TabEvent::Close(plan)));
+    assert_eq!(state_file::load(&file), Some(place_in(&root, None)));
 }
 
 #[test]

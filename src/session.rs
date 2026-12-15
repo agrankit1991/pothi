@@ -546,6 +546,15 @@ impl Session {
         self.tabs.notes()
     }
 
+    /// Gives each of `notes` a tab, in that order, after the tabs there
+    /// are: the tabs remembered from the last run (D91), before the note
+    /// that was showing opens. A tab's note is read when it first shows.
+    pub(crate) fn restore_tabs(&mut self, notes: &[VaultPath]) {
+        for note in notes {
+            self.tabs.opened(note);
+        }
+    }
+
     /// Goes to the tab one step from the open note's along the strip,
     /// forward or back and round at its ends, as any open goes. Nothing
     /// happens with no other tab.

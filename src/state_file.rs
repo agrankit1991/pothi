@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Pothi's state file (D49): `state.toml` in Pothi's state folder, where
-//! Pothi remembers the vault and note it had open, so the next start
-//! reopens them. Pothi alone writes it; the user's settings live in the
+//! Pothi remembers the vault, the note and the tabs (D91) it had open,
+//! so the next start reopens them. Pothi alone writes it; the user's settings live in the
 //! config file (D44), which Pothi never rewrites.
 
 use pothi_vault::{Vault, VaultPath};
@@ -20,26 +20,38 @@ pub(crate) struct LastPlace {
     pub(crate) vault: PathBuf,
     /// The note open in it, if any.
     pub(crate) note: Option<VaultPath>,
+    /// The notes open in tabs (D91), in the strip's order.
+    pub(crate) tabs: Vec<VaultPath>,
 }
 
 impl LastPlace {
     /// The place to remember while `vault` is open with `note` in the
-    /// editor. An encrypted vault's note is left out: its name is secret
-    /// (D52), and the vault opens locked at the next start anyway.
-    pub(crate) fn of(vault: &Vault, note: Option<&VaultPath>) -> Self {
+    /// editor and `tabs` in the strip. An encrypted vault's notes are
+    /// left out: their names are secret (D52), and the vault opens locked
+    /// at the next start anyway.
+    pub(crate) fn of(vault: &Vault, note: Option<&VaultPath>, tabs: &[VaultPath]) -> Self {
+        let names_are_secret = vault.is_encrypted();
         Self {
             vault: vault.folder().to_path_buf(),
-            note: note.filter(|_| !vault.is_encrypted()).cloned(),
+            note: note.filter(|_| !names_are_secret).cloned(),
+            tabs: if names_are_secret {
+                Vec::new()
+            } else {
+                tabs.to_vec()
+            },
         }
     }
 }
 
-/// The state file's contents as written: the note as text, checked as a
-/// [`VaultPath`] when read back.
+/// The state file's contents as written: the notes as text, each checked
+/// as a [`VaultPath`] when read back. A file written before tabs holds
+/// none.
 #[derive(Debug, Serialize, Deserialize)]
 struct Stored {
     vault: PathBuf,
     note: Option<String>,
+    #[serde(default)]
+    tabs: Vec<String>,
 }
 
 /// Pothi's state folder, shared by the state file and the diagnostic log
@@ -60,7 +72,8 @@ pub(crate) fn path(folder: &Path) -> PathBuf {
 /// Reads the place remembered in the state file at `path`. A missing file
 /// remembers nothing; a file that can't be read or parsed is passed over
 /// with a warning in the log, since losing the place costs only a click.
-/// A note path that is not a safe vault path is dropped, keeping the vault.
+/// A note path that is not a safe vault path is dropped, the open note's
+/// and a tab's alike, keeping the rest.
 pub(crate) fn load(path: &Path) -> Option<LastPlace> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -74,6 +87,11 @@ pub(crate) fn load(path: &Path) -> Option<LastPlace> {
         Ok(stored) => Some(LastPlace {
             vault: stored.vault,
             note: stored.note.and_then(|note| VaultPath::new(&note).ok()),
+            tabs: stored
+                .tabs
+                .iter()
+                .filter_map(|tab| VaultPath::new(tab).ok())
+                .collect(),
         }),
         Err(error) => {
             tracing::warn!(target: "pothi::state_file", %error, "the state file couldn't be parsed");
@@ -105,6 +123,11 @@ pub(crate) fn save(path: &Path, place: &LastPlace) -> io::Result<()> {
     let stored = Stored {
         vault: place.vault.clone(),
         note: place.note.as_ref().map(|note| note.as_str().to_owned()),
+        tabs: place
+            .tabs
+            .iter()
+            .map(|tab| tab.as_str().to_owned())
+            .collect(),
     };
     let text = toml::to_string(&stored)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

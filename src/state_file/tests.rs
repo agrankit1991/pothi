@@ -11,6 +11,7 @@ fn place(note: Option<&str>) -> LastPlace {
     LastPlace {
         vault: PathBuf::from("/home/someone/notes"),
         note: note.map(|note| VaultPath::new(note).unwrap()),
+        tabs: Vec::new(),
     }
 }
 
@@ -75,7 +76,40 @@ fn an_unsafe_note_path_is_dropped_and_the_vault_kept() {
         Some(LastPlace {
             vault: PathBuf::from("/notes"),
             note: None,
+            tabs: Vec::new(),
         })
+    );
+}
+
+#[test]
+fn tabs_are_remembered_in_order_and_unsafe_ones_dropped() {
+    let root = TempDir::new().unwrap();
+    let file = path(root.path());
+    let tabs = |names: &[&str]| -> Vec<VaultPath> {
+        names
+            .iter()
+            .map(|name| VaultPath::new(name).unwrap())
+            .collect()
+    };
+    let with_tabs = LastPlace {
+        tabs: tabs(&["b.md", "projects/a.md"]),
+        ..place(Some("b.md"))
+    };
+    save(&file, &with_tabs).unwrap();
+    assert_eq!(load(&file), Some(with_tabs));
+
+    // A file written before tabs holds none, and a path that leads out
+    // of the vault is no tab.
+    fs::write(&file, "vault = \"/notes\"\nnote = \"b.md\"\n").unwrap();
+    assert_eq!(load(&file).map(|place| place.tabs.len()), Some(0));
+    fs::write(
+        &file,
+        "vault = \"/notes\"\ntabs = [\"a.md\", \"../out.md\", \"\", \"c.md\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        load(&file).map(|place| place.tabs),
+        Some(tabs(&["a.md", "c.md"]))
     );
 }
 
@@ -99,28 +133,32 @@ fn a_vault_path_toml_cannot_hold_is_refused() {
     let odd = LastPlace {
         vault: PathBuf::from(std::ffi::OsStr::from_bytes(b"/notes\xff")),
         note: None,
+        tabs: Vec::new(),
     };
     let refused = save(&path(root.path()), &odd).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]
-fn an_encrypted_vaults_note_is_never_remembered() {
+fn an_encrypted_vaults_notes_are_never_remembered() {
     use pothi_vault::{Password, Stretching};
     let note = VaultPath::new("projects/Plan.md").unwrap();
 
     let plain_folder = TempDir::new().unwrap();
     let plain = Vault::open(plain_folder.path()).unwrap();
-    let kept = LastPlace::of(&plain, Some(&note));
+    let tabs = [note.clone(), VaultPath::new("b.md").unwrap()];
+    let kept = LastPlace::of(&plain, Some(&note), &tabs);
     assert_eq!(kept.vault, plain.folder());
     assert_eq!(kept.note, Some(note.clone()));
-    assert_eq!(LastPlace::of(&plain, None).note, None);
+    assert_eq!(kept.tabs, tabs);
+    assert_eq!(LastPlace::of(&plain, None, &[]).note, None);
 
     let home = TempDir::new().unwrap();
     let folder = home.path().join("vault");
     let password = Password::new("correct horse".to_owned());
     let (sealed, _) = Vault::create_encrypted(&folder, &password, Stretching::Minimal).unwrap();
-    let kept = LastPlace::of(&sealed, Some(&note));
+    let kept = LastPlace::of(&sealed, Some(&note), &tabs);
     assert_eq!(kept.vault, folder, "the folder the user opened");
     assert_eq!(kept.note, None);
+    assert_eq!(kept.tabs.len(), 0);
 }
