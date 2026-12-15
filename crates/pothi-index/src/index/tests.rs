@@ -480,3 +480,21 @@ fn a_notes_tags_are_its_frontmatters_then_its_texts() {
     assert_eq!(index.tags(&path("shot.png")).len(), 0);
     assert_eq!(index.tags(&path("missing.md")).len(), 0);
 }
+
+#[test]
+fn a_notes_headings_are_given_in_its_order() {
+    let index = index(&[
+        ("plan.md", "# Plan\n\ntext\n\n## Steps\n"),
+        ("bare.md", "no headings"),
+        ("shot.png", ""),
+    ]);
+    let found: Vec<(u8, &str)> = index
+        .headings(&path("plan.md"))
+        .iter()
+        .map(|heading| (heading.level, heading.text.as_str()))
+        .collect();
+    assert_eq!(found, [(1, "Plan"), (2, "Steps")]);
+    assert_eq!(index.headings(&path("bare.md")).len(), 0);
+    assert_eq!(index.headings(&path("shot.png")).len(), 0);
+    assert_eq!(index.headings(&path("missing.md")).len(), 0);
+}

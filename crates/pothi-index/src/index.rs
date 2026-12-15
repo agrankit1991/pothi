@@ -7,7 +7,7 @@
 use crate::resolution::{
     ends_with_parts, file_paths, file_suffixes, last_part, relative_path, without_md,
 };
-use pothi_markdown::{Link, Outline, outline};
+use pothi_markdown::{Heading, Link, Outline, outline};
 use pothi_parallel_map::mapped;
 use pothi_vault::{Entry, EntryKind, Fingerprint, Tree, Vault, VaultPath};
 use std::collections::{BTreeMap, HashMap};
@@ -239,6 +239,16 @@ impl Index {
     /// The number of the file at `path`, when the index lists it.
     fn number_of(&self, path: &VaultPath) -> Option<usize> {
         self.files.binary_search_by(|file| file.path.cmp(path)).ok()
+    }
+
+    /// The headings of `note`, in its order, for offering them where a
+    /// link to one is written. None for an image and for a file the index
+    /// does not hold.
+    #[must_use]
+    pub fn headings(&self, note: &VaultPath) -> &[Heading] {
+        self.number_of(note)
+            .and_then(|number| self.files.get(number))
+            .map_or(&[], |file| file.contents.outline.headings.as_slice())
     }
 
     /// The tags `note` carries, for telling notes apart by tag: those its
