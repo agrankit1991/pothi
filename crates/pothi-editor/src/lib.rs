@@ -21,6 +21,7 @@ mod embed_view;
 mod folds;
 mod history;
 mod list_edits;
+mod mark;
 mod markdown;
 mod reveal;
 mod shortcuts;
@@ -32,6 +33,7 @@ mod widget;
 
 pub use document::{Action, Document, DocumentId, Fold, Motion, Position, TextId};
 pub use embed_view::{EmbedImage, EmbedView};
+pub use mark::Mark;
 pub use reveal::Reveal;
 pub use shortcuts::{CommandStep, EditorCommand, Shortcuts};
 pub use suggestions::{Suggestion, SuggestionEvent};

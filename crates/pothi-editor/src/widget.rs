@@ -12,6 +12,7 @@
 use crate::display::{DisplayLine, LineView, TASK_BOX};
 use crate::document::{Action, Document, DocumentId, Fold, Motion, Position};
 use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
+use crate::mark::{self, Mark};
 use crate::markdown::{
     CellAlignment, CodeLine, ListMarker, RowKind, Table, TablePart, TableRow, TaskBox, TextStyle,
 };
@@ -107,6 +108,7 @@ pub struct LivePreview<'a, Message> {
     on_suggestion: Option<Box<dyn Fn(SuggestionEvent) -> Message + 'a>>,
     shortcuts: Option<&'a Shortcuts>,
     reveal: Option<Reveal>,
+    marks: &'a [Mark],
     id: Option<Id>,
     is_covered: bool,
     text_size: f32,
@@ -128,6 +130,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             on_suggestion: None,
             shortcuts: None,
             reveal: None,
+            marks: &[],
             id: None,
             is_covered: false,
             text_size: 16.0,
@@ -198,6 +201,16 @@ impl<'a, Message> LivePreview<'a, Message> {
     #[must_use]
     pub fn reveal(mut self, reveal: Option<Reveal>) -> Self {
         self.reveal = reveal;
+        self
+    }
+
+    /// Shades `marks` behind the note's text, under the selection: what
+    /// the app's search found, say. They come in the order of their
+    /// lines; a mark on a line that does not show, or past a line's end,
+    /// shades nothing there.
+    #[must_use]
+    pub fn marks(mut self, marks: &'a [Mark]) -> Self {
+        self.marks = marks;
         self
     }
 
@@ -321,10 +334,40 @@ impl<'a, Message> LivePreview<'a, Message> {
         }
     }
 
+    /// Shades the marks the app made on line `index`, laid out as `laid`
+    /// with its top-left corner at `origin`.
+    fn draw_marks(
+        &self,
+        renderer: &mut cosmic::Renderer,
+        look: &Look,
+        laid: &LaidOutLine,
+        index: usize,
+        origin: Point,
+    ) {
+        for mark in mark::on_line(self.marks, index) {
+            for piece in &laid.pieces {
+                let from = piece.shown_at(mark.bytes.start);
+                let to = piece.shown_at(mark.bytes.end);
+                if from >= to {
+                    continue;
+                }
+                for rect in piece.paragraph.highlight(
+                    0,
+                    (from, text::Affinity::After),
+                    (to, text::Affinity::Before),
+                ) {
+                    let placed = piece.placed(rect);
+                    let corner = Point::new(origin.x + placed.x, origin.y + placed.y);
+                    fill(renderer, Rectangle::new(corner, placed.size()), look.mark);
+                }
+            }
+        }
+    }
+
     /// Draws line `index`, laid out as `laid`, with its top-left corner at
-    /// `origin`: what shows behind its text, the selection, the text and
-    /// its lines, the caret, its embeds, and the marks of a fold and of a
-    /// link dragged over it.
+    /// `origin`: what shows behind its text, the app's marks, the
+    /// selection, the text and its lines, the caret, its embeds, and the
+    /// signs of a fold and of a link dragged over it.
     fn draw_line(
         &self,
         renderer: &mut cosmic::Renderer,
@@ -341,6 +384,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             )
         };
         self.draw_code_backgrounds(renderer, look, laid, index, frame.text_area, origin);
+        self.draw_marks(renderer, look, laid, index, origin);
         self.draw_selection(renderer, look, laid, index, origin);
         for piece in &laid.pieces {
             renderer.fill_paragraph(
@@ -1990,6 +2034,8 @@ struct Look {
     /// Colours for the kinds of highlighted code (D50).
     code: CodeColours,
     selection: Color,
+    /// Text the app marks, such as what a search found.
+    mark: Color,
     caret: Color,
     /// A task's checkbox (D51): the outline of an open one, and the fill
     /// and tick of a done one.
@@ -2068,6 +2114,10 @@ impl Look {
                 deleted: Color::from(colours.accent_red),
             },
             selection: Color { a: 0.3, ..accent },
+            mark: Color {
+                a: 0.35,
+                ..Color::from(colours.accent_yellow)
+            },
             caret: text,
             task_border: Color { a: 0.6, ..text },
             task_fill: accent,

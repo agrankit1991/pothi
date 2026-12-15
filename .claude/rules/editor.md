@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the rules that keep the live-preview editor correct. Loads when a file in `crates/pothi-editor/` is read or edited.
 > - **Why:** these are the decisions the spike rests on (`docs/editor-spike.md`); breaking one silently breaks caret placement, hit-testing or performance.
-> - **Last updated:** 2026-12-15 (a wide table's scroll bar).
+> - **Last updated:** 2026-12-15 (text the app marks, D77).
 
 ## Layers
 
@@ -30,6 +30,7 @@ paths:
 - `LivePreview` publishes `Action`s and changes no model state itself; the app applies them with `Document::perform`. With `on_follow` it also publishes followed links (D33): a single click on a link in a rendered line, or a Ctrl+click on any line. The pointer is tested against the link run's rectangles (`span_bounds`, one paragraph span per display run), and the published position is the start of the link's shown text, so it always lies inside the link. The pointer turns to a hand exactly where a click would follow: the click handler and `mouse_interaction` share `followable_link`.
 - **Shortcuts come from the keymap** (D43). The app hands the widget `Shortcuts` built from its `Keymap`. A press with Ctrl, Alt or Super held, a function key, or Tab (D51) is a chord: one bound to an `EditorCommand` runs it and is captured; one bound to any other command is left alone, so it reaches the app (Alt+Left goes back, D42); an unbound one types its text only when `types_with` allows (Alt, Ctrl+Alt). Plain keys go through the stock key map. Without `.shortcuts(..)` the editor runs no chords at all. A new editing command adds an `EditorCommand` variant with its id, its step in `EditorCommand::step`, a line in `crates/pothi-keymap/presets/pothi.toml` (an empty list when it has no default shortcut, and then its id in the editor's preset test), and a widget test.
 - **Suggestions are data from the app** (D38). `LivePreview::suggestions(items, on_event)` shows a list under the caret in an overlay (`suggestions.rs`): Down and Up move its selection (kept in the widget's state and started over when the items change), Enter, Tab or a click report `SuggestionEvent::Picked`, Escape reports `Dismissed`. Every other key, and any key held with Ctrl or Alt, edits the note as usual, so typing narrows the list through the app. The editor knows nothing of notes or links; the app decides what to suggest and what a pick inserts.
+- **Marks are data from the app** (D77). `LivePreview::marks(&[Mark])` takes runs of text, each on one line and all in the order of their lines, and shades them behind the text and under the selection, piece by piece as the selection is drawn (`draw_marks`); `mark::on_line` finds a line's marks by search, so a note full of marks costs each drawn line a lookup. The editor knows nothing of searching: the app decides what to mark, and selects a place with `Action::MoveTo`.
 - **Links dragged from the app's tree** (D45). `LivePreview::on_link_drop(f)` is set only while the app drags a note from its own tree. A move over the editor marks where the link would land (a bar in the link colour), the pointer shows Copy, and a release over the editor publishes the position under the pointer and focuses the editor. A release elsewhere publishes nothing: the app ends the drag on any left release. The editor knows nothing of notes; the app writes the link.
 
 ## Rules

@@ -20,8 +20,8 @@ use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
 use pothi_editor::{
-    Action, ColumnChange, Document, EmbedImage, EmbedView, Motion, Position, Reveal, RowChange,
-    Shortcuts, Suggestion, SuggestionEvent, TableChange, live_preview,
+    Action, ColumnChange, Document, EmbedImage, EmbedView, Mark, Motion, Position, Reveal,
+    RowChange, Shortcuts, Suggestion, SuggestionEvent, TableChange, live_preview,
 };
 use std::sync::LazyLock;
 
@@ -2616,4 +2616,67 @@ fn table_shortcuts_publish_their_changes() {
         )
         .collect::<Vec<_>>()
     );
+}
+
+/// Whether `document` with `marks` shaded looks like the picture at
+/// `plain`.
+fn looks_like(document: &Document, marks: &[Mark], plain: &std::path::Path) -> bool {
+    let element: Element<'_, Action> = live_preview(document).marks(marks).into();
+    Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element)
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(plain)
+        .expect("the snapshot is compared")
+}
+
+#[test]
+fn marked_text_is_shaded_in_a_line_and_in_a_tables_cell() {
+    // The caret's line shows its source, so the marks go on other lines.
+    let document =
+        Document::new("start\nsome **bold** text\n\n| a | b |\n|---|---|\n| one | two |\n\nend");
+    let plain = render(&document, "without-marks");
+    assert!(looks_like(&document, &[], &plain));
+    let in_a_line = [Mark {
+        line: 1,
+        bytes: 7..11,
+    }];
+    assert!(
+        !looks_like(&document, &in_a_line, &plain),
+        "a marked word is shaded"
+    );
+    let in_a_cell = [Mark {
+        line: 5,
+        bytes: 8..11,
+    }];
+    assert!(
+        !looks_like(&document, &in_a_cell, &plain),
+        "a marked cell's text is shaded"
+    );
+}
+
+#[test]
+fn a_mark_with_nothing_to_show_shades_nothing() {
+    let document = Document::new("start\nsome **bold** text\nend");
+    let plain = render(&document, "marks-out-of-reach");
+    // Hidden syntax alone, an empty run, a run past the line's end and a
+    // line the note lacks.
+    let marks = [
+        Mark {
+            line: 1,
+            bytes: 5..7,
+        },
+        Mark {
+            line: 1,
+            bytes: 9..9,
+        },
+        Mark {
+            line: 2,
+            bytes: 40..50,
+        },
+        Mark {
+            line: 9,
+            bytes: 0..3,
+        },
+    ];
+    assert!(looks_like(&document, &marks, &plain));
 }
