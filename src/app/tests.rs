@@ -447,7 +447,7 @@ fn choosing_a_folder_opens_it_after_the_guard() {
     );
     assert_eq!(listed(&pothi), [("elsewhere".into(), 0)]);
     assert!(pothi.session.error().is_some());
-    send(&mut pothi, Message::DismissError);
+    send(&mut pothi, Message::Dismiss(Notice::Error));
     assert_eq!(pothi.session.error(), None);
 }
 
@@ -2601,7 +2601,7 @@ fn the_open_vault_and_note_are_remembered_as_they_change() {
     );
     // The same place is not written again.
     fs::remove_file(&file).unwrap();
-    send(&mut pothi, Message::DismissError);
+    send(&mut pothi, Message::Dismiss(Notice::Error));
     assert!(!file.exists());
 }
 
@@ -2910,7 +2910,7 @@ fn a_rename_tells_which_links_it_updated_and_which_it_could_not() {
              They changed on disk, can't be written, or hold links Pothi can't rewrite."
         )
     );
-    send(&mut pothi, Message::DismissLinkReport);
+    send(&mut pothi, Message::Dismiss(Notice::LinkReport));
     assert_eq!(view_text_starting(&pothi, "Some links in"), None);
     assert!(!footer_shows(
         &pothi,
@@ -4999,7 +4999,7 @@ fn a_folder_that_cannot_be_encrypted_is_refused_before_a_password_is_asked() {
     send(&mut pothi, choose(old.join("missing")));
     assert!(pothi.password_form.is_none() && pothi.encrypting.is_none());
     assert!(pothi.session.error().is_some());
-    send(&mut pothi, Message::DismissError);
+    send(&mut pothi, Message::Dismiss(Notice::Error));
 
     // An encrypted vault is not encrypted again.
     encrypt(&mut pothi, &old);
@@ -5012,7 +5012,7 @@ fn a_folder_that_cannot_be_encrypted_is_refused_before_a_password_is_asked() {
         folder = vault.display().to_string()
     );
     assert_eq!(pothi.session.error(), Some(refused.as_str()));
-    send(&mut pothi, Message::DismissError);
+    send(&mut pothi, Message::Dismiss(Notice::Error));
 
     // A second run takes the next free name, and cancelling it forgets it.
     send(&mut pothi, choose(old.clone()));
@@ -5194,7 +5194,7 @@ fn an_entry_is_exported_from_its_menu_and_escape_gives_the_question_up() {
     let reason = pothi.session.error().expect("the refusal shows").to_owned();
     assert!(reason.contains("gone.md"), "{reason}");
     assert!(pothi.dialog().is_none());
-    send(&mut pothi, Message::DismissError);
+    send(&mut pothi, Message::Dismiss(Notice::Error));
     let inside = folder.path().join("projects");
     send(
         &mut pothi,
@@ -6060,24 +6060,59 @@ fn a_link_to_a_heading_its_note_lacks_still_opens_the_note() {
 }
 
 #[test]
-fn a_followed_web_link_is_handed_to_the_desktop_and_opens_no_note() {
+fn a_followed_web_link_asks_before_it_is_handed_to_the_desktop() {
     let folder = notes();
     fs::write(
         folder.path().join("plan.md"),
-        "first\nSee [the site](https://example.org) or [run](javascript:alert).",
+        "first\nSee [the bank](https://bank.example@other.example/login) or [run](javascript:alert).",
     )
     .unwrap();
     let mut pothi = start(Some(folder.path().to_path_buf()));
     select(&mut pothi, "plan");
-    // The task that asks the desktop is dropped unrun: a test opens no
-    // browser. Never `send` a follow of a web link.
-    drop(pothi.update(Message::Follow(Position::new(1, 6))));
+    send(&mut pothi, Message::Follow(Position::new(1, 6)));
     assert_eq!(open_note(&pothi), Some("plan.md"));
     assert!(pothi.form.is_none());
+    assert!(dialog_shows(&pothi, &fl!("link-question-title")));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("link-question-site", site = "other.example")
+    ));
+    assert!(dialog_shows(
+        &pothi,
+        "https://bank.example@other.example/login"
+    ));
+
+    // Cancel and Escape close the question and open nothing.
+    for message in click_in_dialog(&pothi, &fl!("cancel")) {
+        send(&mut pothi, message);
+    }
+    assert!(pothi.dialog().is_none());
+    send(&mut pothi, Message::Follow(Position::new(1, 6)));
+    drop(pothi.on_escape());
+    assert!(pothi.dialog().is_none());
+    // An answer with no question asked does nothing.
+    send(&mut pothi, Message::OpenLink(true));
+
+    // Open, by its button or Enter, builds the task that asks the
+    // desktop. It is dropped unrun: a test opens no browser. Never
+    // `send` an agreed answer.
+    send(&mut pothi, Message::Follow(Position::new(1, 6)));
+    let agreed = click_in_dialog(&pothi, &fl!("link-question-open"));
+    assert!(matches!(agreed[..], [Message::OpenLink(true)]));
+    drop(pothi.update(Message::OpenLink(true)));
+    assert!(pothi.dialog().is_none());
+    send(&mut pothi, Message::Follow(Position::new(1, 6)));
+    drop(pothi.update(chord(
+        Key::Named(key::Named::Enter),
+        key::Code::Enter,
+        Modifiers::empty(),
+    )));
+    assert!(pothi.dialog().is_none());
     assert_eq!(pothi.session.error(), None);
+
     // An address of another kind is no link to follow.
-    send(&mut pothi, Message::Follow(Position::new(1, 42)));
-    assert_eq!(open_note(&pothi), Some("plan.md"));
+    send(&mut pothi, Message::Follow(Position::new(1, 70)));
+    assert!(pothi.dialog().is_none());
     assert!(pothi.form.is_none());
 
     // The desktop's answer: nothing to tell, or the reason it failed.
@@ -6088,4 +6123,16 @@ fn a_followed_web_link_is_handed_to_the_desktop_and_opens_no_note() {
         Message::DesktopAnswered(Err("no browser".into())),
     );
     assert_eq!(pothi.session.error(), Some("no browser"));
+}
+
+#[test]
+fn a_question_about_a_link_does_not_outlive_its_vault() {
+    let folder = notes();
+    fs::write(folder.path().join("plan.md"), "[site](https://example.org)").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::Follow(Position::new(0, 2)));
+    assert!(pothi.link_question.is_some());
+    pothi.forget_vault();
+    assert!(pothi.link_question.is_none());
 }

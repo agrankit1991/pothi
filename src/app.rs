@@ -26,6 +26,7 @@ use crate::fl;
 use crate::folder_encryption::{FolderEncryption, Refusal};
 use crate::idle_lock::IdleLock;
 use crate::import_flow::{self, ClashChoice, ImportFlow, Original, OriginalTrash, Stage};
+use crate::link_question::LinkQuestion;
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::main_menu::{self, MenuState};
 use crate::menu_entry::{EntryState, MenuEntry};
@@ -313,6 +314,9 @@ pub(crate) struct Pothi {
     key_binds: HashMap<menu::KeyBind, Command>,
     /// Whether the dialog that says what Pothi is shows.
     shows_about: bool,
+    /// The web page or mail address a click asked for, while the user is
+    /// asked whether to open it (D82).
+    link_question: Option<LinkQuestion>,
     /// The config file's place, shown in that dialog and written by the
     /// settings screen.
     config_file: Option<PathBuf>,
@@ -405,6 +409,15 @@ impl menu::Action for Command {
     fn message(&self) -> Message {
         Message::Window(WindowEvent::Run(*self))
     }
+}
+
+/// A notice shown over the note, which stays until the user closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Notice {
+    /// The failure the session reports.
+    Error,
+    /// Which notes' links a rename couldn't update.
+    LinkReport,
 }
 
 /// What happens to the window around the note.
@@ -697,10 +710,11 @@ pub(crate) enum Message {
     Key(keyboard::Event),
     /// The user asked to close Pothi.
     CloseRequested,
-    /// The user has read the reported failure.
-    DismissError,
-    /// The user has read which notes' links a rename couldn't update.
-    DismissLinkReport,
+    /// The user has read a notice shown over the note.
+    Dismiss(Notice),
+    /// The user answered the question whether to open the web page or
+    /// mail address a click asked for (D82): `true` opens it.
+    OpenLink(bool),
     /// Another program changed files in the vault.
     FilesChanged,
     /// The desktop answered a request to show something outside Pothi: an
@@ -753,6 +767,7 @@ impl cosmic::Application for Pothi {
             shortcuts: Shortcuts::default(),
             key_binds: HashMap::new(),
             shows_about: false,
+            link_question: None,
             config_file: flags.config_file,
             config: Config::default(),
             settings: None,
@@ -945,6 +960,8 @@ impl cosmic::Application for Pothi {
         } else if self.shows_about {
             self.shows_about = false;
             Task::none()
+        } else if self.link_question.take().is_some() {
+            Task::none()
         } else if self.recovery_key.is_some() {
             // The key shows once: only its own button closes it.
             Task::none()
@@ -983,6 +1000,9 @@ impl cosmic::Application for Pothi {
         if self.session.prompt().is_none() {
             if self.shows_about {
                 return Some(about_dialog(self.config_file.as_deref()));
+            }
+            if let Some(question) = &self.link_question {
+                return Some(link_question_dialog(question));
             }
             if let Some(key) = &self.recovery_key {
                 return Some(recovery_key_dialog(key, self.recovery_key_is_copied));
@@ -1100,7 +1120,7 @@ impl cosmic::Application for Pothi {
         };
         let mut view = cosmic::iced::widget::column![];
         if let Some(error) = self.session.error() {
-            view = view.push(widget::warning(error).on_close(Message::DismissError));
+            view = view.push(widget::warning(error).on_close(Message::Dismiss(Notice::Error)));
         }
         if let Some(report) = self.session.link_report()
             && !report.missed.is_empty()
@@ -1114,7 +1134,7 @@ impl cosmic::Application for Pothi {
             let count = report.missed.len();
             view = view.push(
                 widget::warning(fl!("links-missed", count = count, notes = notes))
-                    .on_close(Message::DismissLinkReport),
+                    .on_close(Message::Dismiss(Notice::LinkReport)),
             );
         }
         if self.search.is_shown() {
@@ -1248,14 +1268,11 @@ impl Pothi {
             Message::Import(event) => return self.import_event(event),
             Message::Export(event) => return self.export_event(event),
             Message::CloseRequested => self.session.request(Intent::Exit),
-            Message::DismissError => {
-                self.session.dismiss_error();
+            Message::Dismiss(notice) => {
+                self.dismiss(notice);
                 None
             }
-            Message::DismissLinkReport => {
-                self.session.dismiss_link_report();
-                None
-            }
+            Message::OpenLink(opens) => return self.answer_link_question(opens),
             Message::ImageRead(path, ticket, read) => {
                 self.images.read(path, ticket, read);
                 None
@@ -1719,6 +1736,8 @@ impl Pothi {
         self.vault_search.hide();
         self.vault_search.forget();
         self.awaited_spot = None;
+        // The address asked about is note text too.
+        self.link_question = None;
         self.links = LinkSuggestions::default();
         self.history.forget();
         self.images.forget();
@@ -2422,15 +2441,40 @@ impl Pothi {
         }
     }
 
+    /// Whether the question about a web link is the dialog showing, so
+    /// Enter answers it.
+    fn asks_about_a_link(&self) -> bool {
+        self.link_question.is_some() && self.session.prompt().is_none()
+    }
+
+    /// Takes the user's answer to the question about a web link (D82):
+    /// agreed, the address is handed to the desktop to open (D81);
+    /// either way the question closes.
+    fn answer_link_question(&mut self, opens: bool) -> Task<Message> {
+        match self.link_question.take() {
+            Some(question) if opens => open_address(question.address()),
+            _ => Task::none(),
+        }
+    }
+
+    /// Clears a notice the user has read.
+    fn dismiss(&mut self, notice: Notice) {
+        match notice {
+            Notice::Error => self.session.dismiss_error(),
+            Notice::LinkReport => self.session.dismiss_link_report(),
+        }
+    }
+
     /// Follows the link at `position` in the open note: opens its note, at
     /// the heading the link names when it names one (D80), or asks for the
     /// missing note it names, with the name and folder filled in, so a
     /// misclick never leaves an empty note behind. A link to a heading of
     /// the open note goes there, and a link to a web page or a mail
-    /// address is handed to the desktop to open (D81).
+    /// address asks whether to open it (D82).
     fn follow(&mut self, position: Position) -> Task<Message> {
         if let Some(address) = self.session.web_address_at(position) {
-            return open_address(&address);
+            self.link_question = Some(LinkQuestion::new(address));
+            return Task::none();
         }
         let Some((from, link)) = self.session.note().zip(self.session.link_at(position)) else {
             return Task::none();
@@ -3079,6 +3123,9 @@ impl Pothi {
             Key::Named(keyboard::key::Named::Enter) if self.vault_search.is_shown() => {
                 return self.update(Message::VaultSearch(VaultSearchEvent::Open));
             }
+            Key::Named(keyboard::key::Named::Enter) if self.asks_about_a_link() => {
+                return self.update(Message::OpenLink(true));
+            }
             _ => return Task::none(),
         };
         if self.vault_search.is_shown() {
@@ -3661,6 +3708,30 @@ fn check_in_background(check: CopyCheck, run: Run) -> Task<Message> {
         cosmic::iced::futures::executor::block_on(sender.send(end)).ok();
     })
     .map(cosmic::Action::App)
+}
+
+/// The dialog that asks whether to open the web page or mail address a
+/// click asked for (D82): the site it leads to, the address itself, and
+/// the two answers.
+fn link_question_dialog<'a>(question: &LinkQuestion) -> Element<'a, Message> {
+    let site = question
+        .site()
+        .map(|site| text::body(fl!("link-question-site", site = site)));
+    let address = text::monotext(question.shown())
+        .wrapping(cosmic::iced::widget::text::Wrapping::WordOrGlyph);
+    let facts = cosmic::iced::widget::column![]
+        .push_maybe(site)
+        .push(address)
+        .spacing(4);
+    widget::dialog()
+        .title(fl!("link-question-title"))
+        .body(fl!("link-question-body"))
+        .control(facts)
+        .primary_action(
+            button::suggested(fl!("link-question-open")).on_press(Message::OpenLink(true)),
+        )
+        .secondary_action(button::standard(fl!("cancel")).on_press(Message::OpenLink(false)))
+        .into()
 }
 
 /// Records that the vault and note open could not be written to the state

@@ -32,6 +32,7 @@ mod i18n;
 mod idle_lock;
 mod image_decoding;
 mod import_flow;
+mod link_question;
 mod link_suggestions;
 mod link_update;
 mod main_menu;

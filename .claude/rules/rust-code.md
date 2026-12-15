@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** how Pothi's Rust code is written, documented, named and tested. Loads when a `.rs` file is read or edited.
 > - **Origin:** the doc-comment, inline-comment and naming rules are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10). When either copy changes, update the other. The "lead with why" and "only what it is now" doc rules came from the user on 2026-12-12 and joined the global agreement on 2026-12-13.
-> - **Last updated:** 2026-12-16 (tests open no browser, D81).
+> - **Last updated:** 2026-12-16 (tests open no browser, D81, D82).
 
 ## Doc comments (rustdoc, Rust's Javadoc)
 
@@ -67,7 +67,7 @@ pub fn line(&self, index: usize) -> &str
 - Every logic change comes with tests; every bug fix starts with a failing test that reproduces it.
 - **Tests never reach the desktop's real trash.** Only `pothi-vault`'s two trash tests (a vault's entry, and a checked folder, D74) move real entries, each in a child process with `XDG_DATA_HOME` in a temporary folder. Elsewhere a trash is only asked for on an entry already gone from disk (the vault refuses before the trash), or finished with a made-up outcome: a background task starts its work as soon as it is created (`.claude/rules/libcosmic.md`).
 - **Tests never open the real file manager.** Open containing folder (D39) reaches the desktop portal only for a plain note or folder that exists, so tests ask it only for an entry already gone from disk or replaced by a link, which fail before the portal. `cosmic::task::future` runs nothing until polled, so a test may build such a task and drop it unrun.
-- **Tests never open the real browser or mail program.** Following a web link (D81) builds a `cosmic::task::future` that asks the desktop portal; a test builds it with `drop(pothi.update(Message::Follow(..)))` and never drives it with `send`. What the desktop answers is sent as `Message::DesktopAnswered`.
+- **Tests never open the real browser or mail program.** Following a web link only asks the question (D82), so a test may `send` the follow; agreeing (`Message::OpenLink(true)`, or Enter while the question shows) builds a `cosmic::task::future` that asks the desktop portal (D81): a test builds it with `drop(pothi.update(..))` and never drives it with `send`. What the desktop answers is sent as `Message::DesktopAnswered`.
 - Models are tested without UI. UI is tested headless with `iced_test` (simulated input in, published messages out); see `.claude/rules/libcosmic.md`. Only what the simulator cannot reach is listed for manual checks in the relevant `docs/` file.
 - Coverage (D14): core code stays near 98% line coverage; a change's new lines reach at least 80%. `just coverage` enforces both and names the uncovered core lines.
 - **Coverage reads the same in every environment.** CI has no `GIT_EDITOR`, no display and another user, so a line that runs only when some variable is set or for some user makes a floor raised locally fail in CI. Write such code so every environment runs the same lines, and test the varying part as a pure function. (Found 2026-12-13: a loop over `GIT_` variables ran here and not on the runner.)
