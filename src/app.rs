@@ -27,7 +27,7 @@ use crate::folder_encryption::{FolderEncryption, Refusal};
 use crate::idle_lock::IdleLock;
 use crate::import_flow::{self, ClashChoice, ImportFlow, Original, OriginalTrash, Stage};
 use crate::link_question::LinkQuestion;
-use crate::link_suggestions::{LinkSuggestions, completion};
+use crate::link_suggestions::LinkSuggestions;
 use crate::main_menu::{self, MenuState};
 use crate::menu_entry::{EntryState, MenuEntry};
 use crate::menu_shortcuts;
@@ -2424,23 +2424,23 @@ impl Pothi {
             recent: self.session.recent_notes(),
             open: self.session.note(),
         };
-        self.links.update(self.session.document(), typed, scope);
+        self.links
+            .update(self.session.document(), typed, scope, &self.index);
     }
 
     /// Carries out the user's answer to the link suggestions: a pick writes
-    /// the shortest link that names only that note from the open one
-    /// (`Index::link_target`, D38); a dismissal hides them for this link.
+    /// the note or heading into the link ([`LinkSuggestions::pick`], D38,
+    /// D85); a dismissal hides them for this link.
     fn suggestion(&mut self, event: SuggestionEvent) {
         match event {
             SuggestionEvent::Dismissed => self.links.dismiss(self.session.document()),
             SuggestionEvent::Picked(index) => {
-                let target = self
-                    .session
-                    .note()
-                    .zip(self.links.note(index))
-                    .map(|(from, note)| self.index.link_target(note, from));
-                let actions =
-                    target.and_then(|target| completion(self.session.document(), &target));
+                let actions = self.links.pick(
+                    index,
+                    self.session.document(),
+                    &self.index,
+                    self.session.note(),
+                );
                 for action in actions.into_iter().flatten() {
                     self.edit(action);
                 }

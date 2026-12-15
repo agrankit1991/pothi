@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Suggestions of notes to link while `[[` is typed (D38): the link being
-//! typed at the caret, the notes its name may mean, and the edit that puts
-//! a picked note in it. As in Obsidian, typing brings the list up and
-//! narrows it; moving the caret into a link does not.
+//! Suggestions for the link being typed after `[[`: the notes its name
+//! may mean (D38) and, once a `#` follows the name, the headings of the
+//! note it names (D85), with the edit that puts a pick in the link. As in
+//! Obsidian, typing brings the list up and narrows it; moving the caret
+//! into a link does not.
 
+use crate::fuzzy_match::score;
 use crate::note_lookup::{Scope, lookup};
 use pothi_editor::{Action, Document, DocumentId, Position, Suggestion};
+use pothi_index::Index;
+use pothi_markdown::outline;
 use pothi_vault::VaultPath;
+use std::cmp::Reverse;
 
-/// How many notes the list offers: enough to pick from, few enough to fit
-/// under the caret.
+/// How many notes or headings the list offers: enough to pick from, few
+/// enough to fit under the caret.
 pub(crate) const SHOWN: usize = 8;
 
 /// The characters that end a note's name in a wikilink: brackets open or
@@ -22,14 +27,17 @@ const NAME_ENDS: [char; 4] = ['[', ']', '|', '#'];
 pub(crate) struct TypedLink<'a> {
     /// Where its `[[` starts.
     pub(crate) start: Position,
-    /// The name typed so far, between `[[` and the caret.
+    /// The name typed, between `[[` and the caret or the `#` after it.
     pub(crate) name: &'a str,
+    /// The heading typed so far, between the `#` after the name and the
+    /// caret; `None` while the name is being typed.
+    pub(crate) heading: Option<&'a str>,
 }
 
 /// The link being typed at the caret: the last `[[` before the caret on its
-/// line, when only name characters lie between it and the caret. `None`
-/// while text is selected, and once the link is closed or reaches its label
-/// or heading.
+/// line, when only a name, or a name, one `#` and a heading's text, lie
+/// between it and the caret. `None` while text is selected, and once the
+/// link is closed or reaches its label or a second `#`.
 pub(crate) fn typed_link(document: &Document) -> Option<TypedLink<'_>> {
     if document.selection().is_some() {
         return None;
@@ -37,10 +45,17 @@ pub(crate) fn typed_link(document: &Document) -> Option<TypedLink<'_>> {
     let head = document.head();
     let before = document.line(head.line).get(..head.byte)?;
     let open = before.rfind("[[")?;
-    let name = &before[open + 2..];
-    (!name.contains(NAME_ENDS)).then_some(TypedLink {
+    let typed = &before[open + 2..];
+    let (name, heading) = match typed.split_once('#') {
+        Some((name, heading)) => (name, Some(heading)),
+        None => (typed, None),
+    };
+    let is_being_typed =
+        !name.contains(NAME_ENDS) && heading.is_none_or(|heading| !heading.contains(NAME_ENDS));
+    is_being_typed.then_some(TypedLink {
         start: Position::new(head.line, open),
         name,
+        heading,
     })
 }
 
@@ -49,9 +64,10 @@ pub(crate) fn typed_link(document: &Document) -> Option<TypedLink<'_>> {
 /// and replace that with `[[target]]`. When the rest of a name and a closing
 /// `]]` follow the caret (an existing link being edited), they are replaced
 /// too; when a label or heading follows instead (`|`, `#`), it stays and
-/// only `[[target` goes in before it. `None` when no link is being typed.
+/// only `[[target` goes in before it. `None` when no link's name is being
+/// typed.
 pub(crate) fn completion(document: &Document, target: &str) -> Option<[Action; 3]> {
-    let link = typed_link(document)?;
+    let link = typed_link(document).filter(|link| link.heading.is_none())?;
     let head = document.head();
     let after = &document.line(head.line)[head.byte..];
     let ends = after
@@ -63,29 +79,125 @@ pub(crate) fn completion(document: &Document, target: &str) -> Option<[Action; 3
         Some((at, _)) => (head.byte + at, format!("[[{target}")),
         None => (head.byte, format!("[[{target}]]")),
     };
-    Some([
+    Some(replacement(link.start, Position::new(head.line, end), text))
+}
+
+/// The edit that makes the link being typed name `heading` after its `#`,
+/// as actions for [`Document::perform`] in order: what is typed of the
+/// heading is replaced with `heading]]`. When the rest of a heading and a
+/// closing `]]` follow the caret, they are replaced too; when a label
+/// follows instead (`|`), it stays and only the heading goes in before
+/// it. `None` when no link's heading is being typed.
+pub(crate) fn heading_completion(document: &Document, heading: &str) -> Option<[Action; 3]> {
+    let link = typed_link(document)?;
+    let typed = link.heading?;
+    let head = document.head();
+    let after = &document.line(head.line)[head.byte..];
+    let ends = after.find(NAME_ENDS).map(|at| (at, &after[at..]));
+    let (end, text) = match ends {
+        Some((at, tail)) if tail.starts_with("]]") => (head.byte + at + 2, format!("{heading}]]")),
+        Some((at, tail)) if tail.starts_with('|') => (head.byte + at, heading.to_owned()),
+        _ => (head.byte, format!("{heading}]]")),
+    };
+    Some(replacement(
+        Position::new(head.line, head.byte - typed.len()),
+        Position::new(head.line, end),
+        text,
+    ))
+}
+
+/// The actions that put `text` in the place of what lies from `start` to
+/// `end`, as one step to undo.
+fn replacement(start: Position, end: Position, text: String) -> [Action; 3] {
+    [
         Action::MoveTo {
-            position: link.start,
+            position: start,
             select: false,
         },
         Action::MoveTo {
-            position: Position::new(head.line, end),
+            position: end,
             select: true,
         },
         Action::Insert(text),
-    ])
+    ]
 }
 
-/// The notes offered for the link being typed, kept up to date as the note
-/// changes. They belong to one document and caret: once either moves on
-/// without an update, none show.
+/// What a suggestion puts in the link: a note as its name, or a heading
+/// of the note already named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Offered {
+    /// A note of the vault.
+    Note(VaultPath),
+    /// A heading's text.
+    Heading(String),
+}
+
+/// The headings of the note `name` means, as a link written in `document`
+/// reads it, for the heading typed after `#`: with no name, or the open
+/// note's (`from`), the headings of the text in the editor, saved or not;
+/// of any other note, those the index holds. Each as its level and text,
+/// in the note's order, a text given once. A heading a wikilink cannot
+/// name (one holding a bracket, `|` or `#`) is left out. None when the
+/// name means no note.
+fn headings_of(
+    name: &str,
+    document: &Document,
+    index: &Index,
+    from: Option<&VaultPath>,
+) -> Vec<(u8, String)> {
+    let named = from.and_then(|from| index.resolve(name, from));
+    let in_editor;
+    let headings = if name.trim().is_empty() || (named.is_some() && named == from) {
+        in_editor = outline(&document.text()).headings;
+        in_editor.as_slice()
+    } else {
+        named.map_or(&[][..], |note| index.headings(note))
+    };
+    let mut found: Vec<(u8, String)> = Vec::new();
+    for heading in headings {
+        let text = heading.text.trim();
+        if !(text.is_empty()
+            || text.contains(NAME_ENDS)
+            || found.iter().any(|(_, known)| known == text))
+        {
+            found.push((heading.level, text.to_owned()));
+        }
+    }
+    found
+}
+
+/// The headings among `headings` that `typed` finds, best first, at most
+/// [`SHOWN`]: all in the note's order when nothing is typed, else those
+/// its letters match ([`score`]), the best first, then in the note's
+/// order.
+fn matching_headings(typed: &str, headings: Vec<(u8, String)>) -> Vec<(u8, String)> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return headings.into_iter().take(SHOWN).collect();
+    }
+    let mut matched: Vec<(i32, usize, (u8, String))> = headings
+        .into_iter()
+        .enumerate()
+        .filter_map(|(place, heading)| Some((score(typed, &heading.1)?, place, heading)))
+        .collect();
+    matched.sort_unstable_by_key(|(score, place, _)| (Reverse(*score), *place));
+    matched
+        .into_iter()
+        .take(SHOWN)
+        .map(|(_, _, heading)| heading)
+        .collect()
+}
+
+/// The notes or headings offered for the link being typed, kept up to date
+/// as the note changes. They belong to one document and caret: once either
+/// moves on without an update, none show.
 #[derive(Debug, Default)]
 pub(crate) struct LinkSuggestions {
-    /// The notes offered, best first.
-    notes: Vec<VaultPath>,
-    /// How each note shows in the list, in the same order.
+    /// What is offered, best first.
+    offered: Vec<Offered>,
+    /// How each shows in the list, in the same order.
     items: Vec<Suggestion>,
-    /// The document, text revision and caret the notes were found for.
+    /// The document, text revision and caret they were found for.
     made_for: Option<(DocumentId, u64, Position)>,
     /// Where the link starts whose suggestions the user dismissed; they stay
     /// away until the caret leaves that link.
@@ -103,17 +215,43 @@ impl LinkSuggestions {
         }
     }
 
-    /// The note offered at `index`.
-    pub(crate) fn note(&self, index: usize) -> Option<&VaultPath> {
-        self.notes.get(index)
+    /// What is offered at `index`.
+    pub(crate) fn offered(&self, index: usize) -> Option<&Offered> {
+        self.offered.get(index)
+    }
+
+    /// The edit that puts the suggestion at `index` in the link being
+    /// typed in `document`, as actions for [`Document::perform`] in
+    /// order: a note as the shortest link that names only it from the
+    /// open note `from` (`Index::link_target`, D38), a heading after the
+    /// link's `#`. `None` for a note while no note is open, and when the
+    /// link is no longer being typed.
+    pub(crate) fn pick(
+        &self,
+        index: usize,
+        document: &Document,
+        notes: &Index,
+        from: Option<&VaultPath>,
+    ) -> Option<[Action; 3]> {
+        match self.offered(index)? {
+            Offered::Note(note) => completion(document, &notes.link_target(note, from?)),
+            Offered::Heading(heading) => heading_completion(document, heading),
+        }
     }
 
     /// Brings the suggestions up to date after an edit to `document`, from
-    /// the notes in `scope`. `typed` says whether the edit changed the text:
-    /// typing in a link offers notes for its name; a caret move keeps them
-    /// up to date while they show, and otherwise shows none, so a click into
-    /// an existing link brings up no list.
-    pub(crate) fn update(&mut self, document: &Document, typed: bool, scope: Scope<'_>) {
+    /// the notes in `scope` and the headings `index` holds for them.
+    /// `typed` says whether the edit changed the text: typing in a link
+    /// offers notes for its name, or headings once a `#` follows it; a
+    /// caret move keeps them up to date while they show, and otherwise
+    /// shows none, so a click into an existing link brings up no list.
+    pub(crate) fn update(
+        &mut self,
+        document: &Document,
+        typed: bool,
+        scope: Scope<'_>,
+        index: &Index,
+    ) {
         let was_showing = !self.items.is_empty()
             && self
                 .made_for
@@ -129,18 +267,31 @@ impl LinkSuggestions {
             return;
         }
         self.dismissed = None;
-        self.notes = lookup(link.name, scope, SHOWN)
-            .into_iter()
-            .cloned()
-            .collect();
-        self.items = self
-            .notes
-            .iter()
-            .map(|note| Suggestion {
-                label: note.stem().to_owned(),
-                detail: note.parent().map(|folder| folder.as_str().to_owned()),
-            })
-            .collect();
+        (self.offered, self.items) = match link.heading {
+            None => lookup(link.name, scope, SHOWN)
+                .into_iter()
+                .map(|note| {
+                    let item = Suggestion {
+                        label: note.stem().to_owned(),
+                        detail: note.parent().map(|folder| folder.as_str().to_owned()),
+                    };
+                    (Offered::Note(note.clone()), item)
+                })
+                .unzip(),
+            Some(typed_heading) => {
+                let headings = headings_of(link.name, document, index, scope.open);
+                matching_headings(typed_heading, headings)
+                    .into_iter()
+                    .map(|(level, text)| {
+                        let item = Suggestion {
+                            label: text.clone(),
+                            detail: Some("#".repeat(usize::from(level))),
+                        };
+                        (Offered::Heading(text), item)
+                    })
+                    .unzip()
+            }
+        };
         self.made_for = Some((document.id(), document.revision(), document.head()));
     }
 
@@ -152,7 +303,7 @@ impl LinkSuggestions {
     }
 
     fn hide(&mut self) {
-        self.notes.clear();
+        self.offered.clear();
         self.items.clear();
         self.made_for = None;
     }

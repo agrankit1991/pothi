@@ -4,6 +4,7 @@
 //! private items.
 
 use super::*;
+use crate::link_suggestions::Offered;
 use cosmic::iced::advanced::renderer::Headless;
 use cosmic::iced::futures::{StreamExt, executor};
 use cosmic::iced::keyboard::{Modifiers, key};
@@ -1479,8 +1480,11 @@ fn typing_a_link_offers_notes_and_a_pick_writes_the_shortest_link() {
     type_each(&mut pothi, "pla");
     // projects/plan.md sits beside the open note, so its name alone reaches
     // it; the vault's top plan.md takes a path from the top's folder.
-    let at_top = pothi.links.note(0).cloned();
-    assert_eq!(at_top, Some(VaultPath::new("plan.md").unwrap()));
+    let at_top = pothi.links.offered(0).cloned();
+    assert_eq!(
+        at_top,
+        Some(Offered::Note(VaultPath::new("plan.md").unwrap()))
+    );
     send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(0)));
     assert_eq!(pothi.session.document().text(), "See [[../plan]]old");
     assert_eq!(offered(&pothi), Vec::<String>::new());
@@ -6159,4 +6163,29 @@ fn tags_typed_in_the_vault_search_narrow_it_and_follow_the_index() {
 
     vault_search(&mut pothi, VaultSearchEvent::Tags(String::new()));
     assert_eq!(found_lines(&pothi).len(), 4);
+}
+
+#[test]
+fn a_hash_typed_in_a_link_offers_headings_and_a_pick_writes_one() {
+    let folder = notes();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "# Old\n\n## First steps\n\n## Later\n",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    type_each(&mut pothi, "See [[old#");
+    assert_eq!(offered(&pothi), ["Old", "First steps", "Later"]);
+    type_each(&mut pothi, "la");
+    assert_eq!(offered(&pothi), ["Later"]);
+    send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(0)));
+    assert!(
+        pothi
+            .session
+            .document()
+            .text()
+            .starts_with("See [[old#Later]]")
+    );
+    assert_eq!(offered(&pothi), Vec::<String>::new());
 }
