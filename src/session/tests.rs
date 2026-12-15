@@ -1700,3 +1700,25 @@ fn an_error_about_a_vault_with_secret_names_is_shown_and_not_logged() {
     assert!(!unnamed.contains("Plan"), "{unnamed}");
     assert_eq!(session.error(), Some(error));
 }
+
+#[test]
+fn a_session_is_going_elsewhere_from_a_request_until_its_note_shows() {
+    let (_folder, vault) = vault();
+    let mut session = edited(&vault);
+    assert!(!session.is_going_elsewhere());
+    // The edited note is saved first: the request waits for the save.
+    let save = session.request(Intent::Open(path("other.md")));
+    assert!(session.is_going_elsewhere());
+    let load = session.finish(work(save).run(&vault));
+    assert!(session.is_going_elsewhere());
+    assert_eq!(session.finish(work(load).run(&vault)), None);
+    assert!(!session.is_going_elsewhere());
+    assert_eq!(session.note(), Some(&path("other.md")));
+
+    // A note that cannot be read ends the request too.
+    let load = session.request(Intent::Open(path("gone.md")));
+    assert!(session.is_going_elsewhere());
+    session.finish(work(load).run(&vault));
+    assert!(!session.is_going_elsewhere());
+    assert_eq!(session.note(), Some(&path("other.md")));
+}

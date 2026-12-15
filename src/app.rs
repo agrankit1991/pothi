@@ -47,7 +47,10 @@ use crate::settings_screen::{
 };
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
-use crate::text_query::MatchSwitch;
+use crate::text_query::{MatchSwitch, Matching};
+use crate::vault_search::{
+    self, AwaitedPlace, FoundLine, PlaceToShow, VaultSearch, VaultTally, Wait,
+};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
 use ashpd::desktop::open_uri::OpenDirectoryRequest;
@@ -57,6 +60,7 @@ use cosmic::cosmic_theme::palette::WithAlpha;
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key};
+use cosmic::iced::widget::scrollable;
 use cosmic::iced::{
     Alignment, Background, Event, Length, Subscription, clipboard, event, mouse, stream, window,
 };
@@ -296,6 +300,11 @@ pub(crate) struct Pothi {
     links: LinkSuggestions,
     /// The search in the open note, whose bar shows over the note (D77).
     search: NoteSearch,
+    /// The search across the vault's notes, shown as a dialog (D79).
+    vault_search: VaultSearch,
+    /// The place a result of that search opens, while its note is on
+    /// its way into the editor.
+    awaited_place: Option<AwaitedPlace>,
     /// Which shortcut runs which command (D43).
     keymap: Keymap,
     /// The keymap's shortcuts as the editor answers them.
@@ -560,6 +569,33 @@ pub(crate) enum SearchEvent {
     Close,
 }
 
+/// What happens to the search across the vault's notes (D79).
+#[derive(Debug, Clone)]
+pub(crate) enum VaultSearchEvent {
+    /// Show the dialog.
+    Show,
+    /// The text looked for changed.
+    Query(String),
+    /// A switch beside the field was pressed.
+    Toggle(MatchSwitch),
+    /// The names of the notes to read changed.
+    Names(String),
+    /// A folder to read was picked, by its number among the choices.
+    Folder(usize),
+    /// A reading of the vault ended with what it found; `None` when it
+    /// was stopped.
+    Read(RunTicket, Option<vault_search::Found>),
+    /// A line found was pressed.
+    Press(usize),
+    /// The text of a note came for the preview; `None` when the note
+    /// could not be read.
+    Previewed(VaultPath, Option<String>),
+    /// Open the selected line's note at its place.
+    Open,
+    /// Close the dialog.
+    Close,
+}
+
 /// The search bar's fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchField {
@@ -628,6 +664,8 @@ pub(crate) enum Message {
     Switcher(SwitcherEvent),
     /// Something happened to the search in the open note (D77).
     Search(SearchEvent),
+    /// Something happened to the search across the vault (D79).
+    VaultSearch(VaultSearchEvent),
     /// Ask for a new note, in the folder the user is working in.
     NewNote,
     /// Ask for a new folder, in the folder the user is working in.
@@ -707,6 +745,8 @@ impl cosmic::Application for Pothi {
             switcher: None,
             links: LinkSuggestions::default(),
             search: NoteSearch::default(),
+            vault_search: VaultSearch::default(),
+            awaited_place: None,
             keymap: Keymap::default(),
             shortcuts: Shortcuts::default(),
             key_binds: HashMap::new(),
@@ -923,7 +963,12 @@ impl cosmic::Application for Pothi {
             Task::none()
         } else if self.form.is_some() {
             self.update(Message::FormCancel)
-        } else if self.switcher.take().is_some() || !self.search.is_shown() {
+        } else if self.switcher.take().is_some() {
+            Task::none()
+        } else if self.vault_search.is_shown() {
+            self.vault_search.hide();
+            Task::none()
+        } else if !self.search.is_shown() {
             Task::none()
         } else {
             self.update(Message::Search(SearchEvent::Close))
@@ -959,7 +1004,10 @@ impl cosmic::Application for Pothi {
             (Some(prompt), _, _) => Some(self.prompt_dialog(prompt)),
             (None, Some(form), _) => Some(self.form_dialog(form)),
             (None, None, Some(switcher)) => Some(self.switcher_dialog(switcher)),
-            (None, None, None) => None,
+            (None, None, None) => self
+                .vault_search
+                .is_shown()
+                .then(|| self.vault_search_dialog()),
         }
     }
 
@@ -1099,10 +1147,14 @@ impl cosmic::Application for Pothi {
         if self.search.is_shown() {
             self.search.refresh(self.session.document());
         }
+        // Any message may bring the note a result of the vault's search
+        // opens, or change which note the search's dialog previews (D79).
+        self.arrive_at_place();
+        let preview = self.read_preview();
         // Any message may add, resolve or drop an embed (an edit, another
         // note, a new index), so the open note's images are checked after
         // each one (D55).
-        Task::batch([handled, self.read_images()])
+        Task::batch([handled, preview, self.read_images()])
     }
 }
 
@@ -1134,6 +1186,7 @@ impl Pothi {
             Message::OpenSwitcher => return self.open_switcher(),
             Message::Switcher(event) => return self.follow_switcher(event),
             Message::Search(event) => return self.search_event(event),
+            Message::VaultSearch(event) => return self.vault_search_event(event),
             Message::NewNote => return self.open_form_for_new(FileForm::new_note),
             Message::NewFolder => return self.open_form_for_new(FileForm::new_folder),
             Message::Entry(action) => return self.picked_from_menu(action),
@@ -1347,7 +1400,7 @@ impl Pothi {
     fn files_changed(&mut self) -> Task<Message> {
         let scan = self.rescan();
         let effect = self.session.files_changed();
-        Task::batch([scan, self.finish(effect)])
+        Task::batch([scan, self.finish(effect), self.search_vault_again()])
     }
 
     /// Starts reading the open note's images that are not read yet (D55),
@@ -1660,6 +1713,11 @@ impl Pothi {
         self.menu_entry = None;
         self.file_drag = None;
         self.switcher = None;
+        // What the search found is note text: none of it outlives the
+        // vault being open (D79).
+        self.vault_search.hide();
+        self.vault_search.forget();
+        self.awaited_place = None;
         self.links = LinkSuggestions::default();
         self.history.forget();
         self.images.forget();
@@ -2397,16 +2455,22 @@ impl Pothi {
     /// from it leave the way back and forward.
     fn scanned(&mut self, ticket: FlightTicket, listing: Result<Tree, String>) -> Task<Message> {
         let scanned = self.explorer.scanned(ticket, listing);
-        match scanned.outcome {
+        let search = match scanned.outcome {
             Ok(true) => {
                 let tree = self.explorer.tree();
                 self.session
                     .forget_missing(|note| tree.kind_of(note) == Some(EntryKind::Note));
+                // The listing may hold notes the search's last reading
+                // had not.
+                self.search_vault_again()
             }
-            Ok(false) => {}
-            Err(error) => self.session.fail(error),
-        }
-        self.list_in_background(scanned.next)
+            Ok(false) => Task::none(),
+            Err(error) => {
+                self.session.fail(error);
+                Task::none()
+            }
+        };
+        Task::batch([self.list_in_background(scanned.next), search])
     }
 
     /// Takes `config` into use (D43, D44): the keymap it describes, when a
@@ -2506,6 +2570,7 @@ impl Pothi {
             AppCommand::ReplaceInNote => Message::Search(SearchEvent::Show { replaces: true }),
             AppCommand::FindNext => Message::Search(SearchEvent::Step(Step::Next)),
             AppCommand::FindPrevious => Message::Search(SearchEvent::Step(Step::Previous)),
+            AppCommand::FindInVault => Message::VaultSearch(VaultSearchEvent::Show),
         }
     }
 
@@ -2922,12 +2987,9 @@ impl Pothi {
             .on_submit(|_| Message::Search(SearchEvent::Step(Step::Next)))
             .on_tab(Message::Search(SearchEvent::Tab(SearchField::Query)))
             .width(Length::Fill);
-        let matching = search.matching();
-        let switch = |switch: MatchSwitch, mark: String, hint: String| {
-            let button = match_switch(mark, matching.has(switch))
-                .on_press(Message::Search(SearchEvent::Toggle(switch)));
-            with_tooltip(button, hint)
-        };
+        let [case, whole_words, pattern] = match_switches(search.matching(), |switch| {
+            Message::Search(SearchEvent::Toggle(switch))
+        });
         let previous = button::icon(icon::from_name("go-up-symbolic"))
             .on_press_maybe(when_found(SearchEvent::Step(Step::Previous)));
         let next = button::icon(icon::from_name("go-down-symbolic"))
@@ -2938,21 +3000,9 @@ impl Pothi {
             with_tooltip(rows, fl!("search-toggle-replace")),
             query,
             text::body(tally),
-            switch(
-                MatchSwitch::Case,
-                fl!("search-case-mark"),
-                fl!("search-match-case")
-            ),
-            switch(
-                MatchSwitch::WholeWords,
-                fl!("search-words-mark"),
-                fl!("search-whole-words")
-            ),
-            switch(
-                MatchSwitch::Pattern,
-                fl!("search-pattern-mark"),
-                fl!("search-pattern")
-            ),
+            case,
+            whole_words,
+            pattern,
             with_tooltip(
                 previous,
                 self.hint(fl!("find-previous"), AppCommand::FindPrevious)
@@ -2987,7 +3037,8 @@ impl Pothi {
     }
 
     /// Carries out a key press no widget took: Pothi's shortcuts, and the
-    /// arrow keys moving the quick switcher's selection while it shows.
+    /// arrow keys moving the selection of the quick switcher or of the
+    /// vault's search while one shows.
     fn key_pressed(&mut self, event: &keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed {
             key,
@@ -3014,8 +3065,21 @@ impl Pothi {
         let forward = match key {
             Key::Named(keyboard::key::Named::ArrowDown) => true,
             Key::Named(keyboard::key::Named::ArrowUp) => false,
+            // Enter opens the selected line when a press in the dialog
+            // took the keyboard from its fields.
+            Key::Named(keyboard::key::Named::Enter) if self.vault_search.is_shown() => {
+                return self.update(Message::VaultSearch(VaultSearchEvent::Open));
+            }
             _ => return Task::none(),
         };
+        if self.vault_search.is_shown() {
+            if forward {
+                self.vault_search.select_next();
+            } else {
+                self.vault_search.select_previous();
+            }
+            return self.show_selected_row();
+        }
         let count = self.switcher_choices().len();
         if let Some(switcher) = &mut self.switcher {
             if forward {
@@ -3047,6 +3111,268 @@ impl Pothi {
             }
         }
         Task::none()
+    }
+
+    /// Applies what happened to the search across the vault (D79), and
+    /// starts the reading of the vault it asks for.
+    fn vault_search_event(&mut self, event: VaultSearchEvent) -> Task<Message> {
+        let reading = match event {
+            VaultSearchEvent::Show => return self.show_vault_search(),
+            VaultSearchEvent::Query(query) => self.vault_search.set_query(query),
+            VaultSearchEvent::Toggle(switch) => self.vault_search.toggle(switch),
+            VaultSearchEvent::Names(names) => self.vault_search.set_names(names),
+            VaultSearchEvent::Folder(index) => {
+                self.vault_search.choose_folder(self.explorer.tree(), index)
+            }
+            VaultSearchEvent::Read(ticket, found) => {
+                self.vault_search.finished(ticket, found);
+                None
+            }
+            VaultSearchEvent::Press(index) => {
+                return match self.vault_search.pressed(index) {
+                    Some(place) => self.show_place(place),
+                    // The press took the keyboard from the field.
+                    None => text_input::focus(vault_query_field()),
+                };
+            }
+            VaultSearchEvent::Previewed(note, text) => {
+                self.vault_search.previewed(&note, text.as_deref());
+                None
+            }
+            VaultSearchEvent::Open => {
+                return match self.vault_search.place() {
+                    Some(place) => self.show_place(place),
+                    None => Task::none(),
+                };
+            }
+            VaultSearchEvent::Close => {
+                self.vault_search.hide();
+                None
+            }
+        };
+        self.read_vault(reading)
+    }
+
+    /// Shows the dialog that searches the vault, its field focused with
+    /// its text selected, over no other dialog. What was typed last is
+    /// looked for again, since the notes may have changed. Without a
+    /// vault there are no notes to search.
+    fn show_vault_search(&mut self) -> Task<Message> {
+        if self.vault.is_none() || self.dialog().is_some() {
+            return Task::none();
+        }
+        let reading = self.vault_search.show();
+        Task::batch([
+            self.read_vault(reading),
+            text_input::focus(vault_query_field())
+                .chain(text_input::select_all(vault_query_field())),
+        ])
+    }
+
+    /// Carries out a reading of the vault's notes off the UI thread, the
+    /// open note read as the editor holds it; with no reading there is
+    /// nothing to start. What it finds arrives as
+    /// [`VaultSearchEvent::Read`].
+    fn read_vault(&self, reading: Option<vault_search::Reading>) -> Task<Message> {
+        let (Some(vault), Some(reading)) = (self.vault.clone(), reading) else {
+            return Task::none();
+        };
+        let tree = self.explorer.tree().clone();
+        let open = self
+            .session
+            .note()
+            .map(|note| (note.clone(), self.session.document().text()));
+        in_background(move || {
+            let open = open.as_ref().map(|(note, text)| (note, text.as_str()));
+            let found = reading.carried_out(&vault, &tree, open);
+            Message::VaultSearch(VaultSearchEvent::Read(reading.run.ticket, found))
+        })
+    }
+
+    /// Reads the vault again for the search its dialog shows, after the
+    /// vault's files changed.
+    fn search_vault_again(&mut self) -> Task<Message> {
+        if !self.vault_search.is_shown() {
+            return Task::none();
+        }
+        let reading = self.vault_search.read_again();
+        self.read_vault(reading)
+    }
+
+    /// Hands the search's dialog the note of its selected line, when it
+    /// waits for one: the open note as the editor holds it, any other
+    /// read off the UI thread, arriving as
+    /// [`VaultSearchEvent::Previewed`].
+    fn read_preview(&mut self) -> Task<Message> {
+        if !self.vault_search.is_shown() {
+            return Task::none();
+        }
+        let (Some(vault), Some(note)) = (self.vault.clone(), self.vault_search.preview_wanted())
+        else {
+            return Task::none();
+        };
+        if self.session.note() == Some(&note) {
+            let text = self.session.document().text();
+            self.vault_search.previewed(&note, Some(&text));
+            return Task::none();
+        }
+        in_background(move || {
+            let text = vault.read(&note).ok().map(|note| note.text);
+            Message::VaultSearch(VaultSearchEvent::Previewed(note, text))
+        })
+    }
+
+    /// Scrolls the list of lines found to the selected one, after the
+    /// keyboard moved the selection.
+    fn show_selected_row(&self) -> Task<Message> {
+        let row = u16::try_from(self.vault_search.first_row_to_show()).unwrap_or(u16::MAX);
+        scrollable::scroll_to(
+            vault_results(),
+            scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(ROW_HEIGHT * f32::from(row)),
+            },
+        )
+    }
+
+    /// Closes the search's dialog and shows `place` in the editor: at
+    /// once in the open note, and in any other once it has opened.
+    fn show_place(&mut self, place: PlaceToShow) -> Task<Message> {
+        self.vault_search.hide();
+        if self.session.note() == Some(&place.note) {
+            self.select_place(&place);
+            return Task::none();
+        }
+        let note = place.note.clone();
+        self.awaited_place = Some(AwaitedPlace::new(place, self.session.document().id()));
+        self.go_to(Destination::Note(note))
+    }
+
+    /// Selects `place` in the open note and asks the editor to bring it
+    /// into view and take the keyboard.
+    fn select_place(&mut self, place: &PlaceToShow) {
+        for action in place.selecting() {
+            self.edit(action);
+        }
+        self.reveal = Some(place.revealed_in(self.session.document()));
+    }
+
+    /// Selects the place a result of the vault's search opens, once its
+    /// note shows in the editor, and gives it up when the note will not
+    /// come.
+    fn arrive_at_place(&mut self) {
+        let Some(awaited) = &self.awaited_place else {
+            return;
+        };
+        let wait = awaited.wait(
+            self.session.note(),
+            self.session.document().id(),
+            self.session.is_going_elsewhere(),
+        );
+        if wait == Wait::Going {
+            return;
+        }
+        if let Some(awaited) = self.awaited_place.take()
+            && wait == Wait::Arrived
+        {
+            self.select_place(&awaited.place);
+        }
+    }
+
+    /// The dialog that searches the vault's notes (D79): the text with
+    /// its switches, the folder and the names that say which notes are
+    /// read, the lines found, and the selected line's note under them.
+    fn vault_search_dialog(&self) -> Element<'_, Message> {
+        let search = &self.vault_search;
+        let tree = self.explorer.tree();
+        let event = |event: VaultSearchEvent| Message::VaultSearch(event);
+        let query = widget::search_input(fl!("vault-search-placeholder"), search.query())
+            .id(vault_query_field())
+            .on_input(|query| Message::VaultSearch(VaultSearchEvent::Query(query)))
+            .on_submit(|_| Message::VaultSearch(VaultSearchEvent::Open))
+            .width(Length::Fill);
+        let switches = match_switches(search.matching(), |switch| {
+            Message::VaultSearch(VaultSearchEvent::Toggle(switch))
+        });
+        let first = cosmic::iced::widget::Row::with_children(
+            std::iter::once(Element::from(query)).chain(switches),
+        )
+        .spacing(SEARCH_BAR_SPACING)
+        .align_y(Alignment::Center);
+        let folders: Vec<String> = VaultSearch::folder_choices(tree)
+            .iter()
+            .map(|folder| {
+                folder.as_ref().map_or_else(
+                    || fl!("vault-search-everywhere"),
+                    |folder| folder.as_str().to_owned(),
+                )
+            })
+            .collect();
+        let folder = widget::dropdown(folders, search.folder_index(tree), |index| {
+            Message::VaultSearch(VaultSearchEvent::Folder(index))
+        });
+        let names = text_input(fl!("vault-search-names"), search.names())
+            .on_input(|names| Message::VaultSearch(VaultSearchEvent::Names(names)))
+            .on_submit(|_| Message::VaultSearch(VaultSearchEvent::Open))
+            .width(Length::Fill);
+        let filters = cosmic::iced::widget::row![folder, names]
+            .spacing(2 * SEARCH_BAR_SPACING)
+            .align_y(Alignment::Center);
+        let selected = search.selected();
+        let rows = cosmic::iced::widget::Column::with_children(
+            search
+                .lines()
+                .iter()
+                .enumerate()
+                .map(|(index, found)| found_row(index, found, Some(index) == selected)),
+        )
+        // Room for the scroll bar beside the rows.
+        .padding([0, 3 * SEARCH_BAR_SPACING, 0, 0]);
+        let list = widget::container(
+            widget::scrollable(rows)
+                .id(vault_results())
+                .width(Length::Fill),
+        )
+        .height(Length::FillPortion(1));
+        let preview: Element<'_, Message> = match search.preview() {
+            Some(preview) => live_preview(&preview.document)
+                .marks(&preview.marks)
+                .reveal(Some(preview.reveal))
+                .text_size(f32::from(self.config.editor.text_size().0))
+                // The keyboard stays with the dialog's fields.
+                .covered(true)
+                .into(),
+            None => cosmic::iced::widget::space().into(),
+        };
+        let previewed = search
+            .picked()
+            .map_or_else(String::new, |found| found.note.as_str().to_owned());
+        let preview = widget::container(preview)
+            .class(cosmic::theme::Container::Card)
+            .width(Length::Fill)
+            .height(Length::FillPortion(1));
+        let controls = cosmic::iced::widget::column![
+            first,
+            filters,
+            text::caption(vault_tally_text(search.tally(), search.unread())),
+            list,
+            text::caption(previewed),
+            preview,
+        ]
+        .spacing(2 * SEARCH_BAR_SPACING);
+        widget::dialog()
+            .title(fl!("vault-search-title"))
+            .control(controls)
+            .secondary_action(button::text(fl!("close")).on_press(event(VaultSearchEvent::Close)))
+            .primary_action(
+                button::suggested(fl!("vault-search-open"))
+                    .on_press_maybe(selected.map(|_| event(VaultSearchEvent::Open))),
+            )
+            .width(Length::Fill)
+            .max_width(VAULT_SEARCH_WIDTH)
+            .height(Length::Fill)
+            .max_height(VAULT_SEARCH_HEIGHT)
+            .into()
     }
 
     /// Whether the quick switcher is the dialog showing: a question or the
@@ -3520,6 +3846,36 @@ fn in_background(work: impl FnOnce() -> Message + Send + 'static) -> Task<Messag
         sender.try_send(work()).ok();
     })
     .map(cosmic::Action::App)
+}
+
+/// The switches beside a search's field (D77), each standing out while
+/// `matching` has it: the case of letters, whole words, a regular
+/// expression. `on_toggle` gives what a press on one publishes.
+fn match_switches<'a>(
+    matching: Matching,
+    on_toggle: fn(MatchSwitch) -> Message,
+) -> [Element<'a, Message>; 3] {
+    let switch = |switch: MatchSwitch, mark: String, hint: String| {
+        let button = match_switch(mark, matching.has(switch)).on_press(on_toggle(switch));
+        with_tooltip(button, hint)
+    };
+    [
+        switch(
+            MatchSwitch::Case,
+            fl!("search-case-mark"),
+            fl!("search-match-case"),
+        ),
+        switch(
+            MatchSwitch::WholeWords,
+            fl!("search-words-mark"),
+            fl!("search-whole-words"),
+        ),
+        switch(
+            MatchSwitch::Pattern,
+            fl!("search-pattern-mark"),
+            fl!("search-pattern"),
+        ),
+    ]
 }
 
 /// A switch beside a search's field: `mark` on a button that stands out
@@ -4311,6 +4667,112 @@ fn name_field() -> widget::Id {
 /// The quick switcher's field, so opening the switcher can focus it.
 fn switcher_field() -> widget::Id {
     widget::Id::new("switcher-query")
+}
+
+/// How wide the dialog that searches the vault gets, in pixels: room
+/// for a line of a note beside its name.
+const VAULT_SEARCH_WIDTH: f32 = 820.0;
+
+/// How tall the dialog that searches the vault gets, in pixels; in a
+/// lower window it takes the window's height.
+const VAULT_SEARCH_HEIGHT: f32 = 680.0;
+
+/// How strongly a place found is shaded in the list of lines found.
+const FOUND_PLACE_SHADE: f32 = 0.35;
+
+/// What stands where a line found was cut short.
+const CUT_MARK: &str = "...";
+
+/// The field of the vault search's dialog for the text looked for, so
+/// showing the dialog can focus it.
+fn vault_query_field() -> widget::Id {
+    widget::Id::new("vault-search-query")
+}
+
+/// The list of lines the vault's search found, so the keyboard's
+/// selection can be scrolled into view.
+fn vault_results() -> widget::Id {
+    widget::Id::new("vault-search-results")
+}
+
+/// What the vault search's dialog tells under its fields: how the
+/// search stands, and how many notes it could not read.
+fn vault_tally_text(tally: VaultTally, unread: usize) -> String {
+    let told = match tally {
+        VaultTally::Idle => fl!("vault-search-idle"),
+        VaultTally::Invalid => fl!("search-invalid-pattern"),
+        VaultTally::Reading => fl!("vault-search-reading"),
+        VaultTally::Nothing => fl!("search-nothing"),
+        VaultTally::Lines {
+            lines,
+            notes,
+            is_cut: false,
+        } => fl!("vault-search-found", lines = lines, notes = notes),
+        VaultTally::Lines {
+            lines,
+            notes,
+            is_cut: true,
+        } => fl!("vault-search-cut", lines = lines, notes = notes),
+    };
+    if unread == 0 {
+        told
+    } else {
+        format!("{told}. {}", fl!("vault-search-unread", count = unread))
+    }
+}
+
+/// One line the vault's search found, as a row of the dialog's list:
+/// the line's text with its places shaded, then its note and the line's
+/// number. A press publishes [`VaultSearchEvent::Press`].
+fn found_row(index: usize, found: &FoundLine, is_selected: bool) -> Element<'_, Message> {
+    let shade: cosmic::iced::Color = cosmic::theme::active()
+        .cosmic()
+        .accent_color()
+        .with_alpha(FOUND_PLACE_SHADE)
+        .into();
+    let excerpt = &found.excerpt;
+    let mut spans: Vec<cosmic::iced::widget::text::Span<'_, (), cosmic::iced::Font>> = Vec::new();
+    if excerpt.starts_cut {
+        spans.push(cosmic::iced::widget::text::Span::new(CUT_MARK));
+    }
+    for (piece, is_place) in excerpt.pieces() {
+        let piece = cosmic::iced::widget::text::Span::new(piece);
+        spans.push(if is_place {
+            piece.background(shade)
+        } else {
+            piece
+        });
+    }
+    if excerpt.ends_cut {
+        spans.push(cosmic::iced::widget::text::Span::new(CUT_MARK));
+    }
+    let line = cosmic::iced::widget::rich_text(spans)
+        .wrapping(cosmic::iced::widget::text::Wrapping::None)
+        .width(Length::Fill);
+    let number: usize = found.line + 1;
+    let place = text::caption(fl!(
+        "vault-search-line",
+        note = found.note.stem(),
+        line = number
+    ));
+    let content = widget::container(
+        cosmic::iced::widget::row![
+            widget::container(line).width(Length::Fill).clip(true),
+            place
+        ]
+        .spacing(3 * SEARCH_BAR_SPACING)
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 2 * SEARCH_BAR_SPACING])
+    .height(ROW_HEIGHT)
+    .width(Length::Fill)
+    .align_y(Alignment::Center);
+    button::custom(content)
+        .padding(0)
+        .width(Length::Fill)
+        .class(row_class(is_selected))
+        .on_press(Message::VaultSearch(VaultSearchEvent::Press(index)))
+        .into()
 }
 
 /// The search bar's field for the text looked for, so showing the bar

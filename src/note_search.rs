@@ -157,13 +157,7 @@ impl NoteSearch {
             return;
         }
         self.read = Some(text);
-        let looked_for = &self.looked_for;
-        self.found = (0..document.line_count())
-            .flat_map(|line| {
-                let places = looked_for.found_in(document.line(line));
-                places.into_iter().map(move |bytes| Mark { line, bytes })
-            })
-            .collect();
+        self.found = self.looked_for.marks_in(document);
         self.current = document.selection().and_then(|(start, end)| {
             let index = self.at_or_after(start)?;
             let mark = &self.found[index];

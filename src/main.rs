@@ -56,6 +56,7 @@ mod single_flight;
 mod state_file;
 mod table_menu;
 mod text_query;
+mod vault_search;
 mod version_history;
 mod version_time;
 

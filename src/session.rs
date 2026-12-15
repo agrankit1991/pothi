@@ -559,6 +559,14 @@ impl Session {
         self.pending.is_some()
     }
 
+    /// Whether the editor is on its way to other text: a request waits
+    /// for a save or an answer, or a note or vault is being read. What
+    /// the app means to do once a note it asked for shows waits while
+    /// this holds.
+    pub(crate) fn is_going_elsewhere(&self) -> bool {
+        self.pending.is_some() || self.is_replacing_text()
+    }
+
     /// Whether the current prompt offers [`Answer::Discard`]. A deleted note
     /// offers it only when a request is waiting, since otherwise there is
     /// nothing to go ahead with.

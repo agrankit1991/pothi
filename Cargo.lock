@@ -4426,6 +4426,7 @@ dependencies = [
  "pothi-index",
  "pothi-keymap",
  "pothi-markdown",
+ "pothi-parallel-map",
  "pothi-vault",
  "regex",
  "rust-embed",

@@ -385,6 +385,34 @@ command-align-center = Align column centre
 command-align-right = Align column right
 command-align-default = Align column: none
 
+## The search across the vault's notes (D79): its command and its dialog.
+## $lines is how many lines hold the text looked for and $notes in how
+## many notes, $count how many notes could not be read, $note a note's
+## name and $line the number of a line in it.
+
+find-in-vault = Find in vault
+find-in-vault-menu = Find in vault...
+vault-search-title = Find in vault
+vault-search-placeholder = Text to find in every note
+vault-search-names = Only notes named, such as: plan, 2026-*
+vault-search-everywhere = Whole vault
+vault-search-idle = Type the text to look for
+vault-search-reading = Searching...
+vault-search-found = { $lines ->
+    [one] { $lines } line
+   *[other] { $lines } lines
+} in { $notes ->
+    [one] { $notes } note
+   *[other] { $notes } notes
+}
+vault-search-cut = The first { $lines } lines, in { $notes } notes. Narrow the search to see the rest.
+vault-search-unread = { $count ->
+    [one] { $count } note
+   *[other] { $count } notes
+} could not be read
+vault-search-line = { $note }, line { $line }
+vault-search-open = Open
+
 ## The search in the open note (D77): its commands, and the bar over the
 ## note. $count is how many places hold the text looked for, $place the
 ## number of the one selected.

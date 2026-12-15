@@ -57,7 +57,7 @@ pub(crate) fn menus(state: MenuState, document: &Document) -> Vec<Menu> {
         },
         Menu {
             label: fl!("menu-edit"),
-            entries: edit(document),
+            entries: edit(state, document),
         },
         Menu {
             label: fl!("menu-view"),
@@ -111,9 +111,9 @@ fn file(state: MenuState) -> Vec<MenuEntry<Command>> {
     ]
 }
 
-/// The Edit menu: undo and redo, the search in the open note, then the
-/// editor's menu.
-fn edit(document: &Document) -> Vec<MenuEntry<Command>> {
+/// The Edit menu: undo and redo, the search in the open note and across
+/// the vault, then the editor's menu.
+fn edit(state: MenuState, document: &Document) -> Vec<MenuEntry<Command>> {
     let mut entries = vec![
         editor(fl!("undo"), EditorCommand::Undo, document.can_undo()),
         editor(fl!("redo"), EditorCommand::Redo, document.can_redo()),
@@ -122,6 +122,11 @@ fn edit(document: &Document) -> Vec<MenuEntry<Command>> {
         app(fl!("replace-in-note-menu"), AppCommand::ReplaceInNote, true),
         app(fl!("find-next"), AppCommand::FindNext, true),
         app(fl!("find-previous"), AppCommand::FindPrevious, true),
+        app(
+            fl!("find-in-vault-menu"),
+            AppCommand::FindInVault,
+            state.has_vault,
+        ),
         MenuEntry::Divider,
     ];
     entries.extend(

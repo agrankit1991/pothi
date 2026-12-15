@@ -115,7 +115,7 @@ image = { version = "0.25.10", default-features = false, features = [
     "webp",
     "bmp",
 ] }
-# Finds what a search looks for (D77): text as typed, whole words and
+# Finds what a search looks for (D77, D79): text as typed, whole words and
 # patterns the user types, all in time that grows with the text alone, so
 # no pattern hangs a search. By the Rust project, MIT OR Apache-2.0.
 # Already in the tree through locale_config (i18n-embed's desktop
@@ -133,6 +133,8 @@ jiff = { version = "1.1", default-features = false, features = [
 # which command, read from ~/.config/pothi/config.toml; and its state
 # file (D49), the vault and note to reopen, in ~/.local/state/pothi.
 pothi-keymap = { workspace = true }
+# Reads the vault's notes on every core for a search across them (D79).
+pothi-parallel-map = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1.2", default-features = false, features = [
     "std",

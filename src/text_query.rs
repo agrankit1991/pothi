@@ -9,6 +9,7 @@
 //! grows with the text's length alone whatever the pattern, so a pattern
 //! typed carelessly costs a pause and never a hang.
 
+use pothi_editor::{Document, Mark};
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 
@@ -121,6 +122,17 @@ impl TextQuery {
             .flat_map(|finder| finder.find_iter(line))
             .map(|found| found.range())
             .filter(|place| !place.is_empty())
+            .collect()
+    }
+
+    /// Every place `document` holds what the query looks for, in the
+    /// note's order: what a search hands the editor to shade.
+    pub(crate) fn marks_in(&self, document: &Document) -> Vec<Mark> {
+        (0..document.line_count())
+            .flat_map(|line| {
+                let places = self.found_in(document.line(line));
+                places.into_iter().map(move |bytes| Mark { line, bytes })
+            })
             .collect()
     }
 

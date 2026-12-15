@@ -29,6 +29,9 @@
 "note.find-next" = ["F3", "Ctrl+G"]
 "note.find-previous" = ["Shift+F3", "Ctrl+Shift+G"]
 
+# Finding text in every note of the vault (D79).
+"vault.find" = ["Ctrl+Shift+F"]
+
 # Going back and forward between the notes shown (D42).
 "navigation.back" = ["Alt+Left"]
 "navigation.forward" = ["Alt+Right"]

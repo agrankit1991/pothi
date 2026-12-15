@@ -239,3 +239,15 @@ fn a_place_the_query_did_not_find_gets_the_text_as_typed() {
         "$1"
     );
 }
+
+#[test]
+fn a_documents_places_come_as_marks_in_the_notes_order() {
+    let document = Document::new("one two\n\nTwo, two");
+    let marks = query("two", AS_TYPED).marks_in(&document);
+    let places: Vec<(usize, Range<usize>)> = marks
+        .into_iter()
+        .map(|mark| (mark.line, mark.bytes))
+        .collect();
+    assert_eq!(places, [(0, 4..7), (2, 0..3), (2, 5..8)]);
+    assert_eq!(TextQuery::default().marks_in(&document).len(), 0);
+}

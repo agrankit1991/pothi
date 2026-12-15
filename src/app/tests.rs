@@ -1769,6 +1769,7 @@ fn every_app_command_has_its_message() {
             "Search(Show { replaces: true })",
             "Search(Step(Next))",
             "Search(Step(Previous))",
+            "VaultSearch(Show)",
         ]
     );
 }
@@ -5716,4 +5717,289 @@ fn another_note_is_searched_for_the_same_text() {
     assert_eq!(pothi.search.marks().len(), 2);
     send(&mut pothi, f3(Modifiers::empty()));
     assert_eq!(selected(&pothi), Some((1, 4, 7)));
+}
+
+/// `notes()` with more text, opened in Pothi with `plan.md` open: `plan.md`
+/// ("the plan", an empty line, "second Plan line"), `projects/old.md`
+/// ("old", "an old plan") and `top.md` ("top").
+fn searchable() -> (TempDir, Pothi) {
+    let folder = notes();
+    fs::write(
+        folder.path().join("plan.md"),
+        "the plan\n\nsecond Plan line",
+    )
+    .unwrap();
+    fs::write(folder.path().join("projects/old.md"), "old\nan old plan").unwrap();
+    fs::write(folder.path().join("top.md"), "top").unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    (folder, pothi)
+}
+
+fn vault_search(pothi: &mut Pothi, event: VaultSearchEvent) {
+    send(pothi, Message::VaultSearch(event));
+}
+
+/// Shows the vault's search and looks for `text`.
+fn search_vault(pothi: &mut Pothi, text: &str) {
+    vault_search(pothi, VaultSearchEvent::Show);
+    vault_search(pothi, VaultSearchEvent::Query(text.into()));
+}
+
+/// The lines the vault's search found: each one's note and its number
+/// from 0.
+fn found_lines(pothi: &Pothi) -> Vec<(&str, usize)> {
+    pothi
+        .vault_search
+        .lines()
+        .iter()
+        .map(|found| (found.note.as_str(), found.line))
+        .collect()
+}
+
+/// The three lines of `searchable()` that hold "plan", as the search
+/// lists them.
+const PLAN_LINES: [(&str, usize); 3] = [("projects/old.md", 1), ("plan.md", 0), ("plan.md", 2)];
+
+#[test]
+fn the_vault_search_needs_a_vault_and_opens_from_its_shortcut_and_the_menu() {
+    let mut pothi = start(None);
+    vault_search(&mut pothi, VaultSearchEvent::Show);
+    assert!(!pothi.vault_search.is_shown());
+
+    let (_folder, mut pothi) = searchable();
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::FindInVault),
+        Some(Message::VaultSearch(VaultSearchEvent::Show))
+    ));
+    send(
+        &mut pothi,
+        chord_press("f", key::Code::KeyF, Modifiers::CTRL | Modifiers::SHIFT),
+    );
+    assert!(pothi.vault_search.is_shown());
+    assert!(dialog_shows(&pothi, "Find in vault"));
+    assert!(dialog_shows(&pothi, "Type the text to look for"));
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(!pothi.vault_search.is_shown());
+    assert!(pothi.dialog().is_none());
+
+    // Over another dialog it stays away.
+    send(&mut pothi, Message::OpenSwitcher);
+    vault_search(&mut pothi, VaultSearchEvent::Show);
+    assert!(!pothi.vault_search.is_shown());
+}
+
+#[test]
+fn text_typed_in_the_vault_search_lists_the_lines_that_hold_it() {
+    let (_folder, mut pothi) = searchable();
+    search_vault(&mut pothi, "plan");
+    assert_eq!(found_lines(&pothi), PLAN_LINES);
+    assert!(dialog_shows(
+        &pothi,
+        "\u{2068}\u{2068}3\u{2069} lines\u{2069} in \u{2068}\u{2068}2\u{2069} notes\u{2069}"
+    ));
+    assert!(dialog_shows(
+        &pothi,
+        "\u{2068}old\u{2069}, line \u{2068}2\u{2069}"
+    ));
+
+    vault_search(&mut pothi, VaultSearchEvent::Toggle(MatchSwitch::Case));
+    assert_eq!(found_lines(&pothi), PLAN_LINES[..2]);
+    vault_search(&mut pothi, VaultSearchEvent::Toggle(MatchSwitch::Case));
+    vault_search(&mut pothi, VaultSearchEvent::Names("old".into()));
+    assert_eq!(found_lines(&pothi), PLAN_LINES[..1]);
+    assert!(dialog_shows(
+        &pothi,
+        "\u{2068}\u{2068}1\u{2069} line\u{2069} in \u{2068}\u{2068}1\u{2069} note\u{2069}"
+    ));
+    vault_search(&mut pothi, VaultSearchEvent::Names(String::new()));
+    // The folders offered are the whole vault, then projects.
+    vault_search(&mut pothi, VaultSearchEvent::Folder(1));
+    assert_eq!(found_lines(&pothi), PLAN_LINES[..1]);
+    vault_search(&mut pothi, VaultSearchEvent::Folder(0));
+    assert_eq!(found_lines(&pothi), PLAN_LINES);
+
+    // Text that is no pattern finds nothing, and the dialog says why.
+    vault_search(&mut pothi, VaultSearchEvent::Toggle(MatchSwitch::Pattern));
+    vault_search(&mut pothi, VaultSearchEvent::Query("(".into()));
+    assert_eq!(found_lines(&pothi).len(), 0);
+    assert!(dialog_shows(&pothi, "Not a valid pattern"));
+    vault_search(&mut pothi, VaultSearchEvent::Query("pl.n$".into()));
+    assert_eq!(found_lines(&pothi), PLAN_LINES[..2]);
+    vault_search(&mut pothi, VaultSearchEvent::Query("nowhere".into()));
+    assert!(dialog_shows(&pothi, "No results"));
+}
+
+#[test]
+fn the_vault_search_reads_the_open_note_as_the_editor_holds_it() {
+    let (_folder, mut pothi) = searchable();
+    type_text(&mut pothi, "zebra ");
+    search_vault(&mut pothi, "zebra");
+    assert_eq!(found_lines(&pothi), [("plan.md", 0)]);
+    let preview = pothi.vault_search.preview().expect("the note is previewed");
+    assert_eq!(preview.document.text(), pothi.session.document().text());
+    assert_eq!(preview.document.selected_text().as_deref(), Some("zebra"));
+}
+
+#[test]
+fn the_selected_line_is_previewed_and_the_arrow_keys_move_the_selection() {
+    let (_folder, mut pothi) = searchable();
+    search_vault(&mut pothi, "plan");
+    let preview = pothi.vault_search.preview().expect("the note is previewed");
+    assert_eq!(preview.document.text(), "old\nan old plan");
+    assert_eq!(preview.document.selected_text().as_deref(), Some("plan"));
+    assert_eq!(preview.marks.len(), 1);
+    assert!(dialog_shows(&pothi, "projects/old.md"));
+
+    send(&mut pothi, arrow(key::Named::ArrowDown));
+    assert_eq!(pothi.vault_search.selected(), Some(1));
+    let preview = pothi.vault_search.preview().expect("the note is previewed");
+    assert_eq!(preview.document.text(), "the plan\n\nsecond Plan line");
+    assert_eq!(preview.marks.len(), 2);
+    send(&mut pothi, arrow(key::Named::ArrowUp));
+    send(&mut pothi, arrow(key::Named::ArrowUp));
+    assert_eq!(pothi.vault_search.selected(), Some(2));
+    // The keys are the dialog's: the caret in the note stays.
+    assert_eq!(pothi.session.document().head(), Position::new(0, 0));
+}
+
+#[test]
+fn opening_a_found_line_shows_its_note_with_the_place_selected() {
+    let (_folder, mut pothi) = searchable();
+    search_vault(&mut pothi, "plan");
+    vault_search(&mut pothi, VaultSearchEvent::Open);
+    assert!(!pothi.vault_search.is_shown());
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(
+        pothi.session.document().selection(),
+        Some((Position::new(1, 7), Position::new(1, 11)))
+    );
+    assert!(pothi.awaited_place.is_none());
+    let revealed = pothi.reveal.expect("the editor is asked to show the place");
+
+    // A press selects a line, and a second press on it opens it.
+    search_vault(&mut pothi, "plan");
+    vault_search(&mut pothi, VaultSearchEvent::Press(2));
+    assert!(pothi.vault_search.is_shown());
+    assert_eq!(pothi.vault_search.selected(), Some(2));
+    vault_search(&mut pothi, VaultSearchEvent::Press(2));
+    assert!(!pothi.vault_search.is_shown());
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert_eq!(
+        pothi.session.document().selected_text().as_deref(),
+        Some("Plan")
+    );
+
+    // A place in the open note is selected at once.
+    search_vault(&mut pothi, "plan");
+    vault_search(&mut pothi, VaultSearchEvent::Press(1));
+    vault_search(&mut pothi, VaultSearchEvent::Press(1));
+    assert_eq!(
+        pothi.session.document().selection(),
+        Some((Position::new(0, 4), Position::new(0, 8)))
+    );
+    assert_ne!(pothi.reveal, Some(revealed));
+
+    // Enter opens the selected line when no field has the keyboard.
+    search_vault(&mut pothi, "top");
+    send(&mut pothi, arrow(key::Named::Enter));
+    assert_eq!(open_note(&pothi), Some("top.md"));
+    assert_eq!(
+        pothi.session.document().selected_text().as_deref(),
+        Some("top")
+    );
+    // With nothing found there is nothing to open.
+    search_vault(&mut pothi, "nowhere");
+    vault_search(&mut pothi, VaultSearchEvent::Open);
+    assert!(pothi.vault_search.is_shown());
+}
+
+#[test]
+fn a_found_line_whose_note_is_gone_opens_nothing() {
+    let (folder, mut pothi) = searchable();
+    search_vault(&mut pothi, "old plan");
+    assert_eq!(found_lines(&pothi), PLAN_LINES[..1]);
+    fs::remove_file(folder.path().join("projects/old.md")).unwrap();
+    vault_search(&mut pothi, VaultSearchEvent::Open);
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert!(pothi.awaited_place.is_none());
+    assert_eq!(pothi.session.document().head(), Position::new(0, 0));
+    // The note opened another way later is not taken to the old place.
+    fs::write(folder.path().join("projects/old.md"), "old\nan old plan").unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    send(&mut pothi, Message::OpenSwitcher);
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("old".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(0, 0));
+}
+
+#[test]
+fn the_vault_search_follows_changes_to_the_vaults_files_while_it_shows() {
+    let (folder, mut pothi) = searchable();
+    search_vault(&mut pothi, "plan");
+    vault_search(&mut pothi, VaultSearchEvent::Press(1));
+    fs::write(folder.path().join("top.md"), "a plan on top").unwrap();
+    fs::write(folder.path().join("new.md"), "new plan").unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    assert_eq!(
+        found_lines(&pothi),
+        [
+            ("projects/old.md", 1),
+            ("new.md", 0),
+            ("plan.md", 0),
+            ("plan.md", 2),
+            ("top.md", 0)
+        ]
+    );
+    // The line selected stays the one selected.
+    assert_eq!(pothi.vault_search.selected(), Some(2));
+
+    // Closed, the search reads nothing until it shows again.
+    vault_search(&mut pothi, VaultSearchEvent::Close);
+    fs::write(folder.path().join("top.md"), "top").unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    assert_eq!(found_lines(&pothi).len(), 5);
+    vault_search(&mut pothi, VaultSearchEvent::Show);
+    assert_eq!(found_lines(&pothi).len(), 4);
+}
+
+#[test]
+fn locking_the_vault_drops_what_its_search_found() {
+    let (_home, folder, _key) = encrypted_notes();
+    let mut pothi = unlocked(&folder);
+    search_vault(&mut pothi, "secret");
+    assert_eq!(found_lines(&pothi), [("Diary.md", 0)]);
+    assert!(pothi.vault_search.preview().is_some());
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Lock),
+    );
+    assert!(!pothi.vault_search.is_shown());
+    assert_eq!(found_lines(&pothi).len(), 0);
+    assert!(pothi.vault_search.preview().is_none());
+    assert_eq!(pothi.vault_search.query(), "secret");
+}
+
+#[test]
+fn the_vault_searchs_dialog_publishes_what_is_pressed_in_it() {
+    let (_folder, mut pothi) = searchable();
+    search_vault(&mut pothi, "plan");
+    let pressed = |pothi: &Pothi, label: &str| format!("{:?}", click_in_dialog(pothi, label));
+    assert_eq!(
+        pressed(&pothi, "\u{2068}plan\u{2069}, line \u{2068}3\u{2069}"),
+        "[VaultSearch(Press(2))]"
+    );
+    assert_eq!(pressed(&pothi, "Aa"), "[VaultSearch(Toggle(Case))]");
+    assert_eq!(pressed(&pothi, "W"), "[VaultSearch(Toggle(WholeWords))]");
+    assert_eq!(pressed(&pothi, ".*"), "[VaultSearch(Toggle(Pattern))]");
+    assert_eq!(pressed(&pothi, "Open"), "[VaultSearch(Open)]");
+    assert_eq!(pressed(&pothi, "Close"), "[VaultSearch(Close)]");
+    // Without a line found there is nothing to open.
+    vault_search(&mut pothi, VaultSearchEvent::Query("nowhere".into()));
+    assert_eq!(pressed(&pothi, "Open"), "[]");
 }

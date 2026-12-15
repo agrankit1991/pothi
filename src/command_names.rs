@@ -43,6 +43,7 @@ fn app(command: AppCommand) -> String {
         AppCommand::ReplaceInNote => fl!("replace-in-note"),
         AppCommand::FindNext => fl!("find-next"),
         AppCommand::FindPrevious => fl!("find-previous"),
+        AppCommand::FindInVault => fl!("find-in-vault"),
     }
 }
 
