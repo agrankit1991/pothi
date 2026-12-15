@@ -1820,6 +1820,68 @@ fn click_row(pothi: &Pothi, name: &str) -> Vec<Message> {
         .collect()
 }
 
+/// The name the file tree's header shows for the vault opened at `folder`.
+fn vault_name(folder: &Path) -> String {
+    let folder = folder.canonicalize().unwrap();
+    folder.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+#[test]
+fn the_file_tree_is_headed_by_its_vaults_name_and_its_buttons() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    let name = vault_name(folder.path());
+    assert!(text_at(&mut tree(&pothi), &name).is_some(), "{name}");
+
+    let messages = click_button(pothi.tree_buttons(), 0);
+    assert!(
+        matches!(messages.as_slice(), [Message::NewNote]),
+        "{messages:?}"
+    );
+    let messages = click_button(pothi.tree_buttons(), 1);
+    assert!(
+        matches!(messages.as_slice(), [Message::NewFolder]),
+        "{messages:?}"
+    );
+    // With every folder closed there is nothing to close.
+    assert!(click_button(pothi.tree_buttons(), 2).is_empty());
+    select(&mut pothi, "projects");
+    assert_eq!(listed(&pothi).len(), 3);
+    let messages = click_button(pothi.tree_buttons(), 2);
+    assert!(
+        matches!(messages.as_slice(), [Message::CollapseFolders]),
+        "{messages:?}"
+    );
+    send(&mut pothi, Message::CollapseFolders);
+    assert_eq!(listed(&pothi), [("projects".into(), 0), ("plan".into(), 0)]);
+    assert!(click_button(pothi.tree_buttons(), 2).is_empty());
+}
+
+#[test]
+fn an_encrypted_vaults_name_follows_a_padlock() {
+    let folder = notes();
+    let plain = start(Some(folder.path().to_path_buf()));
+    let name = vault_name(folder.path());
+    let plain_name = text_at(&mut tree(&plain), &name).expect("the name shows");
+
+    let (_home, folder, _key) = encrypted_notes();
+    let encrypted = unlocked(&folder);
+    let name = text_at(&mut tree(&encrypted), "private").expect("the name shows");
+    assert!(name.x > plain_name.x + 16.0, "{name:?} and {plain_name:?}");
+}
+
+#[test]
+fn an_empty_vault_says_how_to_start() {
+    const HINT: &str = "No notes here yet. The New note button above starts one.";
+    let folder = TempDir::new().unwrap();
+    let empty = start(Some(folder.path().to_path_buf()));
+    assert!(text_at(&mut tree(&empty), HINT).is_some());
+
+    let folder = notes();
+    let pothi = start(Some(folder.path().to_path_buf()));
+    assert!(text_at(&mut tree(&pothi), HINT).is_none());
+}
+
 #[test]
 fn a_click_on_a_row_opens_its_note_or_its_folder() {
     let folder = notes();

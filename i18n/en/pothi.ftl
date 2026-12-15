@@ -40,6 +40,9 @@ discard = Discard
 
 new-note = New note
 new-folder = New folder
+collapse-folders = Collapse all folders
+encrypted-vault = Encrypted vault
+vault-empty = No notes here yet. The New note button above starts one.
 rename = Rename
 move-to-trash = Move to trash
 open-containing-folder = Open containing folder

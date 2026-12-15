@@ -52,6 +52,7 @@ use ashpd::desktop::open_uri::OpenDirectoryRequest;
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_theme::palette::WithAlpha;
+use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::futures::{SinkExt, Stream, StreamExt, channel::mpsc};
 use cosmic::iced::keyboard::{self, Key};
 use cosmic::iced::{
@@ -597,6 +598,8 @@ pub(crate) enum Message {
     /// A step of pressing and dragging a note from the file tree to link it
     /// (D46).
     TreeDrag(TreeDrag),
+    /// Close every folder of the file tree.
+    CollapseFolders,
     /// The name typed in the file dialog.
     FormName(String),
     /// The folder picked in the file dialog, by its place in the list.
@@ -782,9 +785,9 @@ impl cosmic::Application for Pothi {
     /// a folder (D57); the strip under the last row stands for the vault's
     /// top level.
     fn nav_bar(&self) -> Element<'_, cosmic::Action<Message>> {
-        if self.vault.is_none() {
+        let Some(vault) = &self.vault else {
             return cosmic::iced::widget::space().into();
-        }
+        };
         let space = cosmic::theme::active().cosmic().spacing;
         let highlighted = self.explorer.highlighted(self.session.note());
         let drop_folder = self.file_drag.as_ref().and_then(FileDrag::drop_folder);
@@ -796,7 +799,11 @@ impl cosmic::Application for Pothi {
         let under_rows = cosmic::iced::widget::space()
             .width(Length::Fill)
             .height(ROW_HEIGHT);
+        let is_empty = self.explorer.tree().entries().is_empty();
+        let hint = is_empty
+            .then(|| widget::container(text::body(fl!("vault-empty"))).padding(space.space_xs));
         let list = widget::column::with_children(rows.collect::<Vec<_>>())
+            .push_maybe(hint)
             .push(under_rows)
             .spacing(space.space_xxs)
             .padding(space.space_xxs);
@@ -814,7 +821,8 @@ impl cosmic::Application for Pothi {
         let scroll = widget::scrollable(list)
             .class(cosmic::style::iced::Scrollable::Minimal)
             .height(Length::Fill);
-        let tree = widget::container(scroll)
+        let header = self.tree_header(vault).map(cosmic::Action::App);
+        let tree = widget::container(cosmic::iced::widget::column![header, scroll])
             .height(Length::Fill)
             .class(cosmic::theme::Container::custom(nav_bar::nav_bar_style));
         let mut tree = widget::mouse_area(tree);
@@ -1068,6 +1076,10 @@ impl Pothi {
                 return cosmic::task::message(cosmic::Action::Surface(action));
             }
             Message::TreeDrag(step) => self.follow_tree_drag(step),
+            Message::CollapseFolders => {
+                self.explorer.collapse_all();
+                None
+            }
             Message::FormName(name) => {
                 if let Some(form) = &mut self.form {
                     form.set_name(name);
@@ -1095,11 +1107,7 @@ impl Pothi {
             Message::Indexed(ticket, index) => return self.indexed(ticket, index),
             Message::Follow(position) => return self.follow(position),
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
-            Message::ShowContext(show) => {
-                self.settings = None;
-                self.core.set_show_context(show);
-                return self.list_versions();
-            }
+            Message::ShowContext(show) => return self.show_context_panel(show),
             Message::Context(event) => {
                 self.context_event(event);
                 None
@@ -1133,6 +1141,14 @@ impl Pothi {
             }
         };
         self.finish(effect)
+    }
+
+    /// Shows or hides the Context panel, in the settings screen's place
+    /// when that shows, and lists the open note's versions for it.
+    fn show_context_panel(&mut self, show: bool) -> Task<Message> {
+        self.settings = None;
+        self.core.set_show_context(show);
+        self.list_versions()
     }
 
     /// Opens the dialog `form` makes for a new entry in the folder the user
@@ -2564,27 +2580,79 @@ impl Pothi {
         None
     }
 
+    /// The strip over the file tree, which says which vault the tree
+    /// lists: the name of the folder of `vault`, after a padlock when the
+    /// vault is an encrypted one, and the tree's buttons.
+    fn tree_header(&self, vault: &Vault) -> Element<'_, Message> {
+        let space = cosmic::theme::active().cosmic().spacing;
+        let padlock = vault.is_encrypted().then(|| {
+            with_tooltip(
+                icon::from_name("changes-prevent-symbolic").size(16).icon(),
+                fl!("encrypted-vault"),
+            )
+        });
+        let name = text::heading(shown_name(vault.folder()))
+            .wrapping(cosmic::iced::widget::text::Wrapping::None)
+            .ellipsize(ONE_LINE)
+            .width(Length::Fill);
+        cosmic::iced::widget::row![]
+            .push_maybe(padlock)
+            .push(name)
+            .extend(self.tree_buttons())
+            .spacing(space.space_xxs)
+            .padding([space.space_xxs, space.space_xs])
+            .align_y(Alignment::Center)
+            .into()
+    }
+
+    /// The buttons over the file tree, in their order: a new note, a new
+    /// folder, and every folder closed.
+    fn tree_buttons(&self) -> Vec<Element<'_, Message>> {
+        let new_note = button::icon(icon::from_name("document-new-symbolic"))
+            .extra_small()
+            .on_press(Message::NewNote);
+        let new_folder = button::icon(icon::from_name("folder-new-symbolic"))
+            .extra_small()
+            .on_press(Message::NewFolder);
+        let mut arrows = icon::from_svg_bytes(COLLAPSE_ALL_ICON);
+        arrows.symbolic = true;
+        let has_open_folders = self.explorer.has_open_folders();
+        let collapse = button::icon(arrows)
+            .extra_small()
+            .on_press_maybe(has_open_folders.then_some(Message::CollapseFolders));
+        vec![
+            with_tooltip(new_note, self.hint(fl!("new-note"), AppCommand::NewNote)),
+            with_tooltip(
+                new_folder,
+                self.hint(fl!("new-folder"), AppCommand::NewFolder),
+            ),
+            with_tooltip(collapse, fl!("collapse-folders")),
+        ]
+    }
+
     /// One row of the file tree, in the navigation bar's style: indented
-    /// by depth, with the entry's icon and name, shaded when `is_highlighted`
-    /// or hovered, and the entry's menu on a right-click.
+    /// by depth, with the entry's mark and its name on one line, cut short
+    /// with an ellipsis where the row has no room for it, shaded when
+    /// `is_highlighted` or hovered. Resting the pointer on the row shows
+    /// the entry's whole path, and a right-click its menu.
     fn tree_row(
         &self,
         entry: &Entry,
         is_highlighted: bool,
     ) -> Element<'_, cosmic::Action<Message>> {
         let space = cosmic::theme::active().cosmic().spacing;
-        let icon_name = match entry.kind {
-            EntryKind::Folder if self.explorer.is_expanded(&entry.path) => "folder-open-symbolic",
-            EntryKind::Folder => "folder-symbolic",
-            EntryKind::Note => "text-x-generic-symbolic",
-            EntryKind::Image => "image-x-generic-symbolic",
-        };
+        let mark: Element<'_, Message> = self.explorer.mark(entry).icon_name().map_or_else(
+            || cosmic::iced::widget::space().width(MARK_SIZE).into(),
+            |name| icon::from_name(name).size(MARK_SIZE).icon().into(),
+        );
         let depth = u16::try_from(entry.path.depth()).unwrap_or(u16::MAX);
         let label = cosmic::iced::widget::row![
             cosmic::iced::widget::space().width(INDENT * f32::from(depth)),
-            icon::from_name(icon_name).size(16).icon(),
+            mark,
             text::body(entry.path.stem().to_owned())
-                .wrapping(cosmic::iced::widget::text::Wrapping::None),
+                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                .ellipsize(ONE_LINE)
+                .width(Length::Fill),
         ]
         .spacing(space.space_xxs)
         .align_y(Alignment::Center);
@@ -2601,6 +2669,8 @@ impl Pothi {
         if matches!(entry.kind, EntryKind::Note | EntryKind::Image) {
             row = row.on_press_down(Message::TreeDrag(TreeDrag::Pressed(entry.path.clone())));
         }
+        let path = widget::text(entry.path.as_str().to_owned());
+        let row = widget::tooltip(row, path, tooltip::Position::Right).delay(ROW_TOOLTIP_DELAY);
         let row = Element::from(row).map(cosmic::Action::App);
         let mut menu = widget::context_menu(
             row,
@@ -3176,6 +3246,30 @@ fn with_tooltip<'a>(
 /// marked symbolic so it takes the theme's colours.
 const CONTEXT_PANEL_ICON: &[u8] = include_bytes!("../resources/icons/context-panel-symbolic.svg");
 
+/// The icon of the file tree's button that closes every folder: two
+/// arrows closing on a line. Pothi's own, since the COSMIC icon theme has
+/// no such icon; marked symbolic so it takes the theme's colours.
+const COLLAPSE_ALL_ICON: &[u8] = include_bytes!("../resources/icons/collapse-all-symbolic.svg");
+
+/// How wide and tall the mark before a file tree row's name is, in pixels.
+const MARK_SIZE: u16 = 16;
+
+/// A name kept to one line, ending in an ellipsis where it is cut.
+const ONE_LINE: Ellipsize = Ellipsize::End(EllipsizeHeightLimit::Lines(1));
+
+/// How long the pointer rests on a file tree's row before the entry's
+/// path shows, so a pointer passing over the rows opens nothing.
+const ROW_TOOLTIP_DELAY: Duration = Duration::from_millis(700);
+
+/// How a folder or file outside the vault is named to the user: by its
+/// last part, and by its whole path where it has none (the root folder).
+fn shown_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 /// How far each level of folders indents the file tree's rows, as in
 /// libcosmic's navigation bar.
 const INDENT: f32 = 16.0;
@@ -3395,10 +3489,7 @@ fn password_field(field: Field) -> widget::Id {
 fn password_dialog<'a>(form: &'a PasswordForm, encrypts: Option<&Path>) -> Element<'a, Message> {
     use password_form::{Problem, Purpose};
     let event = |event| Message::EncryptedVault(EncryptedVaultEvent::Password(event));
-    let folder = form.folder().file_name().map_or_else(
-        || form.folder().display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let folder = shown_name(form.folder());
     let (title, body, go, going) = match form.purpose() {
         Purpose::Unlock => (
             fl!("unlock-title", folder = folder),
@@ -3663,11 +3754,7 @@ fn import_confirm_dialog<'a>(
 ) -> Element<'a, Message> {
     let body = match sources {
         [one] => {
-            let name = one.file_name().map_or_else(
-                || one.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            fl!("import-confirm-one", name = name)
+            fl!("import-confirm-one", name = shown_name(one))
         }
         several => {
             let count: usize = several.len();

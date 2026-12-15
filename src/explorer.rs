@@ -28,6 +28,33 @@ struct FolderSelection {
     open_note: Option<VaultPath>,
 }
 
+/// What a row of the file tree draws before its entry's name, so a folder
+/// tells whether it is open and an image stands out among the notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMark {
+    /// A closed folder's arrow, pointing at its name.
+    ClosedFolder,
+    /// An open folder's arrow, pointing down at its entries.
+    OpenFolder,
+    /// An image's icon.
+    Image,
+    /// An empty place: a note, which most rows are.
+    Note,
+}
+
+impl RowMark {
+    /// The mark's icon in the icon theme; `None` leaves the mark's place
+    /// empty.
+    pub(crate) fn icon_name(self) -> Option<&'static str> {
+        match self {
+            Self::ClosedFolder => Some("pan-end-symbolic"),
+            Self::OpenFolder => Some("pan-down-symbolic"),
+            Self::Image => Some("image-x-generic-symbolic"),
+            Self::Note => None,
+        }
+    }
+}
+
 /// The vault's listing, the folders open in it and the selected folder.
 #[derive(Debug, Default)]
 pub(crate) struct Explorer {
@@ -66,6 +93,28 @@ impl Explorer {
     /// Whether `folder` is open.
     pub(crate) fn is_expanded(&self, folder: &VaultPath) -> bool {
         self.expanded.contains(folder)
+    }
+
+    /// What the row of `entry` draws before its name.
+    pub(crate) fn mark(&self, entry: &Entry) -> RowMark {
+        match entry.kind {
+            EntryKind::Folder if self.is_expanded(&entry.path) => RowMark::OpenFolder,
+            EntryKind::Folder => RowMark::ClosedFolder,
+            EntryKind::Image => RowMark::Image,
+            EntryKind::Note => RowMark::Note,
+        }
+    }
+
+    /// Whether any folder is open, which is when closing them all changes
+    /// what the tree shows.
+    pub(crate) fn has_open_folders(&self) -> bool {
+        !self.expanded.is_empty()
+    }
+
+    /// Closes every folder, leaving the vault's top level. The selected
+    /// folder stays selected.
+    pub(crate) fn collapse_all(&mut self) {
+        self.expanded.clear();
     }
 
     /// Opens a closed folder, or closes an open one.

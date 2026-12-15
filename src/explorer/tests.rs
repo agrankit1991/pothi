@@ -289,3 +289,50 @@ fn a_height_in_the_list_falls_on_the_row_shown_there() {
     );
     assert_eq!(at(f32::NAN), Some("projects"));
 }
+
+#[test]
+fn every_folder_closes_at_once_and_the_selected_one_stays_selected() {
+    let mut explorer = explorer();
+    assert!(!explorer.has_open_folders());
+    explorer.reveal(&path("projects/archive/old.md"));
+    let archive = Entry {
+        path: path("projects/archive"),
+        kind: EntryKind::Folder,
+    };
+    explorer.select(&archive, None);
+    assert!(explorer.has_open_folders());
+    assert_eq!(shown(&explorer).len(), 4);
+
+    explorer.collapse_all();
+    assert!(!explorer.has_open_folders());
+    assert_eq!(shown(&explorer), ["projects", "plan.md"]);
+    assert_eq!(explorer.working_folder(None), Some(archive.path));
+}
+
+#[test]
+fn a_row_is_marked_by_what_its_entry_is() {
+    let mut explorer = Explorer::default();
+    explorer.reset(tree(&[
+        ("pics", EntryKind::Folder),
+        ("pics/cat.png", EntryKind::Image),
+        ("plan.md", EntryKind::Note),
+    ]));
+    let marks = |explorer: &Explorer| -> Vec<RowMark> {
+        explorer
+            .visible()
+            .map(|entry| explorer.mark(entry))
+            .collect()
+    };
+    assert_eq!(marks(&explorer), [RowMark::ClosedFolder, RowMark::Note]);
+    explorer.toggle(path("pics"));
+    assert_eq!(
+        marks(&explorer),
+        [RowMark::OpenFolder, RowMark::Image, RowMark::Note]
+    );
+    // A note's place is empty; every other mark is an icon of its own.
+    assert_eq!(RowMark::Note.icon_name(), None);
+    let icons =
+        [RowMark::ClosedFolder, RowMark::OpenFolder, RowMark::Image].map(RowMark::icon_name);
+    assert!(icons.iter().all(Option::is_some), "{icons:?}");
+    assert!(icons[0] != icons[1] && icons[1] != icons[2], "{icons:?}");
+}

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+  <!-- Pothi's Collapse all folders: two arrows closing on a line. -->
+  <path fill="#000" d="M3 1h10L8 6zM2 7.25h12v1.5H2zM3 15h10l-5-5z"/>
+</svg>
