@@ -412,3 +412,15 @@ search-toggle-replace = Show or hide replacing
 search-close = Close the search
 search-replace = Replace
 search-replace-all = Replace all
+
+## Formatting commands (D78): the Format menu of the editor's menu, and
+## the commands' names in the settings. $level is a heading's level, 1 to
+## 6.
+
+menu-format = Format
+format-bold = Bold
+format-italic = Italic
+format-strikethrough = Strikethrough
+format-code = Inline code
+format-link = Link
+format-heading = Heading { $level }

@@ -8,6 +8,7 @@ use crate::folds::{self, Folds};
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, Table, TableRow, TextStyle};
+use crate::markup_edits::{self, Formatting};
 use crate::table_changes::{self, TableChange};
 use crate::table_edits::{self, Cell, CellKey, CellMove, CellSpan, NoteTables};
 use pothi_highlight::CodeHighlights;
@@ -120,6 +121,13 @@ pub enum Action {
     /// Shows the table the caret is in as its markdown, pipes and all,
     /// until the caret leaves the table (D71). The text stays as it is.
     ShowTableSource,
+    /// Formats the text at the selection (D78): an inline style put
+    /// around the selected text or taken off it, the selection made a
+    /// link, or the caret's line made a heading. Does nothing where it
+    /// does not apply: on a selection over several lines or of whole
+    /// cells, and, for a heading, on a table's row, a list item and a
+    /// line of code. One undo step.
+    Format(Formatting),
     /// Moves the caret. With `select` the selection grows to the new caret;
     /// otherwise it collapses there.
     Move {
@@ -635,6 +643,27 @@ impl Document {
         }
     }
 
+    /// Carries out [`Action::Format`] where it applies.
+    fn format(&mut self, formatting: Formatting) {
+        if self.selected_cells().is_some() {
+            return;
+        }
+        // A heading is a line of its own kind: a table's row, a list item
+        // and a line of code stay what they are.
+        let line = self.head.line;
+        let styling = &self.styling;
+        let is_taken = styling.rows.get(line).is_some_and(Option::is_some)
+            || styling.items.get(line).is_some_and(Option::is_some)
+            || styling.code_lines.get(line).is_some_and(Option::is_some);
+        if matches!(formatting, Formatting::Heading(_)) && is_taken {
+            return;
+        }
+        let selection = (self.anchor, self.head);
+        if let Some(replacement) = markup_edits::formatted(&self.lines, selection, formatting) {
+            self.apply(replacement);
+        }
+    }
+
     /// Shows the table the caret is in as its markdown.
     fn show_table_source(&mut self) {
         if self.is_in_grid() {
@@ -761,6 +790,7 @@ impl Document {
             Action::ToggleTask { line } => self.toggle_task(line),
             Action::ChangeTable(change) => self.change_table(change),
             Action::ShowTableSource => self.show_table_source(),
+            Action::Format(formatting) => self.format(formatting),
             Action::Delete => self.delete_to(self.step_right(self.head), EditKind::Delete),
             Action::DeleteWordBackward => {
                 self.delete_to(self.motion_target(Motion::WordLeft), EditKind::Other);

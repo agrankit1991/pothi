@@ -5,6 +5,7 @@
 //! every other shortcut to the app.
 
 use crate::document::{Action, Document, Motion};
+use crate::markup_edits::Formatting;
 use crate::table_changes::{CellAlignment, ColumnChange, RowChange, TableChange};
 use pothi_keymap::{Chord, Keymap};
 use std::collections::HashMap;
@@ -60,12 +61,15 @@ pub enum EditorCommand {
     /// Shows the table the caret is in as its markdown until the caret
     /// leaves it (D71).
     ShowTableSource,
+    /// Formats the text at the selection (D78): a style, a link or a
+    /// heading.
+    Format(Formatting),
 }
 
 impl EditorCommand {
     /// Every editor command, for listing them in settings and checking
     /// keymaps against them.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 46] = [
         Self::Undo,
         Self::Redo,
         Self::Cut,
@@ -109,6 +113,17 @@ impl EditorCommand {
             CellAlignment::Right,
         ))),
         Self::ShowTableSource,
+        Self::Format(Formatting::ALL[0]),
+        Self::Format(Formatting::ALL[1]),
+        Self::Format(Formatting::ALL[2]),
+        Self::Format(Formatting::ALL[3]),
+        Self::Format(Formatting::ALL[4]),
+        Self::Format(Formatting::ALL[5]),
+        Self::Format(Formatting::ALL[6]),
+        Self::Format(Formatting::ALL[7]),
+        Self::Format(Formatting::ALL[8]),
+        Self::Format(Formatting::ALL[9]),
+        Self::Format(Formatting::ALL[10]),
     ];
 
     /// The command's id in keymaps, such as `editor.undo`.
@@ -137,6 +152,7 @@ impl EditorCommand {
             Self::ToggleFold => "editor.toggle-fold",
             Self::Table(change) => change.id(),
             Self::ShowTableSource => "editor.table-show-markdown",
+            Self::Format(formatting) => formatting.id(),
         }
     }
 
@@ -181,6 +197,7 @@ impl EditorCommand {
             },
             Self::Table(change) => Action::ChangeTable(change),
             Self::ShowTableSource => Action::ShowTableSource,
+            Self::Format(formatting) => Action::Format(formatting),
         })
     }
 }

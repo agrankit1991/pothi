@@ -6,7 +6,9 @@
 
 use crate::app_command::{AppCommand, Command};
 use crate::fl;
-use pothi_editor::{CellAlignment, ColumnChange, EditorCommand, RowChange, TableChange};
+use pothi_editor::{
+    CellAlignment, ColumnChange, EditorCommand, Formatting, Markup, RowChange, TableChange,
+};
 
 /// `command`'s name, understood without a menu around it.
 pub(crate) fn name(command: Command) -> String {
@@ -69,6 +71,22 @@ fn editor(command: EditorCommand) -> String {
         EditorCommand::ToggleFold => fl!("toggle-fold"),
         EditorCommand::Table(change) => table(change),
         EditorCommand::ShowTableSource => fl!("table-show-markdown"),
+        EditorCommand::Format(formatting) => self::formatting(formatting),
+    }
+}
+
+/// The name of a formatting, in menus and out of them.
+pub(crate) fn formatting(formatting: Formatting) -> String {
+    match formatting {
+        Formatting::Markup(Markup::Strong) => fl!("format-bold"),
+        Formatting::Markup(Markup::Emphasis) => fl!("format-italic"),
+        Formatting::Markup(Markup::Strikethrough) => fl!("format-strikethrough"),
+        Formatting::Markup(Markup::Code) => fl!("format-code"),
+        Formatting::Link => fl!("format-link"),
+        Formatting::Heading(level) => {
+            let level = usize::from(level.number());
+            fl!("format-heading", level = level)
+        }
     }
 }
 

@@ -51,6 +51,19 @@
 "editor.delete-word-backward" = ["Ctrl+Backspace"]
 "editor.delete-word-forward" = ["Ctrl+Delete"]
 
+# Formatting (D78).
+"editor.bold" = ["Ctrl+B"]
+"editor.italic" = ["Ctrl+I"]
+"editor.strikethrough" = []
+"editor.inline-code" = ["Ctrl+E"]
+"editor.link" = ["Ctrl+K"]
+"editor.heading-1" = ["Ctrl+1"]
+"editor.heading-2" = ["Ctrl+2"]
+"editor.heading-3" = ["Ctrl+3"]
+"editor.heading-4" = ["Ctrl+4"]
+"editor.heading-5" = ["Ctrl+5"]
+"editor.heading-6" = ["Ctrl+6"]
+
 # Lists (D51).
 "editor.indent" = ["Tab"]
 "editor.outdent" = ["Shift+Tab"]

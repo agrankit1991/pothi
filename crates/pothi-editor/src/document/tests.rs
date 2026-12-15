@@ -4,6 +4,7 @@
 //! private items.
 
 use super::*;
+use crate::markup_edits::{HeadingLevel, Markup};
 use crate::table_changes::{ColumnChange, RowChange};
 use std::ops::RangeInclusive;
 
@@ -733,6 +734,24 @@ const TABLE_ACTIONS: [Action; 7] = [
     Action::ShowTableSource,
 ];
 
+/// The motions the seeded test moves the caret by.
+const MOTIONS: [Motion; 6] = [
+    Motion::Left,
+    Motion::Right,
+    Motion::WordLeft,
+    Motion::WordRight,
+    Motion::LineStart,
+    Motion::LineEnd,
+];
+
+/// What the seeded test formats with: styles, a link and a heading.
+const FORMAT_ACTIONS: [Action; 4] = [
+    Action::Format(Formatting::Markup(Markup::Strong)),
+    Action::Format(Formatting::Markup(Markup::Emphasis)),
+    Action::Format(Formatting::Link),
+    Action::Format(Formatting::Heading(HeadingLevel::ALL[1])),
+];
+
 #[test]
 fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
     let inserts = INSERTS;
@@ -752,7 +771,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
             usize::try_from(state >> 33).unwrap() % bound
         };
         for _ in 0..150 {
-            let action = match next(18) {
+            let action = match next(19) {
                 0 | 1 => Action::Insert(inserts[next(inserts.len())].into()),
                 2 => Action::Enter,
                 3 => Action::Backspace,
@@ -762,14 +781,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                     select: next(2) == 0,
                 },
                 6 => Action::Move {
-                    motion: [
-                        Motion::Left,
-                        Motion::Right,
-                        Motion::WordLeft,
-                        Motion::WordRight,
-                        Motion::LineStart,
-                        Motion::LineEnd,
-                    ][next(6)],
+                    motion: MOTIONS[next(MOTIONS.len())],
                     select: next(2) == 0,
                 },
                 7 => [Action::SelectWord, Action::SelectLine, Action::SelectAll][next(3)].clone(),
@@ -796,6 +808,7 @@ fn any_sequence_of_edits_undoes_to_the_start_and_redoes_to_the_end() {
                     Action::Reread(spliced(&text, cuts, inserts[next(inserts.len())]))
                 }
                 16 => TABLE_ACTIONS[next(TABLE_ACTIONS.len())].clone(),
+                17 => FORMAT_ACTIONS[next(FORMAT_ACTIONS.len())].clone(),
                 _ => Action::Fold {
                     headings: vec![next(16), next(16)],
                 },
@@ -1933,4 +1946,100 @@ fn a_document_tells_whether_undo_and_redo_have_a_step() {
     assert!(!document.can_undo() && document.can_redo());
     document.perform(Action::Redo);
     assert!(document.can_undo() && !document.can_redo());
+}
+
+/// `document` with the bytes `from..to` of `line` selected.
+fn selecting(text: &str, line: usize, from: usize, to: usize) -> Document {
+    let mut document = Document::new(text);
+    document.perform(Action::MoveTo {
+        position: Position::new(line, from),
+        select: false,
+    });
+    document.perform(Action::MoveTo {
+        position: Position::new(line, to),
+        select: true,
+    });
+    document
+}
+
+#[test]
+fn formatting_styles_the_selection_and_undoes_in_one_step() {
+    let mut document = selecting("plain word here", 0, 6, 10);
+    document.perform(Action::Format(Formatting::Markup(Markup::Strong)));
+    assert_eq!(document.text(), "plain **word** here");
+    assert_eq!(document.selected_text().as_deref(), Some("word"));
+    document.perform(Action::Format(Formatting::Markup(Markup::Emphasis)));
+    assert_eq!(document.text(), "plain ***word*** here");
+    document.perform(Action::Format(Formatting::Markup(Markup::Strong)));
+    assert_eq!(document.text(), "plain *word* here");
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "plain ***word*** here");
+    document.perform(Action::Undo);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), "plain word here");
+    assert!(!document.can_undo());
+}
+
+#[test]
+fn a_link_and_a_heading_are_made_where_the_caret_is() {
+    let mut document = selecting("see docs\nnext", 0, 4, 8);
+    document.perform(Action::Format(Formatting::Link));
+    assert_eq!(document.text(), "see [docs]()\nnext");
+    assert_eq!(at(&document), (0, 11));
+    document.perform(Action::Insert("https://example.org".into()));
+    assert_eq!(document.text(), "see [docs](https://example.org)\nnext");
+
+    document.perform(Action::MoveTo {
+        position: Position::new(1, 2),
+        select: false,
+    });
+    let second = Formatting::Heading(HeadingLevel::ALL[1]);
+    document.perform(Action::Format(second));
+    assert_eq!(document.line(1), "## next");
+    assert_eq!(at(&document), (1, 5));
+    document.perform(Action::Format(second));
+    assert_eq!(document.line(1), "next");
+    assert_eq!(at(&document), (1, 2));
+}
+
+#[test]
+fn text_in_a_tables_cell_is_styled_within_the_cell() {
+    let mut document = selecting("| a | b |\n|---|---|\n| one | two |", 2, 2, 5);
+    assert!(document.is_in_grid());
+    document.perform(Action::Format(Formatting::Markup(Markup::Code)));
+    assert_eq!(document.line(2), "| `one` | two |");
+    assert_eq!(document.selected_text().as_deref(), Some("one"));
+    assert!(document.is_in_grid());
+}
+
+#[test]
+fn formatting_leaves_whole_cells_and_lines_of_another_kind_alone() {
+    let table = "| a | b |\n|---|---|\n| one | two |";
+    let mut cells = selecting(table, 2, 2, 8);
+    assert!(cells.selects_whole_cells());
+    for formatting in Formatting::ALL {
+        cells.perform(Action::Format(formatting));
+    }
+    assert_eq!(cells.text(), table);
+
+    // A heading is made of no table row, list item or line of code.
+    let text = "| a | b |\n|---|---|\n| one | two |\n\n- item\n\n```\ncode\n```";
+    for line in [2, 4, 7] {
+        let mut document = Document::new(text);
+        document.perform(Action::MoveTo {
+            position: Position::new(line, 2),
+            select: false,
+        });
+        document.perform(Action::Format(Formatting::Heading(HeadingLevel::ALL[0])));
+        assert_eq!(document.text(), text, "line {line}");
+    }
+
+    let mut lines = selecting("one two\nthree", 0, 4, 7);
+    lines.perform(Action::MoveTo {
+        position: Position::new(1, 3),
+        select: true,
+    });
+    lines.perform(Action::Format(Formatting::Markup(Markup::Strong)));
+    assert_eq!(lines.text(), "one two\nthree");
+    assert!(!lines.can_undo());
 }

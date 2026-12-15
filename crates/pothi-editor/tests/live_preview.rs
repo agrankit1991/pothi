@@ -20,8 +20,9 @@ use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::simulator::{self, Simulator};
 use pothi_editor::{
-    Action, ColumnChange, Document, EmbedImage, EmbedView, Mark, Motion, Position, Reveal,
-    RowChange, Shortcuts, Suggestion, SuggestionEvent, TableChange, live_preview,
+    Action, ColumnChange, Document, EmbedImage, EmbedView, Formatting, HeadingLevel, Mark, Markup,
+    Motion, Position, Reveal, RowChange, Shortcuts, Suggestion, SuggestionEvent, TableChange,
+    live_preview,
 };
 use std::sync::LazyLock;
 
@@ -1338,9 +1339,9 @@ fn an_unbound_chord_types_only_where_layouts_type_with_its_keys() {
                 press_typing(letter("e"), Modifiers::ALT, "\u{e9}"),
                 press_typing(letter("q"), Modifiers::CTRL | Modifiers::ALT, "@"),
                 // Ctrl alone and Super never type.
-                press_typing(letter("1"), Modifiers::CTRL, "1"),
+                press_typing(letter("9"), Modifiers::CTRL, "9"),
                 press_typing(letter("a"), Modifiers::LOGO, "a"),
-                press_typing(letter("k"), Modifiers::CTRL, "\u{b}"),
+                press_typing(letter("j"), Modifiers::CTRL, "\n"),
             ]
         ),
         [Action::Insert("\u{e9}".into()), Action::Insert("@".into())]
@@ -1520,6 +1521,33 @@ fn tab_shift_tab_and_ctrl_enter_run_the_list_commands() {
             Action::Indent,
             Action::Outdent,
             Action::ToggleTask { line: 0 }
+        ]
+    );
+}
+
+#[test]
+fn ctrl_with_a_letter_or_a_digit_runs_the_formatting_commands() {
+    let document = Document::new("some text");
+    let ctrl = |key: &str| press(letter(key), Modifiers::CTRL);
+    assert_eq!(
+        actions(
+            &document,
+            [
+                ctrl("b"),
+                ctrl("i"),
+                ctrl("e"),
+                ctrl("k"),
+                ctrl("1"),
+                ctrl("6")
+            ]
+        ),
+        [
+            Action::Format(Formatting::Markup(Markup::Strong)),
+            Action::Format(Formatting::Markup(Markup::Emphasis)),
+            Action::Format(Formatting::Markup(Markup::Code)),
+            Action::Format(Formatting::Link),
+            Action::Format(Formatting::Heading(HeadingLevel::ALL[0])),
+            Action::Format(Formatting::Heading(HeadingLevel::ALL[5])),
         ]
     );
 }

@@ -37,7 +37,7 @@ fn the_editor_takes_its_own_chords_and_leaves_the_rest_to_the_app() {
 }
 
 #[test]
-fn the_default_preset_binds_every_editor_command_but_the_rarer_table_ones() {
+fn the_default_preset_binds_every_editor_command_but_the_rarer_ones() {
     let keymap = pothi_keymap::default_keymap();
     let unbound: Vec<&str> = EditorCommand::ALL
         .into_iter()
@@ -55,6 +55,7 @@ fn the_default_preset_binds_every_editor_command_but_the_rarer_table_ones() {
             "editor.table-align-center",
             "editor.table-align-right",
             "editor.table-show-markdown",
+            "editor.strikethrough",
         ]
     );
 }
@@ -137,5 +138,18 @@ fn every_command_has_a_step() {
     for command in EditorCommand::ALL {
         // No command panics on a document it has nothing to act on.
         let _ = command.step(&document);
+    }
+}
+
+#[test]
+fn every_formatting_is_an_editor_command_that_formats() {
+    let document = Document::new("text");
+    for formatting in crate::Formatting::ALL {
+        let command = EditorCommand::Format(formatting);
+        assert_eq!(EditorCommand::from_id(formatting.id()), Some(command));
+        assert_eq!(
+            command.step(&document),
+            CommandStep::Perform(Action::Format(formatting))
+        );
     }
 }

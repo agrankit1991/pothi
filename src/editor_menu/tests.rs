@@ -75,7 +75,8 @@ fn the_menu_ends_with_the_tables_entries() {
     let entries = entries(&document);
     let table = table_menu::entries(&document);
     assert!(entries.ends_with(&table));
-    assert_eq!(entries.len(), table.len() + 6);
+    // Cut, copy, paste, select all and the Format menu, with three lines.
+    assert_eq!(entries.len(), table.len() + 8);
 }
 
 #[test]
@@ -86,4 +87,35 @@ fn the_menu_keeps_its_shape_wherever_the_caret_is() {
     for document in [with_caret(0, 0), with_caret(6, 3), selected] {
         assert_eq!(shape(&entries(&document)), in_a_cell);
     }
+}
+
+#[test]
+fn the_format_menu_offers_every_formatting_with_the_headings_under_a_line() {
+    let format = entries(&with_caret(0, 0))
+        .into_iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Group { label, entries } if label == "Format" => Some(entries),
+            _ => None,
+        })
+        .expect("the menu holds the Format menu");
+    let labels: Vec<&str> = format
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Command { label, .. } => label.as_str(),
+            _ => "-",
+        })
+        .collect();
+    assert_eq!(
+        labels[..6],
+        [
+            "Bold",
+            "Italic",
+            "Strikethrough",
+            "Inline code",
+            "Link",
+            "-"
+        ]
+    );
+    assert_eq!(labels.len(), 12);
+    assert!(labels[6].starts_with("Heading"), "{labels:?}");
 }
