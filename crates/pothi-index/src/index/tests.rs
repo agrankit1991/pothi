@@ -467,3 +467,16 @@ fn a_note_shadowed_beside_the_linking_note_gets_a_relative_path() {
         "projects/Roadmap"
     );
 }
+
+#[test]
+fn a_notes_tags_are_its_frontmatters_then_its_texts() {
+    let index = index(&[
+        ("plan.md", "---\ntags: [work, idea/new]\n---\nSee #later."),
+        ("bare.md", "no tags here"),
+        ("shot.png", ""),
+    ]);
+    assert_eq!(index.tags(&path("plan.md")), ["work", "idea/new", "later"]);
+    assert_eq!(index.tags(&path("bare.md")).len(), 0);
+    assert_eq!(index.tags(&path("shot.png")).len(), 0);
+    assert_eq!(index.tags(&path("missing.md")).len(), 0);
+}

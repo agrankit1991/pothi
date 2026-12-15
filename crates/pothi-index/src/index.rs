@@ -241,6 +241,17 @@ impl Index {
         self.files.binary_search_by(|file| file.path.cmp(path)).ok()
     }
 
+    /// The tags `note` carries, for telling notes apart by tag: those its
+    /// frontmatter names, then those written in its text, each without
+    /// `#`, as written. None for an image and for a file the index does
+    /// not hold.
+    #[must_use]
+    pub fn tags(&self, note: &VaultPath) -> &[String] {
+        self.number_of(note)
+            .and_then(|number| self.files.get(number))
+            .map_or(&[], |file| file.contents.outline.tags.as_slice())
+    }
+
     /// The file (a note or an image) a link in `from` points to, given its
     /// written `target` (`Link::target`); `None` when no file matches. An
     /// empty target is a link within `from` itself.
