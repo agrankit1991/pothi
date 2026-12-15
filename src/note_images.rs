@@ -147,7 +147,8 @@ impl NoteImages {
 
     /// How `embed` shows in the editor: its picture, a notice saying why
     /// there is none, or nothing while it is read. Embeds resolve from
-    /// `from`, the note's path, through `index`.
+    /// `from`, the note's path, through `index`. An embed that names a
+    /// note is the embedded notes' to show (D95) and shows nothing here.
     pub(crate) fn view(&self, embed: &Embed, from: Option<&VaultPath>, index: &Index) -> EmbedView {
         let target = match &embed.source {
             EmbedSource::Outside(address) => {
@@ -162,9 +163,6 @@ impl NoteImages {
                 fl!("embed-unsupported", target = target)
             });
         };
-        if path.is_note() {
-            return EmbedView::Notice(fl!("embed-note", target = target));
-        }
         match self.images.get(path) {
             None | Some(Image::Reading(_)) => EmbedView::Pending,
             Some(Image::Shown(picture)) => EmbedView::Image(picture.clone()),

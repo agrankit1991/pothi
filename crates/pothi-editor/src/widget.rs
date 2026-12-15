@@ -10,12 +10,12 @@
 //! at the first line in view.
 
 use crate::display::{DisplayLine, LineView, TASK_BOX};
-use crate::document::{Action, Document, DocumentId, Fold, Motion, Position};
+use crate::document::{Action, Document, DocumentId, Fold, Motion, Position, note_lines};
 use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
 use crate::mark::{self, Mark};
 use crate::markdown::{
     Callout, CellAlignment, CodeLine, ListMarker, RowKind, Table, TablePart, TableRow, TaskBox,
-    TextStyle,
+    TextStyle, style_lines,
 };
 use crate::reveal::Reveal;
 use crate::shortcuts::{CommandStep, EditorCommand, Shortcut, Shortcuts};
@@ -38,7 +38,7 @@ use cosmic::iced::{
     Color, Event, Font, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment, font,
     keyboard, window,
 };
-use pothi_highlight::TokenKind;
+use pothi_highlight::{CodeHighlights, TokenKind};
 use pothi_keymap::Chord;
 use pothi_markdown::Embed;
 use std::collections::HashMap;
@@ -404,7 +404,14 @@ impl<'a, Message> LivePreview<'a, Message> {
                 look.caret,
             );
         }
-        draw_embeds(renderer, &laid.embeds, origin, look.syntax, frame.text_area);
+        draw_embeds(
+            renderer,
+            &laid.embeds,
+            origin,
+            look.syntax,
+            frame.text_color,
+            frame.text_area,
+        );
         if let Some(fold) = self.document.fold_at(index) {
             let line_end = self.document.line(index).len();
             draw_fold(renderer, fold, laid, line_end, origin, frame);
@@ -691,8 +698,13 @@ impl<'a, Message> LivePreview<'a, Message> {
             ends_table,
         };
         let text_height = row_height + row.bar_height(state.text_width);
-        let (embeds, height) =
-            embed_view::lay_out(&views, text_height, state.text_width, look.text_size);
+        let (embeds, height) = embed_view::lay_out(
+            &views,
+            text_height,
+            state.text_width,
+            look.text_size,
+            &|text, width| shape_note(text, look, width),
+        );
         state.lines[index] = Some(LaidOutLine {
             pieces,
             row: Some(row),
@@ -740,8 +752,13 @@ impl<'a, Message> LivePreview<'a, Message> {
         } else {
             paragraph.min_bounds().height.max(look.row_height())
         };
-        let (embeds, height) =
-            embed_view::lay_out(&views, text_height, state.text_width, look.text_size);
+        let (embeds, height) = embed_view::lay_out(
+            &views,
+            text_height,
+            state.text_width,
+            look.text_size,
+            &|text, width| shape_note(text, &look, width),
+        );
         state.lines[index] = Some(LaidOutLine {
             pieces: vec![TextPiece {
                 source: 0..self.document.line(index).len(),
@@ -2179,6 +2196,26 @@ fn heading_scale(level: u8) -> f32 {
     }
 }
 
+/// Shapes the text of an embedded note (D95) into one paragraph per line
+/// of it, `width` pixels wide, each as the editor shows a line away from
+/// the caret: syntax hidden, headings, lists, quotes and links styled.
+/// What the text itself embeds is not shown.
+fn shape_note(text: &str, look: &Look, width: f32) -> Vec<Paragraph> {
+    let lines: Vec<String> = note_lines(text).map(str::to_owned).collect();
+    let styling = style_lines(&lines, &mut CodeHighlights::default());
+    lines
+        .iter()
+        .zip(&styling.bytes)
+        .map(|(line, styles)| {
+            shape(
+                &DisplayLine::new(line, styles, LineView::Rendered),
+                look,
+                width,
+            )
+        })
+        .collect()
+}
+
 /// Shapes a display line into a paragraph `width` pixels wide.
 fn shape(display: &DisplayLine, look: &Look, width: f32) -> Paragraph {
     let spans: Vec<text::Span<'_, (), Font>> = display
@@ -2378,12 +2415,14 @@ fn caret_in_line(laid: &LaidOutLine, byte: usize, look: &Look) -> (Point, f32) {
 
 /// Draws a line's `embeds` under its text, the line's top-left corner at
 /// `origin`: images scaled to their laid-out size, notices in
-/// `notice_colour`, all clipped to `text_area`.
+/// `notice_colour`, an embedded note's lines in `text_colour` beside a
+/// bar in `notice_colour`, all clipped to `text_area`.
 fn draw_embeds(
     renderer: &mut cosmic::Renderer,
     embeds: &[LaidEmbed],
     origin: Point,
     notice_colour: Color,
+    text_colour: Color,
     text_area: Rectangle,
 ) {
     for embed in embeds {
@@ -2396,6 +2435,20 @@ fn draw_embeds(
             ),
             Shown::Notice(paragraph) => {
                 renderer.fill_paragraph(paragraph, area.position(), notice_colour, text_area);
+            }
+            Shown::Note(rows) => {
+                if let Some(bar) = Rectangle::new(
+                    area.position(),
+                    Size::new(embed_view::NOTE_BAR_WIDTH, area.height),
+                )
+                .intersection(&text_area)
+                {
+                    fill(renderer, bar, notice_colour);
+                }
+                for (top, paragraph) in rows {
+                    let corner = Point::new(area.x + embed_view::NOTE_INDENT, area.y + top);
+                    renderer.fill_paragraph(paragraph, corner, text_colour, text_area);
+                }
             }
         }
     }

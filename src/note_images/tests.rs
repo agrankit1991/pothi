@@ -55,6 +55,7 @@ fn shown(images: &NoteImages, document: &Document, from: &str, index: &Index) ->
         .map(|embed| match images.view(embed, Some(&from), index) {
             EmbedView::Image(picture) => format!("{}x{}", picture.width, picture.height),
             EmbedView::Notice(text) => text.replace(['\u{2068}', '\u{2069}'], ""),
+            EmbedView::Note(text) => format!("note: {text}"),
             EmbedView::Pending => "Pending".to_owned(),
         })
         .collect()
@@ -124,7 +125,8 @@ fn embeds_that_name_no_image_explain_themselves() {
     assert_eq!(
         shown(&images, &document, "a.md", &index),
         [
-            "Embedded notes aren't shown yet: b",
+            // A note is the embedded notes' to show (D95).
+            "Pending",
             "Not found in the vault: gone.png",
             "Pothi can't show this kind of file: doc.pdf",
             "Images from the web aren't loaded: https://example.org/x.png",

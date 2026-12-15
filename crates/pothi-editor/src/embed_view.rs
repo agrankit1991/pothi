@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! How images and embeds show in the editor (D55). The editor knows nothing
-//! of files: the app reads and decodes each embed's image and hands back an
-//! [`EmbedView`], and this module sizes and shapes what shows under the
-//! embed's line.
+//! of files: the app reads and decodes each embed's image, or reads the
+//! note an embed names (D95), and hands back an [`EmbedView`], and this
+//! module sizes and shapes what shows under the embed's line.
 
 use crate::widget::LINE_HEIGHT;
 use cosmic::iced::advanced::image;
 use cosmic::iced::advanced::text::{self, Paragraph as _};
 use cosmic::iced::{Pixels, Size, alignment};
+use std::sync::Arc;
 
 /// The paragraph type of libcosmic's renderer.
 type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
@@ -16,6 +17,13 @@ type Paragraph = <cosmic::Renderer as text::Renderer>::Paragraph;
 /// Space between a line's text and the embeds under it, and between two
 /// embeds, in pixels.
 pub(crate) const EMBED_GAP: f32 = 4.0;
+
+/// How far an embedded note's text is set in from the line's left, in
+/// pixels: room for the bar that marks it as another note's text.
+pub(crate) const NOTE_INDENT: f32 = 14.0;
+
+/// The width of the bar beside an embedded note's text, in pixels.
+pub(crate) const NOTE_BAR_WIDTH: f32 = 3.0;
 
 /// How one embed shows under its line, as the app decides it.
 #[derive(Debug, Clone)]
@@ -26,7 +34,12 @@ pub enum EmbedView {
     /// A line of dimmed text in the image's place, saying why it isn't
     /// shown (not found, outside the vault, too large...).
     Notice(String),
-    /// Nothing yet: the image is still being read. It takes no room.
+    /// The text of the note the embed names, or of the section it names
+    /// (D95), shown under the line as the editor shows a note away from
+    /// the caret, beside a bar. The app cuts a long one short.
+    Note(Arc<str>),
+    /// Nothing yet: the image or note is still being read. It takes no
+    /// room.
     Pending,
 }
 
@@ -52,6 +65,7 @@ pub(crate) enum EmbedKey {
         asked: Option<u32>,
     },
     Notice(String),
+    Note(Arc<str>),
     Pending,
 }
 
@@ -66,6 +80,7 @@ impl EmbedKey {
                 asked,
             },
             EmbedView::Notice(text) => Self::Notice(text.clone()),
+            EmbedView::Note(text) => Self::Note(Arc::clone(text)),
             EmbedView::Pending => Self::Pending,
         }
     }
@@ -87,17 +102,23 @@ pub(crate) enum Shown {
     Image(image::Handle),
     /// The notice's text, in the syntax colour.
     Notice(Paragraph),
+    /// An embedded note's lines, each with its top from the embed's own
+    /// top, set in by [`NOTE_INDENT`] beside a bar.
+    Note(Vec<(f32, Paragraph)>),
 }
 
 /// Lays out `views` (each with the width its embed asks for) under a line
 /// whose text takes `text_height`, in `room` pixels of width with text of
 /// `text_size`. Returns the embeds and the line's whole height. A pending
-/// embed takes no room.
+/// embed takes no room. `shape_note` shapes an embedded note's text into
+/// one paragraph per line of it, at the width it is given: the widget's,
+/// so an embedded note reads as the note around it does.
 pub(crate) fn lay_out(
     views: &[(EmbedView, Option<u32>)],
     text_height: f32,
     room: f32,
     text_size: f32,
+    shape_note: &dyn Fn(&str, f32) -> Vec<Paragraph>,
 ) -> (Vec<LaidEmbed>, f32) {
     let mut bottom = text_height;
     let mut laid = Vec::new();
@@ -110,6 +131,18 @@ pub(crate) fn lay_out(
             EmbedView::Notice(text) => {
                 let paragraph = shape_notice(text, text_size, room);
                 (paragraph.min_bounds(), Shown::Notice(paragraph))
+            }
+            EmbedView::Note(text) => {
+                let mut height = 0.0;
+                let rows = shape_note(text, (room - NOTE_INDENT).max(1.0))
+                    .into_iter()
+                    .map(|paragraph| {
+                        let top = height;
+                        height += paragraph.min_bounds().height;
+                        (top, paragraph)
+                    })
+                    .collect();
+                (Size::new(room, height), Shown::Note(rows))
             }
             EmbedView::Pending => continue,
         };

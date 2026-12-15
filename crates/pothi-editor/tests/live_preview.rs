@@ -1682,6 +1682,63 @@ fn an_image_shows_under_its_line_and_a_click_on_it_lands_on_that_line() {
 }
 
 #[test]
+fn an_embedded_note_shows_under_its_line_and_is_drawn() {
+    // Line 1 renders away from the caret: only the embedded note, three
+    // lines of it from y = 40. A click on it lands on its own line, as on
+    // an image, and the line after it starts under the three lines.
+    let document = Document::new("start\n![[guide]]\nafter");
+    let note = EmbedView::Note(std::sync::Arc::from(
+        "# Guide\n- [ ] a task\n> [!tip] a callout",
+    ));
+    let mut ui = editor_showing(&document, &note);
+    ui.point_at(Point::new(700.0, 90.0));
+    ui.simulate(simulator::click());
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [moved_to(1, 10, false)]
+    );
+    // With no embed there, the same point is below the note's last line.
+    let mut ui = editor_showing(&document, &EmbedView::Pending);
+    ui.point_at(Point::new(700.0, 90.0));
+    ui.simulate(simulator::click());
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [moved_to(2, 5, false)]
+    );
+
+    // Its text and its bar are drawn: the picture differs from the one
+    // with nothing embedded.
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live_preview");
+    let path = directory.join("no-embedded-note");
+    if let Ok(entries) = std::fs::read_dir(&directory) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("no-embedded-note")
+            {
+                std::fs::remove_file(entry.path()).expect("stale snapshot removable");
+            }
+        }
+    }
+    assert!(
+        editor_showing(&document, &EmbedView::Pending)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(&path)
+            .expect("the snapshot is written")
+    );
+    assert!(
+        !editor_showing(&document, &note)
+            .snapshot(&cosmic::Theme::dark())
+            .expect("the editor renders")
+            .matches_image(&path)
+            .expect("the snapshot is compared"),
+        "an embedded note leaves its mark on the picture"
+    );
+}
+
+#[test]
 fn a_shown_image_is_drawn_and_a_pending_one_is_not() {
     let document = Document::new("start\n![[a.png]]");
     let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("live_preview");

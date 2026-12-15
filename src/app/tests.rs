@@ -6514,6 +6514,52 @@ fn a_template_picked_goes_into_the_open_note_with_its_values() {
     assert!(bare.switcher.is_none());
 }
 
+#[test]
+fn a_note_embedded_in_the_open_note_shows_its_text_and_follows_its_file() {
+    let folder = notes();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "# Old\nabout\n\n## Next\nto do\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.path().join("plan.md"),
+        "![[old]]\n![[old#Next]]\n![[old#Gone]]\n",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    let shown = |pothi: &Pothi| -> Vec<String> {
+        pothi
+            .session
+            .document()
+            .embeds()
+            .map(
+                |embed| match pothi.embeds.view(embed, pothi.session.note(), &pothi.index) {
+                    Some(pothi_editor::EmbedView::Note(text)) => text.to_string(),
+                    other => format!("{other:?}"),
+                },
+            )
+            .collect()
+    };
+    assert_eq!(
+        shown(&pothi)[..2],
+        ["# Old\nabout\n\n## Next\nto do", "## Next\nto do"]
+    );
+    assert!(shown(&pothi)[2].contains("No heading"));
+    // The embedded note changed by another program shows its new text.
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "# Old\nabout\n\n## Next\ndone\n",
+    )
+    .unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    assert_eq!(shown(&pothi)[1], "## Next\ndone");
+    // A closed vault forgets what it read.
+    pothi.forget_vault();
+    assert!(shown(&pothi).iter().all(|view| view == "None"));
+}
+
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {
     vault_search(pothi, VaultSearchEvent::Replace(event));
 }

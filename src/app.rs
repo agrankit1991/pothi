@@ -34,6 +34,7 @@ use crate::main_menu::{self, MenuState};
 use crate::menu_entry::{EntryState, MenuEntry};
 use crate::menu_shortcuts;
 use crate::navigation_history::Direction;
+use crate::note_embeds::{EmbedTicket, NoteEmbeds};
 use crate::note_images::{self, ImageTicket, NoteImages, Unshown};
 use crate::note_lookup::Scope;
 use crate::note_outline::NoteOutline;
@@ -300,6 +301,8 @@ pub(crate) struct Pothi {
     indexing: SingleFlight,
     /// The open note's images, read so far (D55).
     images: NoteImages,
+    /// The notes the open note embeds, read so far (D95).
+    embeds: NoteEmbeds,
     /// The quick switcher, while it shows.
     switcher: Option<QuickSwitcher>,
     /// The notes offered while a link is typed in the open note.
@@ -729,6 +732,9 @@ pub(crate) enum Message {
     /// An image the open note embeds was read, or why it shows a notice
     /// (D55).
     ImageRead(VaultPath, ImageTicket, Result<EmbedImage, Unshown>),
+    /// A note the open note embeds was read; `None` when it could not be
+    /// (D95).
+    EmbedRead(VaultPath, EmbedTicket, Option<String>),
     /// The user followed the link at this position in the open note.
     Follow(Position),
     /// The user picked a note in a list (the Context panel's backlinks) to
@@ -833,6 +839,7 @@ impl cosmic::Application for Pothi {
             index: Arc::default(),
             indexing: SingleFlight::default(),
             images: NoteImages::default(),
+            embeds: NoteEmbeds::default(),
             switcher: None,
             links: LinkSuggestions::default(),
             search: NoteSearch::default(),
@@ -1177,7 +1184,12 @@ impl cosmic::Application for Pothi {
     fn view(&self) -> Element<'_, Message> {
         let editor = live_preview(self.session.document())
             .id(EDITOR.clone())
-            .embeds(|embed| self.images.view(embed, self.session.note(), &self.index))
+            .embeds(|embed| {
+                let from = self.session.note();
+                self.embeds
+                    .view(embed, from, &self.index)
+                    .unwrap_or_else(|| self.images.view(embed, from, &self.index))
+            })
             .on_action(Message::Edit)
             .on_follow(Message::Follow)
             .suggestions(
@@ -1263,7 +1275,7 @@ impl cosmic::Application for Pothi {
         // Any message may add, resolve or drop an embed (an edit, another
         // note, a new index), so the open note's images are checked after
         // each one (D55).
-        Task::batch([handled, preview, self.read_images()])
+        Task::batch([handled, preview, self.read_images(), self.read_embeds()])
     }
 }
 
@@ -1365,6 +1377,7 @@ impl Pothi {
                 self.images.read(path, ticket, read);
                 None
             }
+            Message::EmbedRead(path, ticket, text) => return self.embed_read(&path, ticket, text),
         };
         self.finish(effect)
     }
@@ -1510,6 +1523,7 @@ impl Pothi {
     /// after another program changed the vault's files.
     fn files_changed(&mut self) -> Task<Message> {
         let scan = self.rescan();
+        self.embeds.files_changed();
         let effect = self.session.files_changed();
         Task::batch([scan, self.finish(effect), self.search_vault_again()])
     }
@@ -1528,6 +1542,37 @@ impl Pothi {
             in_background(move || {
                 let read = note_images::read_image(&vault, &path);
                 Message::ImageRead(path, ticket, read)
+            })
+        }))
+    }
+
+    /// Takes in a read of a note the open note embeds (D95); what its
+    /// embeds show follows when the embeds are next brought in line.
+    fn embed_read(
+        &mut self,
+        path: &VaultPath,
+        ticket: EmbedTicket,
+        text: Option<String>,
+    ) -> Task<Message> {
+        self.embeds.read(path, ticket, text);
+        Task::none()
+    }
+
+    /// Starts reading the notes the open note embeds that are not read
+    /// yet, or changed since (D95), a few at a time, each off the UI
+    /// thread; what each holds arrives as [`Message::EmbedRead`].
+    fn read_embeds(&mut self) -> Task<Message> {
+        let Some(vault) = &self.vault else {
+            return Task::none();
+        };
+        let started =
+            self.embeds
+                .start_reading(self.session.document(), self.session.note(), &self.index);
+        Task::batch(started.into_iter().map(|(path, ticket)| {
+            let vault = vault.clone();
+            in_background(move || {
+                let text = vault.read(&path).ok().map(|read| read.text);
+                Message::EmbedRead(path, ticket, text)
             })
         }))
     }
@@ -1838,6 +1883,7 @@ impl Pothi {
         self.links = LinkSuggestions::default();
         self.history.forget();
         self.images.forget();
+        self.embeds.forget();
         self.outline = NoteOutline::default();
         self.reveal = None;
         self.import.abandon();

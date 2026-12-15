@@ -39,6 +39,7 @@ mod main_menu;
 mod menu_entry;
 mod menu_shortcuts;
 mod navigation_history;
+mod note_embeds;
 mod note_folds;
 mod note_images;
 mod note_lookup;

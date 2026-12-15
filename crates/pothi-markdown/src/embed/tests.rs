@@ -37,8 +37,31 @@ fn embeds(text: &str) -> Vec<Option<Embed>> {
 fn in_vault(target: &str, width: Option<u32>) -> Embed {
     Embed {
         source: EmbedSource::Vault(target.to_owned()),
+        heading: None,
         width,
     }
+}
+
+#[test]
+fn an_embed_keeps_the_heading_it_names() {
+    assert_eq!(
+        embeds("![[Plan#Next steps]] ![[Plan#Goals|300]] ![a](Plan.md#Later) ![[Plan#]]"),
+        [
+            Some(Embed {
+                heading: Some("Next steps".to_owned()),
+                ..in_vault("Plan", None)
+            }),
+            Some(Embed {
+                heading: Some("Goals".to_owned()),
+                ..in_vault("Plan", Some(300))
+            }),
+            Some(Embed {
+                heading: Some("Later".to_owned()),
+                ..in_vault("Plan.md", None)
+            }),
+            Some(in_vault("Plan", None)),
+        ]
+    );
 }
 
 #[test]
@@ -63,7 +86,12 @@ fn markdown_images_are_decoded_and_take_a_width_after_their_alt_text() {
         [
             Some(in_vault("pics/My Shot.png", None)),
             Some(in_vault("pics/My Shot.png", Some(250))),
-            Some(in_vault("Shot.png", None)),
+            // What follows a `#` is kept as the heading named (D95); an
+            // image has none to show and passes it over.
+            Some(Embed {
+                heading: Some("part".to_owned()),
+                ..in_vault("Shot.png", None)
+            }),
         ]
     );
 }
@@ -75,10 +103,12 @@ fn an_address_outside_the_vault_is_named_and_never_a_file() {
         [
             Some(Embed {
                 source: EmbedSource::Outside("https://example.com/logo.png".to_owned()),
+                heading: None,
                 width: Some(80),
             }),
             Some(Embed {
                 source: EmbedSource::Outside("file:///etc/hostname".to_owned()),
+                heading: None,
                 width: None,
             }),
         ]
@@ -96,6 +126,7 @@ fn embeds_that_name_no_file_make_nothing() {
         embed(LinkType::Autolink, "https://example.com/a.png", ""),
         Some(Embed {
             source: EmbedSource::Outside("https://example.com/a.png".to_owned()),
+            heading: None,
             width: None,
         })
     );

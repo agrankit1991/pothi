@@ -150,6 +150,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.snapshot(&cosmic::Theme::dark())?
             .matches_image(directory.join(name))?;
     }
+    // A note embedded whole and by one of its sections (D95).
+    {
+        let document = Document::new(
+            "# Plan\n\nThe guide, in full:\n\n![[guide]]\n\nAnd only its setup:\n\n![[guide#Setup]]\n\nText after.\n",
+        );
+        let whole: std::sync::Arc<str> = std::sync::Arc::from(
+            "# Guide\nAn *introduction* with a [[link]].\n\n## Setup\n- install it\n- [ ] try it\n\n> [!tip] Read on\n> There is more.",
+        );
+        let section: std::sync::Arc<str> =
+            std::sync::Arc::from("## Setup\n- install it\n- [ ] try it");
+        let element: Element<'_, Action> = live_preview(&document)
+            .embeds(|embed| {
+                pothi_editor::EmbedView::Note(if embed.heading.is_some() {
+                    section.clone()
+                } else {
+                    whole.clone()
+                })
+            })
+            .into();
+        let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 640.0), element);
+        ui.snapshot(&cosmic::Theme::dark())?
+            .matches_image(directory.join("note-embeds"))?;
+    }
     for entry in std::fs::read_dir(&directory)? {
         println!("{}", entry?.path().canonicalize()?.display());
     }

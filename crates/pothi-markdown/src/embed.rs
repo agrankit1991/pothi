@@ -14,6 +14,10 @@ use pulldown_cmark::LinkType;
 pub struct Embed {
     /// What the embed names.
     pub source: EmbedSource,
+    /// The heading the embed names after its file (`![[Note#Heading]]`),
+    /// as written: the part of a note to show (D95). `None` for the
+    /// whole file, and for an address outside the vault.
+    pub heading: Option<String>,
     /// The width in pixels the embed asks for (`|300` or `|300x200`, as in
     /// Obsidian, which keeps the image's proportions); `None` for the
     /// image's own width.
@@ -40,22 +44,25 @@ pub enum EmbedSource {
 /// UTF-8.
 #[must_use]
 pub fn embed(link_type: LinkType, destination: &str, label: &str) -> Option<Embed> {
-    let source = match link_type {
+    let outside = || (EmbedSource::Outside(destination.to_owned()), None);
+    let (source, heading) = match link_type {
         LinkType::Email => return None,
         LinkType::WikiLink { .. } => vault_source(link_type, destination)?,
-        LinkType::Autolink => EmbedSource::Outside(destination.to_owned()),
-        _ if has_scheme(destination) => EmbedSource::Outside(destination.to_owned()),
+        LinkType::Autolink => outside(),
+        _ if has_scheme(destination) => outside(),
         _ => vault_source(link_type, destination)?,
     };
     Some(Embed {
         source,
+        heading,
         width: width(label),
     })
 }
 
-fn vault_source(link_type: LinkType, destination: &str) -> Option<EmbedSource> {
-    let (target, _) = target_and_heading(link_type, destination)?;
-    (!target.is_empty()).then_some(EmbedSource::Vault(target))
+/// The file in the vault `destination` names, with the heading after it.
+fn vault_source(link_type: LinkType, destination: &str) -> Option<(EmbedSource, Option<String>)> {
+    let (target, heading) = target_and_heading(link_type, destination)?;
+    (!target.is_empty()).then_some((EmbedSource::Vault(target), heading))
 }
 
 /// The width a label asks for: its last `|`-separated part, when that is a

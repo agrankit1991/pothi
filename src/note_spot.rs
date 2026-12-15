@@ -85,7 +85,7 @@ fn heading_line(document: &Document, name: &str) -> Option<usize> {
 
 /// A heading's name as links compare it: in lower case, its words one
 /// blank apart.
-fn compared(name: &str) -> String {
+pub(crate) fn compared(name: &str) -> String {
     name.split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>()

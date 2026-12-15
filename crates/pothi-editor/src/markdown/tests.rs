@@ -98,6 +98,7 @@ fn an_image_hides_all_of_its_syntax_and_is_kept_with_its_line() {
     assert_eq!(lines.len(), 4);
     let in_vault = |target: &str, width| Embed {
         source: pothi_markdown::EmbedSource::Vault(target.to_owned()),
+        heading: None,
         width,
     };
     assert_eq!(styling.embeds[0], []);
@@ -109,6 +110,7 @@ fn an_image_hides_all_of_its_syntax_and_is_kept_with_its_line() {
         styling.embeds[3],
         [Embed {
             source: pothi_markdown::EmbedSource::Outside("https://x.org/c.png".to_owned()),
+            heading: None,
             width: None,
         }]
     );
