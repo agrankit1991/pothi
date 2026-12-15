@@ -60,9 +60,11 @@ const KEEP_BEYOND_VIEW: usize = 200;
 /// How many lines to measure downwards when bringing the caret into view;
 /// past this, measuring runs upwards from the caret.
 const MAX_WALK: usize = 400;
-/// How tall the mark is that shows how far a wide table is scrolled
-/// sideways, in pixels (D71).
-const SCROLL_MARK_HEIGHT: f32 = 3.0;
+/// How tall the strip under a table wider than the view is, which holds
+/// the table's scroll bar, in pixels (D71).
+const SCROLL_BAR_HEIGHT: f32 = 10.0;
+/// How tall the scroll bar's thumb is within its strip.
+const SCROLL_THUMB_HEIGHT: f32 = 6.0;
 
 /// Rows scrolled per wheel step.
 const WHEEL_ROWS: f32 = 3.0;
@@ -626,7 +628,7 @@ impl<'a, Message> LivePreview<'a, Message> {
                 }
             })
             .collect();
-        let text_height = if row.kind == RowKind::Rule {
+        let row_height = if row.kind == RowKind::Rule {
             0.0
         } else {
             let tallest = pieces
@@ -635,18 +637,20 @@ impl<'a, Message> LivePreview<'a, Message> {
                 .fold(look.row_height(), f32::max);
             top + tallest + look.cell_pad_y() + spacing.rule
         };
+        let row = GridRow {
+            grid,
+            kind: row.kind,
+            height: row_height,
+            table: row.table,
+            scroll,
+            ends_table,
+        };
+        let text_height = row_height + row.bar_height(state.text_width);
         let (embeds, height) =
             embed_view::lay_out(&views, text_height, state.text_width, look.text_size);
         state.lines[index] = Some(LaidOutLine {
             pieces,
-            row: Some(GridRow {
-                grid,
-                kind: row.kind,
-                height: text_height,
-                table: row.table,
-                scroll,
-                ends_table,
-            }),
+            row: Some(row),
             text_height,
             embed_keys,
             embeds,
@@ -1156,6 +1160,12 @@ impl<'a, Message> LivePreview<'a, Message> {
             shell.capture_event();
             return;
         }
+        if self.grab_scroll_bar(state, point - (origin - Point::ORIGIN)) {
+            state.is_dragging = false;
+            shell.request_redraw();
+            shell.capture_event();
+            return;
+        }
         let (index, local) = self.line_at(state, point - (origin - Point::ORIGIN));
         if self.on_action.is_some()
             && click.kind() == mouse::click::Kind::Single
@@ -1188,6 +1198,42 @@ impl<'a, Message> LivePreview<'a, Message> {
             self.publish(shell, action);
         }
         shell.capture_event();
+    }
+
+    /// Takes hold of the scroll bar of a wide table under `point`, given
+    /// relative to the text area's corner (D71), and tells whether one is
+    /// there. A press on the thumb holds it where it was pressed; a press
+    /// beside it brings the thumb's middle under the pointer.
+    fn grab_scroll_bar(&self, state: &mut State, point: Point) -> bool {
+        let Some((table, scroll)) = scroll_bar_under(state, self.document, point) else {
+            return false;
+        };
+        let Some(kept) = state.grids.get(&table) else {
+            return false;
+        };
+        let (left, width) = kept.grid.thumb(scroll, state.text_width);
+        let grab = if (left..=left + width).contains(&point.x) {
+            point.x - left
+        } else {
+            width / 2.0
+        };
+        state.bar_drag = Some(BarDrag { table, grab });
+        self.drag_scroll_bar(state, point.x);
+        true
+    }
+
+    /// Scrolls the table whose scroll bar the pointer holds, the pointer
+    /// `x` pixels from the text area's left edge.
+    fn drag_scroll_bar(&self, state: &mut State, x: f32) {
+        let Some(drag) = state.bar_drag else { return };
+        let Some(kept) = state.grids.get(&drag.table) else {
+            return;
+        };
+        let scroll = kept
+            .grid
+            .scrolled_with_thumb_at(x - drag.grab, state.text_width);
+        state.table_scrolls.insert(drag.table, scroll);
+        self.lay_out_visible(state);
     }
 
     /// The line of the heading whose fold arrow is under `point`, given
@@ -1459,6 +1505,11 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     self.on_right_press(state, point, origin, shell);
                 }
             }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.bar_drag.is_some() => {
+                self.drag_scroll_bar(state, position.x - origin.x);
+                shell.request_redraw();
+                shell.capture_event();
+            }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.is_dragging => {
                 let position = self.position_at(state, *position - (origin - Point::ORIGIN));
                 self.publish(
@@ -1471,6 +1522,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.is_dragging = false;
+                state.bar_drag = None;
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let pointer = cursor
@@ -1644,6 +1696,10 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         if self.fold_arrow_under(state, in_text).is_some() {
             return mouse::Interaction::Pointer;
         }
+        // A scroll bar is no text: the plain pointer shows over it.
+        if state.bar_drag.is_some() || scroll_bar_under(state, self.document, in_text).is_some() {
+            return mouse::Interaction::default();
+        }
         let under = laid_line_at(state, self.document, in_text);
         let over_link = under
             .and_then(|(index, local)| self.followable_link(state, index, local))
@@ -1716,6 +1772,8 @@ struct State {
     suggestions: ListState,
     /// Where a link dragged over the editor would land (D45).
     drop_target: Option<Position>,
+    /// The scroll bar of a wide table the pointer drags, while it does.
+    bar_drag: Option<BarDrag>,
 }
 
 impl State {
@@ -1830,9 +1888,31 @@ struct GridRow {
     /// How far the grid is scrolled sideways: the row's pieces sit that
     /// far left of where the grid places them.
     scroll: f32,
-    /// Whether the row is the table's last, which draws the mark of how
-    /// far a wide grid is scrolled.
+    /// Whether the row is the table's last, under which a grid wider
+    /// than the view has its scroll bar.
     ends_table: bool,
+}
+
+impl GridRow {
+    /// How tall the strip under the row is in a view `view` pixels wide:
+    /// the scroll bar's, under the last row of a grid wider than the
+    /// view, and nothing elsewhere.
+    fn bar_height(&self, view: f32) -> f32 {
+        if self.ends_table && self.grid.reach(view) > 0.0 {
+            SCROLL_BAR_HEIGHT
+        } else {
+            0.0
+        }
+    }
+}
+
+/// A table's scroll bar held by the pointer (D71).
+#[derive(Debug, Clone, Copy)]
+struct BarDrag {
+    /// The table's number among the note's tables.
+    table: usize,
+    /// How far into the thumb the pointer holds it, in pixels.
+    grab: f32,
 }
 
 /// A line shaped for drawing.
@@ -2122,6 +2202,17 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
     Position::new(index, piece.source_at(shown))
 }
 
+/// The scroll bar of a wide table under `point`, given relative to the
+/// text area's corner (D71): the table's number and how far it is
+/// scrolled. The bar is the strip under the table's last row. The press
+/// handler and the pointer's shape both ask this.
+fn scroll_bar_under(state: &State, document: &Document, point: Point) -> Option<(usize, f32)> {
+    let (index, local) = laid_line_at(state, document, point)?;
+    let row = state.lines[index].as_ref()?.row.as_ref()?;
+    let strip = row.height..row.height + row.bar_height(state.text_width);
+    strip.contains(&local.y).then_some((row.table, row.scroll))
+}
+
 /// Scrolls the grid that the laid-out line of the caret `head` is a row
 /// of sideways (D71), as little as brings the caret's cell into view.
 /// Its other rows follow when they are next laid out.
@@ -2390,9 +2481,8 @@ fn draw_text_lines(
 /// Draws the part of a table's grid that the row `row` holds, the row's
 /// top-left corner at `origin` in a view `view` pixels wide (D71): the
 /// rules beside each cell and under the row, and for the header its shade
-/// and the rule over it. Under the last row of a grid wider than the view
-/// a mark shows which part of it is in view. The `|---|` row draws
-/// nothing.
+/// and the rule over it; the `|---|` row has none of these. Under the
+/// last row of a grid wider than the view goes the grid's scroll bar.
 fn draw_grid_row(
     renderer: &mut cosmic::Renderer,
     row: &GridRow,
@@ -2400,9 +2490,6 @@ fn draw_grid_row(
     view: f32,
     look: &Look,
 ) {
-    if row.kind == RowKind::Rule {
-        return;
-    }
     let rule = look.table_spacing().rule;
     let width = row.grid.width();
     let height = row.height;
@@ -2416,30 +2503,35 @@ fn draw_grid_row(
             look.table_rule,
         );
     }
-    for left in row.grid.rules() {
-        let beside = Rectangle::new(
-            Point::new(corner.x + left, corner.y),
-            Size::new(rule, height),
+    if row.kind != RowKind::Rule {
+        for left in row.grid.rules() {
+            let beside = Rectangle::new(
+                Point::new(corner.x + left, corner.y),
+                Size::new(rule, height),
+            );
+            fill(renderer, beside, look.table_rule);
+        }
+        let under = Rectangle::new(
+            Point::new(corner.x, corner.y + height - rule),
+            Size::new(width, rule),
         );
-        fill(renderer, beside, look.table_rule);
+        fill(renderer, under, look.table_rule);
     }
-    let under = Rectangle::new(
-        Point::new(corner.x, corner.y + height - rule),
-        Size::new(width, rule),
-    );
-    fill(renderer, under, look.table_rule);
-    if row.ends_table && row.grid.reach(view) > 0.0 {
-        // As a scroll bar's thumb: as much of the view's width as the
-        // view shows of the grid, as far along as the grid is scrolled.
-        let share = view / width;
-        let mark = Rectangle::new(
-            Point::new(
-                origin.x + row.scroll * share,
-                origin.y + height - rule - SCROLL_MARK_HEIGHT,
-            ),
-            Size::new(view * share, SCROLL_MARK_HEIGHT),
+    let strip = row.bar_height(view);
+    if strip > 0.0 {
+        let (left, thumb_width) = row.grid.thumb(row.scroll, view);
+        let top = origin.y + height + (strip - SCROLL_THUMB_HEIGHT) / 2.0;
+        let track = Rectangle::new(
+            Point::new(origin.x, top),
+            Size::new(view, SCROLL_THUMB_HEIGHT),
         );
-        fill(renderer, mark, look.syntax);
+        let thumb = Rectangle::new(
+            Point::new(origin.x + left, top),
+            Size::new(thumb_width, SCROLL_THUMB_HEIGHT),
+        );
+        let round = (SCROLL_THUMB_HEIGHT / 2.0).into();
+        fill_rounded(renderer, track, look.code_background, round);
+        fill_rounded(renderer, thumb, look.syntax, round);
     }
 }
 

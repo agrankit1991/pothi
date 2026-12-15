@@ -118,6 +118,23 @@ impl Grid {
         shown.clamp(0.0, self.reach(view))
     }
 
+    /// The thumb of the scroll bar of the grid scrolled `scroll` pixels
+    /// sideways in a view `view` pixels wide: where it starts in the view
+    /// and how wide it is. It takes as much of the view's width as the
+    /// view shows of the grid.
+    pub(crate) fn thumb(&self, scroll: f32, view: f32) -> (f32, f32) {
+        let share = view / self.width().max(view);
+        (scroll * share, view * share)
+    }
+
+    /// How far the grid is scrolled sideways when the thumb of its scroll
+    /// bar starts `left` pixels into a view `view` pixels wide: what
+    /// dragging the thumb there asks for, kept within the grid's reach.
+    pub(crate) fn scrolled_with_thumb_at(&self, left: f32, view: f32) -> f32 {
+        let scroll = left * self.width().max(view) / view.max(1.0);
+        scroll.clamp(0.0, self.reach(view))
+    }
+
     /// The left edge of every rule: one before each column and one after
     /// the last.
     pub(crate) fn rules(&self) -> impl Iterator<Item = f32> + '_ {

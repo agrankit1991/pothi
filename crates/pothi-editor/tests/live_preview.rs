@@ -2137,6 +2137,58 @@ fn a_wide_table_scrolls_sideways_under_the_pointer() {
 }
 
 #[test]
+fn a_wide_tables_scroll_bar_is_dragged_and_clicked() {
+    let mut window = Window::new(wide_table());
+    let [_, body, _] = grid_rows(2);
+    let over_table = Point::new(400.0, body);
+    let at_start = clicked_in(&mut window, over_table);
+    // The bar is the strip under the table's last row, 17 pixels under
+    // the middle of that row.
+    let bar = body + 22.0;
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let moved = |x: f32| {
+        Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(x, bar),
+        })
+    };
+
+    // A press on the thumb moves no caret, and the thumb follows the
+    // pointer while it is held.
+    let grabbed = Point::new(40.0, bar);
+    assert_eq!(window.events(grabbed, [press.clone()]), []);
+    assert_eq!(window.events(Point::new(140.0, bar), [moved(140.0)]), []);
+    let dragged = clicked_at_rest(&mut window, over_table, &release);
+    assert!(
+        dragged.byte > at_start.byte,
+        "{at_start:?} then {dragged:?}"
+    );
+    // Let go, the pointer moves without the table.
+    window.events(Point::new(300.0, bar), [moved(300.0)]);
+    assert_eq!(clicked_in(&mut window, over_table), dragged);
+
+    // Dragged back past the bar's start, the table is at its first column.
+    window.events(Point::new(140.0, bar), [press.clone()]);
+    window.events(Point::new(-200.0, bar), [moved(-200.0)]);
+    assert_eq!(clicked_at_rest(&mut window, over_table, &release), at_start);
+
+    // A press beside the thumb brings the thumb there: at the bar's end,
+    // the table's last column.
+    assert_eq!(window.events(Point::new(780.0, bar), [press]), []);
+    window.events(Point::new(780.0, bar), [release]);
+    let at_end = clicked_in(&mut window, Point::new(770.0, body));
+    let last_cell = window.document.line(4).rfind("c23").expect("the last cell");
+    assert!(at_end.byte >= last_cell, "{at_end:?}");
+}
+
+/// Lets go of the mouse button in `window`, then tells where a click at
+/// `point` puts the caret.
+fn clicked_at_rest(window: &mut Window, point: Point, release: &Event) -> Position {
+    window.events(point, [release.clone()]);
+    clicked_in(window, point)
+}
+
+#[test]
 fn a_table_that_fits_does_not_scroll_sideways() {
     let mut window = Window::new(Document::new(TABLE));
     let [_, body, _] = grid_rows(2);

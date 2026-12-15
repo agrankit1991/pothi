@@ -124,3 +124,33 @@ fn a_cell_wider_than_the_view_shows_the_part_around_the_caret() {
     assert_eq!(grid.scrolled_to_show(200.0, 229.0, 100.0), 196.0);
     assert_eq!(grid.scrolled_to_show(200.0, 150.0, 100.0), 150.0);
 }
+
+#[test]
+fn a_scroll_bars_thumb_shows_the_part_of_the_grid_in_view() {
+    // 153 pixels of grid in a view of 60.
+    let grid = Grid::new(&[50.0; 8], 60.0, SPACING);
+    let share = 60.0 / 153.0;
+    assert_eq!(grid.thumb(0.0, 60.0), (0.0, 60.0 * share));
+    // Scrolled as far as it goes, the thumb ends with the view.
+    let (left, width) = grid.thumb(93.0, 60.0);
+    assert!((left + width - 60.0).abs() < 0.001, "{left} + {width}");
+    // A grid that fits has a thumb as wide as the view.
+    let fits = Grid::new(&[30.0, 50.0], 400.0, SPACING);
+    assert_eq!(fits.thumb(0.0, 400.0), (0.0, 400.0));
+}
+
+#[test]
+fn a_thumb_dragged_along_scrolls_the_grid_within_its_reach() {
+    let grid = Grid::new(&[50.0; 8], 60.0, SPACING);
+    assert_eq!(grid.scrolled_with_thumb_at(0.0, 60.0), 0.0);
+    // Where the thumb is, is where the grid is scrolled to.
+    let (left, _) = grid.thumb(40.0, 60.0);
+    assert!((grid.scrolled_with_thumb_at(left, 60.0) - 40.0).abs() < 0.001);
+    // Dragged past either end, the grid stops at its own.
+    assert_eq!(grid.scrolled_with_thumb_at(-30.0, 60.0), 0.0);
+    assert_eq!(grid.scrolled_with_thumb_at(500.0, 60.0), 93.0);
+    assert_eq!(
+        Grid::new(&[30.0], 400.0, SPACING).scrolled_with_thumb_at(90.0, 400.0),
+        0.0
+    );
+}
