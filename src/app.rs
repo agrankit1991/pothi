@@ -822,7 +822,10 @@ impl cosmic::Application for Pothi {
             .class(cosmic::style::iced::Scrollable::Minimal)
             .height(Length::Fill);
         let header = self.tree_header(vault).map(cosmic::Action::App);
+        // libcosmic shrinks the bar's place to its content, where a name
+        // that fills its row would have no width: the tree sets its own.
         let tree = widget::container(cosmic::iced::widget::column![header, scroll])
+            .width(TREE_WIDTH)
             .height(Length::Fill)
             .class(cosmic::theme::Container::custom(nav_bar::nav_bar_style));
         let mut tree = widget::mouse_area(tree);
@@ -3250,6 +3253,10 @@ const CONTEXT_PANEL_ICON: &[u8] = include_bytes!("../resources/icons/context-pan
 /// arrows closing on a line. Pothi's own, since the COSMIC icon theme has
 /// no such icon; marked symbolic so it takes the theme's colours.
 const COLLAPSE_ALL_ICON: &[u8] = include_bytes!("../resources/icons/collapse-all-symbolic.svg");
+
+/// How wide the file tree is, in pixels: libcosmic's navigation bar at
+/// its widest.
+const TREE_WIDTH: f32 = 280.0;
 
 /// How wide and tall the mark before a file tree row's name is, in pixels.
 const MARK_SIZE: u16 = 16;

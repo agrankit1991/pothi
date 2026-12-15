@@ -1883,6 +1883,20 @@ fn an_empty_vault_says_how_to_start() {
 }
 
 #[test]
+fn the_file_tree_keeps_its_width_inside_the_window() {
+    use cosmic::ApplicationExt as _;
+    let folder = notes();
+    let pothi = start(Some(folder.path().to_path_buf()));
+    // libcosmic lays the tree out in a container that shrinks to its
+    // content, where a widget that fills its row has no width of its own.
+    let mut ui = simulator(pothi.view_main());
+    let row = text_at(&mut ui, "plan").expect("the row shows in the window");
+    assert!(row.width > 150.0, "{row:?}");
+    let name = text_at(&mut ui, &vault_name(folder.path())).expect("the vault's name shows");
+    assert!(name.width > 100.0, "{name:?}");
+}
+
+#[test]
 fn a_click_on_a_row_opens_its_note_or_its_folder() {
     let folder = notes();
     let mut pothi = start(Some(folder.path().to_path_buf()));
