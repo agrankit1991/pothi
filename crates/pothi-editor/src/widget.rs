@@ -14,7 +14,8 @@ use crate::document::{Action, Document, DocumentId, Fold, Motion, Position};
 use crate::embed_view::{self, EmbedKey, EmbedView, LaidEmbed, Shown};
 use crate::mark::{self, Mark};
 use crate::markdown::{
-    CellAlignment, CodeLine, ListMarker, RowKind, Table, TablePart, TableRow, TaskBox, TextStyle,
+    Callout, CellAlignment, CodeLine, ListMarker, RowKind, Table, TablePart, TableRow, TaskBox,
+    TextStyle,
 };
 use crate::reveal::Reveal;
 use crate::shortcuts::{CommandStep, EditorCommand, Shortcut, Shortcuts};
@@ -2046,6 +2047,22 @@ struct Look {
     table_rule: Color,
 }
 
+impl Look {
+    /// The colour of a callout's bar and kind word (D90), from the
+    /// colours highlighted code already takes from the theme; `None` for
+    /// text of no callout and for a callout of a kind without a colour
+    /// of its own, which read as a plain quote does.
+    fn callout(&self, callout: Callout) -> Option<Color> {
+        match callout {
+            Callout::None | Callout::Other => None,
+            Callout::Info => Some(self.link),
+            Callout::Success => Some(self.code.inserted),
+            Callout::Warning => Some(self.code.number),
+            Callout::Danger => Some(self.code.deleted),
+        }
+    }
+}
+
 /// The colour of each kind of highlighted code, from the COSMIC palette's
 /// accent colours (D50): the dark theme's are light and the light theme's
 /// dark, so code reads in both and follows the user's theme.
@@ -2204,9 +2221,12 @@ fn span_for<'a>(text: &'a str, style: TextStyle, look: &Look) -> text::Span<'a, 
     if style.heading > 0 {
         span = span.size(look.size_of(style));
     }
-    if style.markup
+    if let Some(colour) = look.callout(style.callout) {
+        span = span.color(colour);
+    } else if style.markup
         || style.fence_info
         || style.task_done
+        || style.quote_marker
         || style.table == TablePart::Rule
         || style.list_marker != ListMarker::None
     {

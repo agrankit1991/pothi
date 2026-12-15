@@ -79,6 +79,28 @@ fn style_before_follows_the_caret_side() {
 /// Lines a hostile or broken note could hold: deep nesting and long runs
 /// of markup characters, which some parsers handle in quadratic time or
 /// with unbounded recursion.
+#[test]
+fn a_quotes_marker_shows_as_a_bar_away_from_the_caret() {
+    let source = "> > [!tip] Try it";
+    let rendered = display(source, LineView::Rendered);
+    assert_eq!(
+        rendered.text(),
+        format!("{QUOTE_BAR} {QUOTE_BAR} tip Try it")
+    );
+    // A bar is longer than the `>` it stands for: every byte of it shows
+    // the marker's start, and bytes after it map back in step.
+    let bar = QUOTE_BAR.len_utf8();
+    assert_eq!(rendered.to_source(0), 0);
+    assert_eq!(rendered.to_source(bar - 1), 0);
+    assert_eq!(rendered.to_source(bar), 1);
+    assert_eq!(rendered.to_source(bar + 1), 2);
+    // The hidden `[!` lands where the kind word shows.
+    assert_eq!(rendered.to_display(4), 2 * bar + 2);
+    assert_eq!(rendered.to_display(6), 2 * bar + 2);
+    let shown_as_source = display(source, LineView::Source);
+    assert_eq!(shown_as_source.text(), source);
+}
+
 fn pathological_notes() -> Vec<String> {
     let mut notes = vec![
         "[".repeat(20_000),
@@ -86,6 +108,10 @@ fn pathological_notes() -> Vec<String> {
         "_a".repeat(10_000),
         "`".repeat(20_000),
         "> ".repeat(5_000) + "deep",
+        // Quotes nested on one line, each a callout (D90).
+        "> [!note] ".repeat(3_000),
+        // A quote of many lines, markers at every depth.
+        "> > > text\n".repeat(4_000),
         "- ".repeat(5_000) + "deep",
         "[[".repeat(10_000),
         "**a ".repeat(5_000),
@@ -180,7 +206,7 @@ fn pathological_notes_style_and_display_without_breaking() {
 /// note holds, styling and display keep their contracts.
 #[test]
 fn random_notes_keep_every_display_invariant() {
-    const TOKENS: [&str; 44] = [
+    const TOKENS: [&str; 47] = [
         "*",
         "**",
         "_",
@@ -225,6 +251,9 @@ fn random_notes_keep_every_display_invariant() {
         " | ",
         "\n|---|:-:|\n",
         "\\|",
+        "> ",
+        "[!note] ",
+        "\n> [!bug]- ",
     ];
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = |bound: usize| {

@@ -52,6 +52,30 @@ created: 2026-12-16
 The note itself, with a #tag of its own.
 ";
 
+/// A note with quotes and callouts (D90).
+const QUOTES: &str = "\
+# Quotes
+
+> A plain quote, long enough to wrap onto a second row of the window when it is not very wide at all.
+> Its second line.
+>
+> > A quote inside it.
+
+> [!note] Worth knowing
+> The body of a callout, with **bold** text and a [[link]].
+
+> [!warning]
+> Careful here.
+
+> [!danger] Do not
+> - a list item in a callout
+
+> [!success]- Done
+> It worked.
+
+Text after the quotes.
+";
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
     if directory.exists() {
@@ -110,6 +134,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let element: Element<'_, Action> = live_preview(&document).into();
         let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 400.0), element);
+        ui.snapshot(&cosmic::Theme::dark())?
+            .matches_image(directory.join(name))?;
+    }
+    // Quotes and callouts away from the caret and with the caret in one
+    // (D90).
+    for (name, line) in [("quotes", 20), ("quotes-with-the-caret", 8)] {
+        let mut document = Document::new(QUOTES);
+        document.perform(Action::MoveTo {
+            position: Position::new(line, 0),
+            select: false,
+        });
+        let element: Element<'_, Action> = live_preview(&document).into();
+        let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 640.0), element);
         ui.snapshot(&cosmic::Theme::dark())?
             .matches_image(directory.join(name))?;
     }

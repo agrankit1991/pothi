@@ -13,6 +13,10 @@ pub(crate) const BULLET: char = '\u{2022}';
 /// widget draws the checkbox over (D51).
 pub(crate) const TASK_BOX: char = '\u{2003}';
 
+/// What the `>` of a quote's line shows as away from the caret: a bar
+/// down the line's left (D90).
+pub(crate) const QUOTE_BAR: char = '\u{258e}';
+
 /// How a line is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LineView {
@@ -137,8 +141,9 @@ impl DisplayLine {
 
 /// The character the widget shows for `character`, styled `style`, in
 /// `view`; `None` when it hides. Away from the caret a bullet marker shows
-/// as [`BULLET`] and a task's `[` as [`TASK_BOX`]; everywhere, paragraph
-/// separators show as [`shown_as`] says.
+/// as [`BULLET`], a task's `[` as [`TASK_BOX`] and a quote's `>` as
+/// [`QUOTE_BAR`]; everywhere, paragraph separators show as [`shown_as`]
+/// says.
 pub(crate) fn shown(character: char, style: &TextStyle, view: LineView) -> Option<char> {
     if view == LineView::Rendered {
         if style.task != TaskBox::None {
@@ -146,6 +151,9 @@ pub(crate) fn shown(character: char, style: &TextStyle, view: LineView) -> Optio
         }
         if style.markup {
             return None;
+        }
+        if style.quote_marker {
+            return Some(QUOTE_BAR);
         }
         if style.list_marker == ListMarker::Bullet {
             return Some(BULLET);

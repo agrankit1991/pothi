@@ -8,9 +8,11 @@
 //! one style per byte per line, which is what the display layer works in.
 
 mod list_items;
+mod quotes;
 mod tables;
 
 pub(crate) use list_items::{ListItem, indentation};
+pub(crate) use quotes::Callout;
 pub use tables::CellAlignment;
 pub(crate) use tables::{RowKind, Table, TablePart, TableRow};
 
@@ -66,6 +68,12 @@ pub(crate) struct TextStyle {
     pub markup: bool,
     /// What the byte is in a table's line (D71).
     pub table: TablePart,
+    /// The `>` that marks a line of a quote (D90): dimmed, and away from
+    /// the caret it shows as a bar.
+    pub quote_marker: bool,
+    /// The callout a quote's marker or kind word belongs to (D90), which
+    /// gives it the callout's colour.
+    pub callout: Callout,
 }
 
 /// What kind of list marker a byte belongs to.
@@ -237,11 +245,13 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     // finds its image in one step however deeply other elements nest.
     let mut open_images: Vec<usize> = Vec::new();
     let mut found_tables = TableFinder::default();
+    let mut found_quotes: Vec<Range<usize>> = Vec::new();
 
     for (event, range) in pothi_markdown::parse(&text) {
         let finished = match event {
             Event::Start(tag) => {
                 found_tables.start(&tag, &range, open.is_empty());
+                found_quotes.extend(matches!(tag, Tag::BlockQuote(_)).then(|| range.clone()));
                 if let (Tag::Heading { level, .. }, true) = (&tag, open.is_empty()) {
                     headings[line_of(&starts, range.start)] =
                         Some(heading(*level as u8, &range, &starts));
@@ -316,6 +326,7 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
     }
 
     apply_spans(&mut styles, &spans);
+    quotes::mark(&text, &starts, &found_quotes, &mut styles);
     let items = list_items::mark(&text, &starts, &found_items, &mut styles);
     let code_lines = mark_code_blocks(&text, &starts, &blocks, &mut styles);
     highlight_code(&text, &starts, &blocks, highlights, &mut styles);
