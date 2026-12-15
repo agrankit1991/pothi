@@ -72,11 +72,17 @@ pub(crate) enum AppCommand {
     /// Shows the command palette: every command, found by its name
     /// (D93).
     OpenCommands,
+    /// Opens today's note, creating it from its template when the day
+    /// has none yet (D94).
+    OpenDailyNote,
+    /// Offers the templates, to put one's text into the open note
+    /// (D94).
+    InsertTemplate,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 28] = [
+    pub(crate) const ALL: [Self; 30] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -105,6 +111,8 @@ impl AppCommand {
         Self::NextTab,
         Self::PreviousTab,
         Self::OpenCommands,
+        Self::OpenDailyNote,
+        Self::InsertTemplate,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -138,6 +146,8 @@ impl AppCommand {
             Self::NextTab => "tab.next",
             Self::PreviousTab => "tab.previous",
             Self::OpenCommands => "commands.open",
+            Self::OpenDailyNote => "daily.open",
+            Self::InsertTemplate => "template.insert",
         }
     }
 

@@ -60,6 +60,8 @@ fn app(command: AppCommand) -> String {
         AppCommand::NextTab => fl!("next-tab"),
         AppCommand::PreviousTab => fl!("previous-tab"),
         AppCommand::OpenCommands => fl!("command-palette"),
+        AppCommand::OpenDailyNote => fl!("open-daily-note"),
+        AppCommand::InsertTemplate => fl!("insert-template"),
     }
 }
 

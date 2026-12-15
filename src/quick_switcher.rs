@@ -9,6 +9,7 @@ use crate::app_command::Command;
 use crate::destination::{Destination, new_note};
 use crate::fuzzy_match::score;
 use crate::note_lookup::{Scope, lookup};
+use crate::template_settings::TemplateSettings;
 use pothi_index::Index;
 use pothi_vault::VaultPath;
 use std::cmp::Reverse;
@@ -33,6 +34,8 @@ pub(crate) enum Choice {
     },
     /// A command to run (D93).
     Command(Command),
+    /// A template whose text goes into the open note (D94).
+    Template(VaultPath),
 }
 
 /// The switcher while it shows: what the user typed and which choice is
@@ -43,6 +46,8 @@ pub(crate) struct QuickSwitcher {
     selected: usize,
     /// Whether the switcher reported the press being handled as its own.
     is_pressed_inside: bool,
+    /// Whether the switcher was opened to pick a template (D94).
+    finds_templates: bool,
 }
 
 impl QuickSwitcher {
@@ -53,6 +58,43 @@ impl QuickSwitcher {
             query: COMMAND_MARK.to_string(),
             ..Self::default()
         }
+    }
+
+    /// A switcher that opens to pick a template to put into the open
+    /// note (D94).
+    pub(crate) fn for_templates() -> Self {
+        Self {
+            finds_templates: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the switcher was opened to pick a template.
+    pub(crate) fn finds_templates(&self) -> bool {
+        self.finds_templates
+    }
+
+    /// The templates the typed letters match, best first, at most
+    /// [`SHOWN`]: the notes of `scope` that `templates` holds, found as
+    /// notes are, by path and by the aliases `names` holds. With nothing
+    /// typed, the templates opened in this session, then the rest by
+    /// path.
+    pub(crate) fn template_choices(
+        &self,
+        scope: Scope<'_>,
+        names: &Index,
+        templates: &TemplateSettings,
+    ) -> Vec<Choice> {
+        let among_all = Scope {
+            open: None,
+            ..scope
+        };
+        lookup(&self.query, among_all, names, usize::MAX)
+            .into_iter()
+            .filter(|found| templates.holds(found.note))
+            .take(SHOWN)
+            .map(|found| Choice::Template(found.note.clone()))
+            .collect()
     }
 
     /// Whether what is typed looks for a command.

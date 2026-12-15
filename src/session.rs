@@ -1356,15 +1356,11 @@ impl Session {
                 self.loading = None;
             }
         }
-        match change {
-            FileChange::CreateNote(path) if self.loading.is_none() && self.pending.is_none() => {
-                self.request(Intent::Open(path.clone()))
-            }
-            _ if self.loading.is_none() && self.pending.is_none() => {
-                heir.and_then(|heir| self.request(Intent::Open(heir)))
-            }
-            _ => None,
+        if self.loading.is_some() || self.pending.is_some() {
+            return None;
         }
+        let to_show = change.created_note().cloned().or(heir)?;
+        self.request(Intent::Open(to_show))
     }
 
     /// Closes the open note, as when it went to the trash: the start text

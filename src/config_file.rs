@@ -7,6 +7,7 @@
 use crate::config_change::{ConfigChange, changed};
 use crate::editor_settings::EditorSettings;
 use crate::idle_lock::EncryptedVaultSettings;
+use crate::template_settings::{DailyNoteSettings, TemplateSettings};
 use pothi_keymap::KeymapSettings;
 use serde::Deserialize;
 use std::io;
@@ -24,6 +25,11 @@ pub(crate) struct Config {
     pub(crate) encrypted_vaults: EncryptedVaultSettings,
     /// The `[editor]` section: how the note is drawn.
     pub(crate) editor: EditorSettings,
+    /// The `[daily_notes]` section: where a day's note lives and what it
+    /// starts from (D94).
+    pub(crate) daily_notes: DailyNoteSettings,
+    /// The `[templates]` section: where templates are kept (D94).
+    pub(crate) templates: TemplateSettings,
 }
 
 /// The config file's place: `pothi/config.toml` in the user's config folder

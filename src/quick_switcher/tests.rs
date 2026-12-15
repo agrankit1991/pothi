@@ -71,6 +71,7 @@ fn offered(query: &str, tree: &Tree, recent: &RecentNotes, open: Option<&str>) -
                 folder.map_or_else(String::new, |folder| format!("{}/", folder.as_str()))
             ),
             Choice::Command(command) => format!(">{}", command.id()),
+            Choice::Template(note) => format!("template {}", note.as_str()),
         })
         .collect()
 }
@@ -156,7 +157,7 @@ fn letters_after_the_mark_find_commands_by_name() {
             .into_iter()
             .map(|choice| match choice {
                 Choice::Command(command) => command.id(),
-                Choice::Place { .. } => "a place",
+                Choice::Place { .. } | Choice::Template(_) => "a place",
             })
             .collect()
     };
@@ -178,6 +179,49 @@ fn letters_after_the_mark_find_commands_by_name() {
     assert_eq!(opened.query(), ">");
     assert!(opened.finds_commands());
     assert!(!QuickSwitcher::default().finds_commands());
+}
+
+#[test]
+fn a_switcher_opened_for_templates_offers_the_notes_of_their_folder() {
+    let tree = tree(&[
+        "plan.md",
+        "templates/daily.md",
+        "templates/work/meeting.md",
+        "templates.md",
+    ]);
+    let recent = RecentNotes::default();
+    let open = path("templates/daily.md");
+    let scope = Scope {
+        tree: &tree,
+        recent: &recent,
+        open: Some(&open),
+    };
+    let mut switcher = QuickSwitcher::for_templates();
+    assert!(switcher.finds_templates());
+    assert!(!QuickSwitcher::default().finds_templates());
+    let offered = |switcher: &QuickSwitcher| -> Vec<String> {
+        switcher
+            .template_choices(scope, &Index::default(), &TemplateSettings::default())
+            .into_iter()
+            .map(|choice| match choice {
+                Choice::Template(note) => note.as_str().to_owned(),
+                other => panic!("expected a template, got {other:?}"),
+            })
+            .collect()
+    };
+    // Every template, the open note among them: its text may go into
+    // itself.
+    assert_eq!(
+        offered(&switcher),
+        ["templates/daily.md", "templates/work/meeting.md"]
+    );
+    switcher.set_query("meet".into());
+    assert_eq!(offered(&switcher), ["templates/work/meeting.md"]);
+    // A note outside the folder is no template, whatever is typed.
+    switcher.set_query("zzz".into());
+    assert_eq!(offered(&switcher).len(), 0);
+    switcher.set_query("templates.md".into());
+    assert!(!offered(&switcher).contains(&"templates.md".to_owned()));
 }
 
 #[test]

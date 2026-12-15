@@ -38,6 +38,10 @@
 # The command palette: every command, found by its name (D93).
 "commands.open" = ["Ctrl+Shift+P"]
 
+# Today's note, and a template put into the open note (D94).
+"daily.open" = ["Ctrl+Shift+D"]
+"template.insert" = []
+
 # The tabs over the note (D91).
 "tab.close" = ["Ctrl+W"]
 "tab.next" = ["Ctrl+Tab"]

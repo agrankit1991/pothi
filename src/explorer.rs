@@ -189,6 +189,7 @@ impl Explorer {
         });
         match change {
             FileChange::CreateNote(path)
+            | FileChange::CreateFromTemplate { note: path, .. }
             | FileChange::CreateFolder(path)
             | FileChange::Rename { to: path, .. } => self.reveal(path),
             FileChange::Trash(_) => {}

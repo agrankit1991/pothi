@@ -1816,6 +1816,8 @@ fn every_app_command_has_its_message() {
             "Tab(Step(true))",
             "Tab(Step(false))",
             "Switcher(ShowCommands)",
+            "Template(OpenToday)",
+            "Template(Choose)",
         ]
     );
 }
@@ -6349,6 +6351,167 @@ fn the_command_palette_finds_a_command_by_name_and_runs_it() {
         pothi.switcher.as_ref().map(QuickSwitcher::query),
         Some("plan")
     );
+}
+
+/// 23:05 UTC on day 20,000 after 1970 (2024-10-04), for tests that name
+/// a note by the day.
+fn a_fixed_moment() -> SystemTime {
+    use std::time::{Duration, UNIX_EPOCH};
+    UNIX_EPOCH + Duration::from_hours(24 * 20_000 + 23) + Duration::from_mins(5)
+}
+
+/// `searchable()` with a daily template, the clock stopped at
+/// [`a_fixed_moment`] in UTC, and the daily template set in the config.
+fn with_templates() -> (TempDir, Pothi) {
+    let (folder, mut pothi) = searchable();
+    fs::create_dir_all(folder.path().join("templates")).unwrap();
+    fs::write(
+        folder.path().join("templates/daily.md"),
+        "# {{title}}\n\nStarted at {{time}}.\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.path().join("templates/meeting.md"),
+        "Meeting on {{date}} about {{title}}",
+    )
+    .unwrap();
+    send(&mut pothi, Message::FilesChanged);
+    pothi.clock = a_fixed_moment;
+    pothi.time_zone = TimeZone::UTC;
+    let mut config = pothi.config.clone();
+    config.daily_notes.template = Some("templates/daily.md".to_owned());
+    assert_eq!(pothi.apply_config(config).len(), 0);
+    (folder, pothi)
+}
+
+#[test]
+fn todays_note_is_created_from_its_template_and_opened_again_later() {
+    let (folder, mut pothi) = with_templates();
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::OpenDailyNote),
+        Some(Message::Template(TemplateEvent::OpenToday))
+    ));
+    send(
+        &mut pothi,
+        chord_press("d", key::Code::KeyD, Modifiers::CTRL | Modifiers::SHIFT),
+    );
+    // The folder is made with the note, which starts from the template.
+    assert_eq!(open_note(&pothi), Some("daily/2024-10-04.md"));
+    assert_eq!(
+        pothi.session.document().text(),
+        "# 2024-10-04\n\nStarted at 23:05.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("daily/2024-10-04.md")).unwrap(),
+        "# 2024-10-04\n\nStarted at 23:05.\n"
+    );
+
+    // Later the same day the note opens as it is, never made again.
+    type_text(&mut pothi, "mine ");
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::Template(TemplateEvent::OpenToday));
+    assert_eq!(open_note(&pothi), Some("daily/2024-10-04.md"));
+    assert_eq!(
+        pothi.session.document().text(),
+        "mine # 2024-10-04\n\nStarted at 23:05.\n"
+    );
+
+    // Without a vault there is no day's note.
+    let mut bare = start(None);
+    send(&mut bare, Message::Template(TemplateEvent::OpenToday));
+    assert_eq!(open_note(&bare), None);
+}
+
+#[test]
+fn a_days_note_without_a_template_starts_empty() {
+    let (folder, mut pothi) = searchable();
+    pothi.clock = a_fixed_moment;
+    pothi.time_zone = TimeZone::UTC;
+    let mut config = pothi.config.clone();
+    config.daily_notes.folder = Some("journal/days".to_owned());
+    // A template that is not there is passed over.
+    config.daily_notes.template = Some("templates/gone.md".to_owned());
+    assert_eq!(pothi.apply_config(config).len(), 0);
+    send(&mut pothi, Message::Template(TemplateEvent::OpenToday));
+    assert_eq!(open_note(&pothi), Some("journal/days/2024-10-04.md"));
+    assert_eq!(pothi.session.document().text(), "");
+    assert!(folder.path().join("journal/days/2024-10-04.md").is_file());
+
+    // Settings that are no paths in a vault are told, and the defaults
+    // stand in.
+    let mut config = pothi.config.clone();
+    config.daily_notes.folder = Some("../out".to_owned());
+    config.daily_notes.template = Some("..".to_owned());
+    config.templates.folder = Some(String::new());
+    assert_eq!(pothi.apply_config(config).len(), 3);
+}
+
+#[test]
+fn a_template_picked_goes_into_the_open_note_with_its_values() {
+    let (_folder, mut pothi) = with_templates();
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::InsertTemplate),
+        Some(Message::Template(TemplateEvent::Choose))
+    ));
+    send(&mut pothi, Message::Template(TemplateEvent::Choose));
+    assert!(
+        pothi
+            .switcher
+            .as_ref()
+            .is_some_and(QuickSwitcher::finds_templates)
+    );
+    // Only the templates are offered.
+    assert!(dialog_shows(&pothi, "daily"));
+    assert!(dialog_shows(&pothi, "meeting"));
+    assert!(!dialog_shows(&pothi, "top"));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("meet".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert!(pothi.switcher.is_none());
+    // The text goes in at the caret, named for the open note.
+    assert_eq!(
+        pothi.session.document().text(),
+        "Meeting on 2024-10-04 about planthe plan\n\nsecond Plan line"
+    );
+    send(&mut pothi, Message::Edit(Action::Undo));
+    assert_eq!(
+        pothi.session.document().text(),
+        "the plan\n\nsecond Plan line"
+    );
+
+    // Letters no template has say where templates are kept.
+    send(&mut pothi, Message::Template(TemplateEvent::Choose));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("zzzz".into())),
+    );
+    assert!(dialog_shows(
+        &pothi,
+        "No template matches. Templates are the notes in the \"\u{2068}templates\u{2069}\" folder."
+    ));
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+
+    // A template that can't be read says so and changes nothing.
+    send(&mut pothi, Message::Template(TemplateEvent::Read(None)));
+    assert_eq!(
+        pothi.session.error(),
+        Some("The template could not be read.")
+    );
+    // Over another dialog, and without a vault, nothing is offered.
+    send(&mut pothi, Message::OpenSwitcher);
+    send(&mut pothi, Message::Template(TemplateEvent::Choose));
+    assert!(
+        pothi
+            .switcher
+            .as_ref()
+            .is_some_and(|switcher| !switcher.finds_templates())
+    );
+    let mut bare = start(None);
+    send(&mut bare, Message::Template(TemplateEvent::Choose));
+    assert!(bare.switcher.is_none());
 }
 
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {

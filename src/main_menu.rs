@@ -92,6 +92,16 @@ fn file(state: MenuState) -> Vec<MenuEntry<Command>> {
     vec![
         app(fl!("new-note"), AppCommand::NewNote, state.has_vault),
         app(fl!("new-folder"), AppCommand::NewFolder, state.has_vault),
+        app(
+            fl!("open-daily-note"),
+            AppCommand::OpenDailyNote,
+            state.has_vault,
+        ),
+        app(
+            fl!("insert-template-menu"),
+            AppCommand::InsertTemplate,
+            state.has_vault,
+        ),
         MenuEntry::Divider,
         app(fl!("open-folder-menu"), AppCommand::OpenVault, true),
         MenuEntry::Divider,

@@ -21,6 +21,7 @@ use crate::editor_menu;
 use crate::editor_settings::TEXT_SIZES;
 use crate::explorer::Explorer;
 use crate::export_flow::{self, ExportFlow};
+use crate::file_change::FileChange;
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
@@ -39,6 +40,7 @@ use crate::note_outline::NoteOutline;
 use crate::note_search::{NoteSearch, Step, Tally};
 use crate::note_spot::{AwaitedSpot, NoteSpot, SpotInNote, Wait};
 use crate::note_status::NoteStatus;
+use crate::note_template::TemplateValues;
 use crate::password_form::{self, Field, PasswordForm, Submission};
 use crate::press_sensor::press_sensor;
 use crate::private_memory;
@@ -353,6 +355,9 @@ pub(crate) struct Pothi {
     /// The computer's time zone, read at start, in which versions are
     /// dated.
     time_zone: TimeZone,
+    /// What time it is, for naming today's note and filling a template
+    /// (D94): the system's clock, which tests replace.
+    clock: fn() -> SystemTime,
     /// The dialog asking for an encrypted vault's password, while it shows
     /// (D56).
     password_form: Option<PasswordForm>,
@@ -567,6 +572,18 @@ pub(crate) enum TabEvent {
     Step(bool),
 }
 
+/// What happens with daily notes and templates (D94).
+#[derive(Debug, Clone)]
+pub(crate) enum TemplateEvent {
+    /// Open today's note, creating it when the day has none yet.
+    OpenToday,
+    /// Offer the templates, to put one into the open note.
+    Choose,
+    /// The text of the template picked came; `None` when it could not
+    /// be read.
+    Read(Option<String>),
+}
+
 /// What happens to the version history in the Context panel (D53).
 #[derive(Debug, Clone)]
 pub(crate) enum HistoryEvent {
@@ -719,6 +736,8 @@ pub(crate) enum Message {
     OpenNote(VaultPath),
     /// The user did something with the tabs over the note (D91).
     Tab(TabEvent),
+    /// Something happened with daily notes and templates (D94).
+    Template(TemplateEvent),
     /// Show (`true`) or hide the Context panel.
     ShowContext(bool),
     /// The user did something in the Context panel's sections (D59).
@@ -838,6 +857,7 @@ impl cosmic::Application for Pothi {
             tags: TagList::default(),
             reveal: None,
             time_zone: TimeZone::system(),
+            clock: SystemTime::now,
             password_form: None,
             recovery_key: None,
             recovery_key_is_copied: false,
@@ -1315,6 +1335,7 @@ impl Pothi {
             Message::Follow(position) => return self.follow(position),
             Message::OpenNote(note) => self.session.request(Intent::Open(note)),
             Message::Tab(event) => return self.tab_event(event),
+            Message::Template(event) => return self.template_event(event),
             Message::ShowContext(show) => return self.show_context_panel(show),
             Message::Context(event) => {
                 self.context_event(event);
@@ -2112,6 +2133,76 @@ impl Pothi {
         Task::batch([self.list_versions(), self.finish(effect)])
     }
 
+    /// Carries out what happens with daily notes and templates (D94).
+    fn template_event(&mut self, event: TemplateEvent) -> Task<Message> {
+        match event {
+            TemplateEvent::OpenToday => self.open_daily_note(),
+            TemplateEvent::Choose => {
+                if self.vault.is_none() || self.dialog().is_some() {
+                    return Task::none();
+                }
+                self.switcher = Some(QuickSwitcher::for_templates());
+                text_input::focus(switcher_field())
+            }
+            TemplateEvent::Read(None) => {
+                self.session.fail(fl!("template-unreadable"));
+                Task::none()
+            }
+            TemplateEvent::Read(Some(text)) => {
+                let title = self
+                    .session
+                    .note()
+                    .map_or_else(String::new, |note| note.stem().to_owned());
+                if let Some(values) = TemplateValues::at((self.clock)(), &self.time_zone, &title) {
+                    self.edit(Action::Insert(values.fill(&text)));
+                }
+                Task::batch([
+                    self.finish(None),
+                    cosmic::iced::widget::operation::focus(EDITOR.clone()),
+                ])
+            }
+        }
+    }
+
+    /// Opens today's note (D94): the note named by the day in the daily
+    /// folder, which is created when the day has none yet, starting with
+    /// the daily template's text. Without a vault there is nowhere to
+    /// keep one.
+    fn open_daily_note(&mut self) -> Task<Message> {
+        if self.vault.is_none() {
+            return Task::none();
+        }
+        let daily = &self.config.daily_notes;
+        let today = TemplateValues::at((self.clock)(), &self.time_zone, "")
+            .and_then(|values| Some((daily.note_of(&values.date)?, values)));
+        let Some((note, values)) = today else {
+            return Task::none();
+        };
+        let effect = if self.explorer.tree().kind_of(&note) == Some(EntryKind::Note) {
+            self.session.request(Intent::Open(note))
+        } else {
+            let values = values.titled(note.stem());
+            self.session.change_files(FileChange::CreateFromTemplate {
+                template: daily.template().0,
+                note,
+                values,
+            })
+        };
+        self.finish(effect)
+    }
+
+    /// Reads the template `note` off the UI thread, to put its text into
+    /// the open note; what it holds arrives as [`TemplateEvent::Read`].
+    fn read_template(&self, note: VaultPath) -> Task<Message> {
+        let Some(vault) = self.vault.clone() else {
+            return Task::none();
+        };
+        in_background(move || {
+            let text = vault.read(&note).ok().map(|read| read.text);
+            Message::Template(TemplateEvent::Read(text))
+        })
+    }
+
     /// The strip of tabs over the note (D91): one per open note, in the
     /// order they were opened, wrapping onto more rows when they do not
     /// fit. A press on a name shows its note and the cross beside it
@@ -2729,12 +2820,18 @@ impl Pothi {
         let (idle_lock, idle_problem) = IdleLock::new(&config.encrypted_vaults);
         self.idle_lock = idle_lock.since(&self.idle_lock);
         let (_, text_problem) = config.editor.text_size();
+        let template_problems = [
+            config.daily_notes.folder().1,
+            config.daily_notes.template().1,
+            config.templates.folder().1,
+        ];
         self.config = config;
         let problems: Vec<String> = keymap_problems
             .iter()
             .map(ToString::to_string)
             .chain(idle_problem)
             .chain(text_problem)
+            .chain(template_problems.into_iter().flatten())
             .collect();
         for problem in &problems {
             tracing::warn!(target: "pothi::config", "{problem}");
@@ -2820,6 +2917,8 @@ impl Pothi {
             AppCommand::NextTab => Message::Tab(TabEvent::Step(true)),
             AppCommand::PreviousTab => Message::Tab(TabEvent::Step(false)),
             AppCommand::OpenCommands => Message::Switcher(SwitcherEvent::ShowCommands),
+            AppCommand::OpenDailyNote => Message::Template(TemplateEvent::OpenToday),
+            AppCommand::InsertTemplate => Message::Template(TemplateEvent::Choose),
         }
     }
 
@@ -3789,6 +3888,9 @@ impl Pothi {
         let Some(switcher) = &self.switcher else {
             return Vec::new();
         };
+        if switcher.finds_templates() {
+            return switcher.template_choices(self.scope(), &self.index, &self.config.templates);
+        }
         let here = self.explorer.working_folder(self.session.note());
         switcher.choices(self.scope(), &self.index, here.as_ref(), &self.commands)
     }
@@ -3815,6 +3917,7 @@ impl Pothi {
             match choice {
                 Choice::Place { destination, .. } => self.go_to(destination),
                 Choice::Command(command) => self.update(Message::Window(WindowEvent::Run(command))),
+                Choice::Template(note) => self.read_template(note),
             }
         } else {
             self.switcher = Some(switcher);
@@ -3837,7 +3940,8 @@ impl Pothi {
             Choice::Place {
                 destination: Destination::Note(note),
                 alias: None,
-            } => std::iter::once(text::body(note.stem().to_owned()).into())
+            }
+            | Choice::Template(note) => std::iter::once(text::body(note.stem().to_owned()).into())
                 .chain(
                     note.parent()
                         .map(|folder| text::caption(folder.as_str().to_owned()).into()),
@@ -3871,7 +3975,10 @@ impl Pothi {
             .on_input(|query| Message::Switcher(SwitcherEvent::Query(query)))
             .on_submit(|_| Message::Switcher(SwitcherEvent::Submit));
         let list: Element<'a, Message> = if choices.is_empty() {
-            text::body(if switcher.finds_commands() {
+            text::body(if switcher.finds_templates() {
+                let folder = self.config.templates.folder().0;
+                fl!("switcher-no-template", folder = folder)
+            } else if switcher.finds_commands() {
                 fl!("switcher-no-command")
             } else {
                 fl!("switcher-none")
