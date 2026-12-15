@@ -4,7 +4,7 @@
 //! items.
 
 use super::*;
-use pulldown_cmark::{Alignment, Event, LinkType, Tag};
+use pulldown_cmark::{Alignment, Event, LinkType, MetadataBlockKind, Tag, TagEnd};
 
 fn starts(text: &str) -> Vec<Tag<'_>> {
     parse(text)
@@ -158,4 +158,59 @@ fn other_headings_stay_headings() {
         )),
         "{ends:?}"
     );
+}
+
+#[test]
+fn frontmatter_comes_first_and_the_rest_keeps_its_places() {
+    let text = "---\ntags: [a]\n---\n# Plan\n\nSee [[Note]].\n";
+    let events: Vec<_> = parse(text).collect();
+    assert!(matches!(
+        &events[0],
+        (Event::Start(Tag::MetadataBlock(MetadataBlockKind::YamlStyle)), range)
+            if &text[range.clone()] == "---\ntags: [a]\n---"
+    ));
+    assert!(matches!(
+        &events[1],
+        (Event::Text(properties), range)
+            if properties.as_ref() == "tags: [a]\n" && &text[range.clone()] == "tags: [a]\n"
+    ));
+    assert!(matches!(
+        &events[2],
+        (Event::End(TagEnd::MetadataBlock(MetadataBlockKind::YamlStyle)), range)
+            if range.end == 17
+    ));
+    assert!(matches!(
+        &events[3],
+        (Event::Start(Tag::Heading { .. }), range) if &text[range.clone()] == "# Plan\n"
+    ));
+    let link = events
+        .iter()
+        .find(|(event, _)| matches!(event, Event::Start(Tag::Link { .. })))
+        .expect("the link after the frontmatter");
+    assert_eq!(&text[link.1.clone()], "[[Note]]");
+    // The properties make no heading of their own.
+    assert_eq!(headings(text), 1);
+}
+
+#[test]
+fn empty_frontmatter_has_no_text_and_a_note_may_be_frontmatter_alone() {
+    let events: Vec<_> = parse("---\n---\nbody").collect();
+    assert!(matches!(events[0].0, Event::Start(Tag::MetadataBlock(_))));
+    assert!(matches!(events[1].0, Event::End(TagEnd::MetadataBlock(_))));
+    assert!(matches!(events[2].0, Event::Start(Tag::Paragraph)));
+    assert_eq!(events[2].1, 8..12);
+    assert_eq!(parse("---\ntags: a\n---").count(), 3);
+}
+
+#[test]
+fn the_parsers_own_metadata_blocks_are_not_part_of_the_dialect() {
+    // Between two rules further down, text stays text: here a heading
+    // underlined by the second rule.
+    let text = "intro\n\n---\ntags: a\n---\n";
+    let tags = starts(text);
+    assert!(!tags.iter().any(|tag| matches!(tag, Tag::MetadataBlock(_))));
+    assert_eq!(headings(text), 1);
+    // Prose between two rules at the top stays prose too.
+    let tags = starts("---\nSome words\n---\n");
+    assert!(!tags.iter().any(|tag| matches!(tag, Tag::MetadataBlock(_))));
 }

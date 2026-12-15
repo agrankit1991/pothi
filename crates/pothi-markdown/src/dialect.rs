@@ -3,8 +3,10 @@
 //! The parser options that make Pothi's dialect, and the one place it reads
 //! a note differently from the parser.
 
+use crate::frontmatter::{Frontmatter, frontmatter};
 use pulldown_cmark::{
-    CowStr, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
+    CowStr, Event, HeadingLevel, LinkType, MetadataBlockKind, OffsetIter, Options, Parser, Tag,
+    TagEnd,
 };
 use std::ops::Range;
 
@@ -20,9 +22,17 @@ pub fn parse(text: &str) -> Events<'_> {
     // A header row over a `|---|` row starts a table, one row per line
     // (D71).
     options.insert(Options::ENABLE_TABLES);
+    // Frontmatter is Pothi's own reading (D83): the parser's metadata
+    // blocks, left off, start at any `---` of a note.
+    let properties = frontmatter(text);
+    let note_start = properties.as_ref().map_or(0, Frontmatter::note_start);
     Events {
         text,
-        parsed: Parser::new_ext(text, options).into_offset_iter(),
+        leading: properties
+            .map_or_else(Vec::new, |found| frontmatter_events(text, &found))
+            .into_iter(),
+        note_start,
+        parsed: Parser::new_ext(&text[note_start..], options).into_offset_iter(),
         open_items: 0,
         open_tables: 0,
         is_heading_read_as_text: false,
@@ -40,9 +50,18 @@ pub fn parse(text: &str) -> Events<'_> {
 /// Inside a table cell, a wikilink's `|` is written `\|`, or it would end
 /// the cell (D71). The parser leaves that backslash on the link's
 /// destination; here the destination is the note the link names.
+///
+/// Frontmatter at the note's top (D83, [`frontmatter`]) comes first, as
+/// the parser tells of a metadata block: a start, the properties as one
+/// text when there are any, and an end. The parser reads only what
+/// follows it.
 #[derive(Debug)]
 pub struct Events<'a> {
     text: &'a str,
+    /// The events of the note's frontmatter, not yet given out.
+    leading: std::vec::IntoIter<(Event<'a>, Range<usize>)>,
+    /// Where the text the parser reads starts in the note.
+    note_start: usize,
     parsed: OffsetIter<'a>,
     /// How many list items are open around the next event.
     open_items: usize,
@@ -56,7 +75,11 @@ impl<'a> Iterator for Events<'a> {
     type Item = (Event<'a>, Range<usize>);
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(leading) = self.leading.next() {
+            return Some(leading);
+        }
         let (event, range) = self.parsed.next()?;
+        let range = range.start + self.note_start..range.end + self.note_start;
         let event = match event {
             Event::Start(Tag::Item) => {
                 self.open_items += 1;
@@ -92,6 +115,22 @@ impl<'a> Iterator for Events<'a> {
         };
         Some((event, range))
     }
+}
+
+/// The events that tell of a note's frontmatter, in the parser's words
+/// for a metadata block.
+fn frontmatter_events<'a>(
+    text: &'a str,
+    found: &Frontmatter<'_>,
+) -> Vec<(Event<'a>, Range<usize>)> {
+    const KIND: MetadataBlockKind = MetadataBlockKind::YamlStyle;
+    let mut events = vec![(Event::Start(Tag::MetadataBlock(KIND)), found.range.clone())];
+    if !found.content.is_empty() {
+        let properties = CowStr::Borrowed(&text[found.content.clone()]);
+        events.push((Event::Text(properties), found.content.clone()));
+    }
+    events.push((Event::End(TagEnd::MetadataBlock(KIND)), found.range.clone()));
+    events
 }
 
 /// `tag` as a table cell holds it: a wikilink or embed written

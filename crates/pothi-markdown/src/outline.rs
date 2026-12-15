@@ -4,6 +4,7 @@
 //! its links to other notes and its tags, for the index, link following and
 //! backlinks.
 
+use crate::frontmatter::{Frontmatter, frontmatter};
 use crate::parse;
 use crate::tag::tag_names;
 use crate::written_target::{Spelling, WrittenTarget, written_target};
@@ -65,12 +66,14 @@ pub enum LinkForm {
 
 /// Reads `text` in Pothi's dialect and collects its outline. Code blocks and
 /// inline code hold no links or tags, and a link's own text holds no tags.
+/// Frontmatter gives the tags its `tags` property names (D83), before those
+/// written in the note, and nothing else.
 #[must_use]
 pub fn outline(text: &str) -> Outline {
     let mut outline = Outline::default();
     let mut heading: Option<Heading> = None;
     let mut links_open = 0_usize;
-    let mut in_code_block = false;
+    let mut in_literal_block = false;
     for (event, range) in parse(text) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
@@ -81,8 +84,14 @@ pub fn outline(text: &str) -> Outline {
                 });
             }
             Event::End(TagEnd::Heading(_)) => outline.headings.extend(heading.take()),
-            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
-            Event::End(TagEnd::CodeBlock) => in_code_block = false,
+            Event::Start(Tag::CodeBlock(_)) => in_literal_block = true,
+            Event::Start(Tag::MetadataBlock(_)) => {
+                in_literal_block = true;
+                outline
+                    .tags
+                    .extend(frontmatter(text).iter().flat_map(Frontmatter::tags));
+            }
+            Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => in_literal_block = false,
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -114,7 +123,7 @@ pub fn outline(text: &str) -> Outline {
                 if let Some(heading) = &mut heading {
                     heading.text.push_str(&words);
                 }
-                if !in_code_block && links_open == 0 {
+                if !in_literal_block && links_open == 0 {
                     outline.tags.extend(
                         tag_names(text, range)
                             .into_iter()

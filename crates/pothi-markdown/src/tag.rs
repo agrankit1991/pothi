@@ -33,11 +33,18 @@ pub(crate) fn tag_names(source: &str, within: Range<usize>) -> Vec<Range<usize>>
             previous = Some(next);
             chars.next();
         }
-        if source[start..end].chars().any(|name| !name.is_numeric()) {
+        if is_tag_name(&source[start..end]) {
             names.push(start..end);
         }
     }
     names
+}
+
+/// Whether `name` can be a tag's name, as text after `#` or as a value of
+/// the `tags` property: letters, digits, `_`, `-` or `/`, at least one of
+/// them not a digit.
+pub(crate) fn is_tag_name(name: &str) -> bool {
+    name.chars().all(is_tag_character) && name.chars().any(|character| !character.is_numeric())
 }
 
 fn is_tag_character(character: char) -> bool {

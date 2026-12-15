@@ -139,3 +139,14 @@ fn schemes_are_letters_then_letters_digits_or_plus_minus_dot() {
     assert!(!has_scheme(":x"));
     assert!(!has_scheme("a b:c"));
 }
+
+#[test]
+fn frontmatter_gives_its_tags_first_and_no_heading_link_or_inline_tag() {
+    let text = "---\ntags: [work, idea]\nnote: \"#hidden [[Elsewhere]]\"\n---\n# Plan #inline\n\n[[Note]] #later\n";
+    let found = outline(text);
+    assert_eq!(found.tags, ["work", "idea", "inline", "later"]);
+    assert_eq!(found.headings.len(), 1);
+    assert_eq!(&text[found.headings[0].range.clone()], "# Plan #inline\n");
+    assert_eq!(targets(text), [wiki("Note", None)]);
+    assert_eq!(&text[found.links[0].range.clone()], "[[Note]]");
+}
