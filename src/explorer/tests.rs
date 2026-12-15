@@ -42,6 +42,54 @@ fn shown(explorer: &Explorer) -> Vec<&str> {
 }
 
 #[test]
+fn a_filter_shows_what_it_finds_under_its_folders() {
+    let mut explorer = explorer();
+    assert_eq!(explorer.filter(), "");
+    assert_eq!(shown(&explorer), ["projects", "plan.md"]);
+    // A note deep in closed folders shows, with the folders above it.
+    explorer.set_filter("OLD".into());
+    assert_eq!(explorer.filter(), "OLD");
+    assert_eq!(
+        shown(&explorer),
+        ["projects", "projects/archive", "projects/archive/old.md"]
+    );
+    assert!(explorer.is_expanded(&path("projects")));
+    // A folder found by its own name shows without what it holds, and a
+    // note is found by its name without the ending.
+    explorer.set_filter("arch".into());
+    assert_eq!(shown(&explorer), ["projects", "projects/archive"]);
+    explorer.set_filter("md".into());
+    assert_eq!(shown(&explorer).len(), 0);
+    explorer.set_filter("p".into());
+    assert_eq!(shown(&explorer), ["projects", "plan.md"]);
+    // Emptied, the tree is as it was: the folders still closed.
+    explorer.set_filter("  ".into());
+    assert_eq!(shown(&explorer), ["projects", "plan.md"]);
+    assert!(!explorer.is_expanded(&path("projects")));
+}
+
+#[test]
+fn a_filter_follows_a_new_listing_and_ends_with_the_vault() {
+    let mut explorer = explorer();
+    explorer.set_filter("new".into());
+    assert_eq!(shown(&explorer).len(), 0);
+    let ticket = explorer.request_scan().expect("no scan is under way");
+    let listed = tree(&[
+        ("projects", EntryKind::Folder),
+        ("projects/new.md", EntryKind::Note),
+        ("plan.md", EntryKind::Note),
+    ]);
+    explorer.scanned(ticket, Ok(listed));
+    assert_eq!(shown(&explorer), ["projects", "projects/new.md"]);
+    explorer.reset(tree(&[
+        ("new.md", EntryKind::Note),
+        ("other.md", EntryKind::Note),
+    ]));
+    assert_eq!(explorer.filter(), "");
+    assert_eq!(shown(&explorer), ["new.md", "other.md"]);
+}
+
+#[test]
 fn folders_open_and_close() {
     let mut explorer = explorer();
     assert_eq!(shown(&explorer), ["projects", "plan.md"]);

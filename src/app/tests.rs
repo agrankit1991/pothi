@@ -6845,6 +6845,44 @@ fn the_todo_list_names_a_task_without_text_and_counts_what_it_does_not_show() {
     assert!(text_at(&mut ui, "and \u{2068}1\u{2069} more task").is_some());
 }
 
+#[test]
+fn the_filter_over_the_tree_narrows_it_to_the_names_that_hold_it() {
+    let (_folder, mut pothi) = searchable();
+    let rows = |pothi: &Pothi| -> Vec<String> {
+        pothi
+            .explorer
+            .visible()
+            .map(|entry| entry.path.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(rows(&pothi), ["projects", "plan.md", "top.md"]);
+    send(
+        &mut pothi,
+        Message::Window(WindowEvent::FilterTree("OL".into())),
+    );
+    // The note found shows under its folder, which was closed.
+    assert_eq!(rows(&pothi), ["projects", "projects/old.md"]);
+    assert!(text_at(&mut simulator(pothi.nav_bar()), "old").is_some());
+    assert!(text_at(&mut simulator(pothi.nav_bar()), "top").is_none());
+    // A row found opens as ever.
+    select(&mut pothi, "old");
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+
+    send(
+        &mut pothi,
+        Message::Window(WindowEvent::FilterTree("zzz".into())),
+    );
+    assert_eq!(rows(&pothi).len(), 0);
+    assert!(text_at(&mut simulator(pothi.nav_bar()), "No name holds this.").is_some());
+    // Emptied, the tree is whole again.
+    send(
+        &mut pothi,
+        Message::Window(WindowEvent::FilterTree(String::new())),
+    );
+    assert!(rows(&pothi).contains(&"top.md".to_owned()));
+    assert!(text_at(&mut simulator(pothi.nav_bar()), "No name holds this.").is_none());
+}
+
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {
     vault_search(pothi, VaultSearchEvent::Replace(event));
 }

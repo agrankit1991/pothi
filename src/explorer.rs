@@ -63,6 +63,11 @@ pub(crate) struct Explorer {
     selection: Option<FolderSelection>,
     /// The scan under way, one at a time however often the vault changes.
     scans: SingleFlight,
+    /// What is typed in the filter over the tree (D98).
+    filter: String,
+    /// While something is typed there: which entries of the listing
+    /// show, by their place in it.
+    filtered: Option<Vec<usize>>,
 }
 
 impl Explorer {
@@ -71,9 +76,60 @@ impl Explorer {
         &self.tree
     }
 
-    /// The entries the tree shows: those whose folders are all open.
-    pub(crate) fn visible(&self) -> impl Iterator<Item = &Entry> {
-        self.tree.visible(&self.expanded)
+    /// The entries the tree shows: those whose folders are all open, or,
+    /// while a filter is typed, those it finds with the folders above
+    /// them, whichever folders are open.
+    pub(crate) fn visible(&self) -> Box<dyn Iterator<Item = &Entry> + '_> {
+        match &self.filtered {
+            Some(shown) => Box::new(shown.iter().map(|&place| &self.tree.entries()[place])),
+            None => Box::new(self.tree.visible(&self.expanded)),
+        }
+    }
+
+    /// What is typed in the filter over the tree.
+    pub(crate) fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Takes what is typed in the filter (D98): the tree then shows the
+    /// notes, images and folders whose names hold it, whatever the case
+    /// of letters, under the folders they are in. Blanks alone filter
+    /// nothing. Which folders are open is kept for when the filter is
+    /// emptied.
+    pub(crate) fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.refilter();
+    }
+
+    /// Works out which entries the filter shows in the listing as it is.
+    fn refilter(&mut self) {
+        let wanted = self.filter.trim().to_lowercase();
+        if wanted.is_empty() {
+            self.filtered = None;
+            return;
+        }
+        let entries = self.tree.entries();
+        let found: Vec<bool> = entries
+            .iter()
+            .map(|entry| {
+                let name = match entry.kind {
+                    EntryKind::Note => entry.path.stem(),
+                    EntryKind::Folder | EntryKind::Image => entry.path.name(),
+                };
+                name.to_lowercase().contains(&wanted)
+            })
+            .collect();
+        let above: BTreeSet<VaultPath> = entries
+            .iter()
+            .zip(&found)
+            .filter(|(_, found)| **found)
+            .flat_map(|(entry, _)| std::iter::successors(entry.path.parent(), VaultPath::parent))
+            .collect();
+        self.filtered = Some(
+            (0..entries.len())
+                .filter(|&place| found[place] || above.contains(&entries[place].path))
+                .collect(),
+        );
     }
 
     /// The shown entry whose row lies `offset` below the top of the first
@@ -90,9 +146,10 @@ impl Explorer {
         self.visible().nth(row)
     }
 
-    /// Whether `folder` is open.
+    /// Whether `folder` shows as open: it is open, or a filter is typed,
+    /// under which every folder shown leads to what was found.
     pub(crate) fn is_expanded(&self, folder: &VaultPath) -> bool {
-        self.expanded.contains(folder)
+        self.filtered.is_some() || self.expanded.contains(folder)
     }
 
     /// What the row of `entry` draws before its name.
@@ -227,6 +284,7 @@ impl Explorer {
         } else {
             listing.map(|tree| {
                 self.tree = tree;
+                self.refilter();
                 // A folder deleted outside Pothi can no longer take new
                 // entries.
                 self.selection
@@ -247,6 +305,9 @@ impl Explorer {
         self.expanded.clear();
         self.selection = None;
         self.scans.abandon();
+        // What was typed was about the vault before.
+        self.filter.clear();
+        self.filtered = None;
     }
 }
 

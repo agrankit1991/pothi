@@ -446,7 +446,7 @@ pub(crate) enum Notice {
 }
 
 /// What happens to the window around the note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WindowEvent {
     /// The user picked an entry of the menu bar (D72) or of the editor's
     /// menu (D71), which runs this command.
@@ -455,6 +455,8 @@ pub(crate) enum WindowEvent {
     ToggleFileTree,
     /// Closes every folder of the file tree.
     CollapseFolders,
+    /// What is typed in the filter over the file tree changed (D98).
+    FilterTree(String),
     /// Shows or closes the dialog that says what Pothi is.
     ShowAbout(bool),
     /// Shows the settings screen in the Context panel's place, or closes
@@ -1023,9 +1025,15 @@ impl cosmic::Application for Pothi {
         let under_rows = cosmic::iced::widget::space()
             .width(Length::Fill)
             .height(ROW_HEIGHT);
-        let is_empty = self.explorer.tree().entries().is_empty();
-        let hint = is_empty
-            .then(|| widget::container(text::body(fl!("vault-empty"))).padding(space.space_xs));
+        let hint_text = if self.explorer.tree().entries().is_empty() {
+            Some(fl!("vault-empty"))
+        } else if self.explorer.visible().next().is_none() {
+            Some(fl!("tree-filter-none"))
+        } else {
+            None
+        };
+        let hint =
+            hint_text.map(|hint| widget::container(text::body(hint)).padding(space.space_xs));
         let list = widget::column::with_children(rows.collect::<Vec<_>>())
             .push_maybe(hint)
             .push(under_rows)
@@ -1046,9 +1054,20 @@ impl cosmic::Application for Pothi {
             .class(cosmic::style::iced::Scrollable::Minimal)
             .height(Length::Fill);
         let header = self.tree_header(vault).map(cosmic::Action::App);
+        // Typing narrows the tree to the names that hold it (D98).
+        let filter = widget::container(
+            widget::search_input(fl!("tree-filter"), self.explorer.filter())
+                .on_input(|filter| {
+                    cosmic::Action::App(Message::Window(WindowEvent::FilterTree(filter)))
+                })
+                .on_clear(cosmic::Action::App(Message::Window(
+                    WindowEvent::FilterTree(String::new()),
+                ))),
+        )
+        .padding([0, space.space_xs, space.space_xxs, space.space_xs]);
         // libcosmic shrinks the bar's place to its content, where a name
         // that fills its row would have no width: the tree sets its own.
-        let tree = widget::container(cosmic::iced::widget::column![header, scroll])
+        let tree = widget::container(cosmic::iced::widget::column![header, filter, scroll])
             .width(TREE_WIDTH)
             .height(Length::Fill)
             .class(cosmic::theme::Container::custom(nav_bar::nav_bar_style));
@@ -2932,6 +2951,7 @@ impl Pothi {
             }
             WindowEvent::ToggleFileTree => self.core.nav_bar_toggle(),
             WindowEvent::CollapseFolders => self.explorer.collapse_all(),
+            WindowEvent::FilterTree(filter) => self.explorer.set_filter(filter),
             WindowEvent::ShowAbout(shows) => self.shows_about = shows,
             WindowEvent::ShowSettings(shows) => {
                 self.settings = shows.then(SettingsScreen::default);
