@@ -50,6 +50,7 @@ use crate::settings_screen::{
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
 use crate::text_query::{MatchSwitch, Matching};
+use crate::vault_replace::{ReplaceStage, Replaced, VaultReplace};
 use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
@@ -303,6 +304,8 @@ pub(crate) struct Pothi {
     search: NoteSearch,
     /// The search across the vault's notes, shown as a dialog (D79).
     vault_search: VaultSearch,
+    /// The part of that dialog that replaces what the search found (D86).
+    vault_replace: VaultReplace,
     /// The spot of a note a found line or a followed link leads to,
     /// while its note is on its way into the editor (D79, D80).
     awaited_spot: Option<AwaitedSpot>,
@@ -609,6 +612,28 @@ pub(crate) enum VaultSearchEvent {
     Open,
     /// Close the dialog.
     Close,
+    /// Something happened to the part of the dialog that replaces.
+    Replace(VaultReplaceEvent),
+}
+
+/// What happens to the part of the vault search's dialog that replaces
+/// what the search found (D86).
+#[derive(Debug, Clone)]
+pub(crate) enum VaultReplaceEvent {
+    /// Show the dialog with the part that replaces.
+    Show,
+    /// Show the part that replaces, or put it away.
+    Toggle,
+    /// The text to put in changed.
+    Template(String),
+    /// Ask whether to replace what the search found.
+    Ask,
+    /// The question was answered: replace, or leave the notes alone.
+    Answer(bool),
+    /// Stop the replacement under way.
+    Stop,
+    /// A replacement ended, with what it did to the notes on disk.
+    Done(RunTicket, Replaced),
 }
 
 /// The search bar's fields.
@@ -764,6 +789,7 @@ impl cosmic::Application for Pothi {
             links: LinkSuggestions::default(),
             search: NoteSearch::default(),
             vault_search: VaultSearch::default(),
+            vault_replace: VaultReplace::default(),
             awaited_spot: None,
             keymap: Keymap::default(),
             shortcuts: Shortcuts::default(),
@@ -987,7 +1013,10 @@ impl cosmic::Application for Pothi {
         } else if self.switcher.take().is_some() {
             Task::none()
         } else if self.vault_search.is_shown() {
-            self.vault_search.hide();
+            // A question about replacing is taken back first.
+            if !self.vault_replace.cancel() {
+                self.close_vault_search();
+            }
             Task::none()
         } else if !self.search.is_shown() {
             Task::none()
@@ -1742,6 +1771,7 @@ impl Pothi {
         // vault being open (D79).
         self.vault_search.hide();
         self.vault_search.forget();
+        self.vault_replace.forget();
         self.awaited_spot = None;
         // The address asked about is note text too.
         self.link_question = None;
@@ -2631,6 +2661,7 @@ impl Pothi {
             AppCommand::FindNext => Message::Search(SearchEvent::Step(Step::Next)),
             AppCommand::FindPrevious => Message::Search(SearchEvent::Step(Step::Previous)),
             AppCommand::FindInVault => Message::VaultSearch(VaultSearchEvent::Show),
+            AppCommand::ReplaceInVault => replace_event(VaultReplaceEvent::Show),
         }
     }
 
@@ -3179,8 +3210,21 @@ impl Pothi {
     /// Applies what happened to the search across the vault (D79), and
     /// starts the reading of the vault it asks for.
     fn vault_search_event(&mut self, event: VaultSearchEvent) -> Task<Message> {
+        if matches!(
+            event,
+            VaultSearchEvent::Query(_)
+                | VaultSearchEvent::Toggle(_)
+                | VaultSearchEvent::Names(_)
+                | VaultSearchEvent::Tags(_)
+                | VaultSearchEvent::Folder(_)
+        ) {
+            // A question or a report about replacing was about the search
+            // as it stood.
+            self.vault_replace.settle();
+        }
         let reading = match event {
-            VaultSearchEvent::Show => return self.show_vault_search(),
+            VaultSearchEvent::Show => return self.show_vault_search(false),
+            VaultSearchEvent::Replace(event) => return self.vault_replace_event(event),
             VaultSearchEvent::Query(query) => self.vault_search.set_query(query),
             VaultSearchEvent::Toggle(switch) => self.vault_search.toggle(switch),
             VaultSearchEvent::Names(names) => self.vault_search.set_names(names),
@@ -3190,6 +3234,8 @@ impl Pothi {
             }
             VaultSearchEvent::Read(ticket, found) => {
                 self.vault_search.finished(ticket, found);
+                self.vault_replace
+                    .found_again(self.vault_search.settled_tally());
                 None
             }
             VaultSearchEvent::Press(index) => {
@@ -3210,21 +3256,84 @@ impl Pothi {
                 };
             }
             VaultSearchEvent::Close => {
-                self.vault_search.hide();
+                self.close_vault_search();
                 None
             }
         };
         self.read_vault(reading)
     }
 
+    /// Closes the vault search's dialog; a question or a report about
+    /// replacing goes with it, and a replacement under way goes on.
+    fn close_vault_search(&mut self) {
+        self.vault_search.hide();
+        self.vault_replace.settle();
+    }
+
+    /// Carries out what happens to the part of the vault search's dialog
+    /// that replaces (D86).
+    fn vault_replace_event(&mut self, event: VaultReplaceEvent) -> Task<Message> {
+        match event {
+            VaultReplaceEvent::Show => return self.show_vault_search(true),
+            VaultReplaceEvent::Toggle => self.vault_replace.toggle(),
+            VaultReplaceEvent::Template(template) => self.vault_replace.set_template(template),
+            VaultReplaceEvent::Ask => self.vault_replace.ask(self.vault_search.settled_tally()),
+            VaultReplaceEvent::Answer(true) => return self.replace_in_vault(),
+            VaultReplaceEvent::Answer(false) => {
+                self.vault_replace.cancel();
+            }
+            VaultReplaceEvent::Stop => self.vault_replace.stop(),
+            VaultReplaceEvent::Done(ticket, on_disk) => {
+                if self.vault_replace.finished(ticket, on_disk) {
+                    // The notes changed: the tree's marks, the index and
+                    // what the search lists follow.
+                    return self.files_changed();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Starts the replacement the user agreed to (D86): the open note
+    /// changes in the editor, as one step to undo, and every other note
+    /// the search reads is rewritten off the UI thread, which ends with
+    /// [`VaultReplaceEvent::Done`].
+    fn replace_in_vault(&mut self) -> Task<Message> {
+        let Some(vault) = self.vault.clone() else {
+            return Task::none();
+        };
+        let open = self
+            .session
+            .note()
+            .map(|note| (note, self.session.document()));
+        let Some((replacing, edit)) = self
+            .vault_replace
+            .begin(self.vault_search.looked_for(), open)
+        else {
+            return Task::none();
+        };
+        if let Some(edit) = edit {
+            self.edit(edit);
+        }
+        let tree = self.explorer.tree().clone();
+        let index = Arc::clone(&self.index);
+        let rewriting = in_background(move || {
+            let on_disk = replacing.carried_out(&vault, &tree, &index);
+            replace_event(VaultReplaceEvent::Done(replacing.run.ticket, on_disk))
+        });
+        Task::batch([self.finish(None), rewriting])
+    }
+
     /// Shows the dialog that searches the vault, its field focused with
-    /// its text selected, over no other dialog. What was typed last is
+    /// its text selected, over no other dialog; `replaces` says whether
+    /// it opens with the part that replaces (D86). What was typed last is
     /// looked for again, since the notes may have changed. Without a
     /// vault there are no notes to search.
-    fn show_vault_search(&mut self) -> Task<Message> {
+    fn show_vault_search(&mut self, replaces: bool) -> Task<Message> {
         if self.vault.is_none() || self.dialog().is_some() {
             return Task::none();
         }
+        self.vault_replace.set_shown(replaces);
         let reading = self.vault_search.show();
         Task::batch([
             self.read_vault(reading),
@@ -3303,7 +3412,7 @@ impl Pothi {
     /// Closes the search's dialog and takes the editor to `place`, the
     /// run of a line it found.
     fn open_found(&mut self, place: SpotInNote) -> Task<Message> {
-        self.vault_search.hide();
+        self.close_vault_search();
         self.show_spot(place)
     }
 
@@ -3356,10 +3465,22 @@ impl Pothi {
     /// The dialog that searches the vault's notes (D79): the text with
     /// its switches, the folder and the names that say which notes are
     /// read, the lines found, and the selected line's note under them.
-    fn vault_search_dialog(&self) -> Element<'_, Message> {
+    /// The fields of the vault search's dialog: the text looked for with
+    /// its switches, which notes are read, and the part that replaces
+    /// (D86) while it shows: the text to put in and its button, then the
+    /// question, the replacement under way or its report.
+    fn vault_search_fields(&self) -> Element<'_, Message> {
         let search = &self.vault_search;
+        let replace = &self.vault_replace;
         let tree = self.explorer.tree();
-        let event = |event: VaultSearchEvent| Message::VaultSearch(event);
+        let rows_arrow = if replace.is_shown() {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        };
+        let rows = button::icon(icon::from_name(rows_arrow))
+            .extra_small()
+            .on_press(replace_event(VaultReplaceEvent::Toggle));
         let query = widget::search_input(fl!("vault-search-placeholder"), search.query())
             .id(vault_query_field())
             .on_input(|query| Message::VaultSearch(VaultSearchEvent::Query(query)))
@@ -3369,7 +3490,9 @@ impl Pothi {
             Message::VaultSearch(VaultSearchEvent::Toggle(switch))
         });
         let first = cosmic::iced::widget::Row::with_children(
-            std::iter::once(Element::from(query)).chain(switches),
+            [Element::from(rows), Element::from(query)]
+                .into_iter()
+                .chain(switches),
         )
         .spacing(SEARCH_BAR_SPACING)
         .align_y(Alignment::Center);
@@ -3396,6 +3519,33 @@ impl Pothi {
         let filters = cosmic::iced::widget::row![folder, names, tags]
             .spacing(2 * SEARCH_BAR_SPACING)
             .align_y(Alignment::Center);
+        let mut fields =
+            cosmic::iced::widget::column![first, filters].spacing(2 * SEARCH_BAR_SPACING);
+        if replace.is_shown() {
+            let template = text_input(fl!("search-replacement-placeholder"), replace.template())
+                .id(vault_template_field())
+                .on_input(|template| replace_event(VaultReplaceEvent::Template(template)))
+                .on_submit(|_| replace_event(VaultReplaceEvent::Ask))
+                .width(Length::Fill);
+            let all = button::standard(fl!("search-replace-all")).on_press_maybe(
+                replace
+                    .can_ask(search.settled_tally())
+                    .then(|| replace_event(VaultReplaceEvent::Ask)),
+            );
+            fields = fields.push(
+                cosmic::iced::widget::row![template, all]
+                    .spacing(SEARCH_BAR_SPACING)
+                    .align_y(Alignment::Center),
+            );
+            fields = fields.push_maybe(vault_replace_stage(replace.stage()));
+        }
+        fields.into()
+    }
+
+    fn vault_search_dialog(&self) -> Element<'_, Message> {
+        let search = &self.vault_search;
+        let event = |event: VaultSearchEvent| Message::VaultSearch(event);
+        let fields = self.vault_search_fields();
         let selected = search.selected();
         let rows = cosmic::iced::widget::Column::with_children(
             search
@@ -3430,8 +3580,7 @@ impl Pothi {
             .width(Length::Fill)
             .height(Length::FillPortion(1));
         let controls = cosmic::iced::widget::column![
-            first,
-            filters,
+            fields,
             text::caption(vault_tally_text(search.tally(), search.unread())),
             list,
             text::caption(previewed),
@@ -4821,6 +4970,87 @@ const CUT_MARK: &str = "...";
 /// showing the dialog can focus it.
 fn vault_query_field() -> widget::Id {
     widget::Id::new("vault-search-query")
+}
+
+/// The field of the vault search's dialog that takes the text to put in.
+fn vault_template_field() -> widget::Id {
+    widget::Id::new("vault-search-template")
+}
+
+/// The message for what happens to the part of the vault search's dialog
+/// that replaces.
+fn replace_event(event: VaultReplaceEvent) -> Message {
+    Message::VaultSearch(VaultSearchEvent::Replace(event))
+}
+
+/// What the part of the vault search's dialog that replaces shows under
+/// its field: the question with its answers, the replacement under way
+/// with its Stop button, or the report. Nothing while none of them
+/// stands.
+fn vault_replace_stage<'a>(stage: ReplaceStage) -> Option<Element<'a, Message>> {
+    let (told, buttons): (String, Vec<Element<'a, Message>>) = match stage {
+        ReplaceStage::Idle => return None,
+        ReplaceStage::Asking {
+            lines,
+            notes,
+            is_cut,
+        } => (
+            if is_cut {
+                fl!("vault-replace-question-cut", lines = lines)
+            } else {
+                fl!("vault-replace-question", lines = lines, notes = notes)
+            },
+            vec![
+                button::destructive(fl!("search-replace"))
+                    .on_press(replace_event(VaultReplaceEvent::Answer(true)))
+                    .into(),
+                button::standard(fl!("cancel"))
+                    .on_press(replace_event(VaultReplaceEvent::Answer(false)))
+                    .into(),
+            ],
+        ),
+        ReplaceStage::Replacing => (
+            fl!("vault-replace-running"),
+            vec![
+                button::standard(fl!("import-stop"))
+                    .on_press(replace_event(VaultReplaceEvent::Stop))
+                    .into(),
+            ],
+        ),
+        ReplaceStage::Done(replaced) => (vault_replaced_text(replaced), Vec::new()),
+    };
+    let told = Element::from(text::body(told).width(Length::Fill));
+    Some(
+        cosmic::iced::widget::Row::with_children(std::iter::once(told).chain(buttons))
+            .spacing(SEARCH_BAR_SPACING)
+            .align_y(Alignment::Center)
+            .into(),
+    )
+}
+
+/// The report of a replacement across the vault: what it replaced, then
+/// the notes it left as they were and those it could not read, when
+/// there are any.
+fn vault_replaced_text(replaced: Replaced) -> String {
+    let Replaced {
+        places,
+        notes,
+        missed,
+        unread,
+        is_stopped,
+    } = replaced;
+    let mut told = vec![if is_stopped {
+        fl!("vault-replace-stopped", places = places, notes = notes)
+    } else {
+        fl!("vault-replace-done", places = places, notes = notes)
+    }];
+    if missed > 0 {
+        told.push(fl!("vault-replace-missed", count = missed));
+    }
+    if unread > 0 {
+        told.push(fl!("vault-search-unread", count = unread));
+    }
+    told.join(". ")
 }
 
 /// The list of lines the vault's search found, so the keyboard's

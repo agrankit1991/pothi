@@ -397,6 +397,35 @@ command-align-default = Align column: none
 
 find-in-vault = Find in vault
 find-in-vault-menu = Find in vault...
+replace-in-vault = Replace in vault
+replace-in-vault-menu = Replace in vault...
+vault-replace-question = Replace it in { $lines ->
+    [one] { $lines } line
+   *[other] { $lines } lines
+} of { $notes ->
+    [one] { $notes } note
+   *[other] { $notes } notes
+}? Each note's text from before is kept among its versions.
+vault-replace-question-cut = Replace it in every note the search reads? They hold more than the { $lines } lines listed. Each note's text from before is kept among its versions.
+vault-replace-running = Replacing...
+vault-replace-done = Replaced { $places ->
+    [one] { $places } place
+   *[other] { $places } places
+} in { $notes ->
+    [one] { $notes } note
+   *[other] { $notes } notes
+}
+vault-replace-stopped = Stopped after { $places ->
+    [one] { $places } place
+   *[other] { $places } places
+} in { $notes ->
+    [one] { $notes } note
+   *[other] { $notes } notes
+}
+vault-replace-missed = { $count ->
+    [one] { $count } note holds the text and stays as it was
+   *[other] { $count } notes hold the text and stay as they were
+}
 vault-search-title = Find in vault
 vault-search-placeholder = Text to find in every note
 vault-search-names = Notes named: plan, 2026-*

@@ -244,19 +244,11 @@ impl NoteSearch {
     pub(crate) fn replace_here(&mut self, document: &Document) -> Option<(Action, Position)> {
         self.refresh(document);
         let mark = &self.found[self.place(document)?];
-        let start = line_starts(document)[mark.line] + mark.bytes.start;
-        let range = start..start + mark.bytes.len();
-        let text = self.put_in(document, mark);
-        let after = end_of_text(&text, start_of(mark));
-        Some((Action::ReplaceRanges(vec![(range, text)]), after))
-    }
-
-    /// The text that goes in the place `mark` names: the replacement as
-    /// typed, or for a pattern with what its groups matched there
-    /// ([`TextQuery::replacement_at`]).
-    fn put_in(&self, document: &Document, mark: &Mark) -> String {
-        self.looked_for
-            .replacement_at(document.line(mark.line), &mark.bytes, &self.replacement)
+        let edits =
+            self.looked_for
+                .replacements(document, std::slice::from_ref(mark), &self.replacement);
+        let after = end_of_text(&edits.first()?.1, start_of(mark));
+        Some((Action::ReplaceRanges(edits), after))
     }
 
     /// The edit that puts the replacement in every place found, as one
@@ -266,15 +258,9 @@ impl NoteSearch {
         if self.found.is_empty() {
             return None;
         }
-        let starts = line_starts(document);
         let edits = self
-            .found
-            .iter()
-            .map(|mark| {
-                let start = starts[mark.line] + mark.bytes.start;
-                (start..start + mark.bytes.len(), self.put_in(document, mark))
-            })
-            .collect();
+            .looked_for
+            .replacements(document, &self.found, &self.replacement);
         Some(Action::ReplaceRanges(edits))
     }
 
@@ -345,18 +331,6 @@ fn end_of_text(text: &str, start: Position) -> Position {
         || Position::new(start.line, start.byte + text.len()),
         |(before, last)| Position::new(start.line + before.matches('\n').count() + 1, last.len()),
     )
-}
-
-/// The byte each line of `document` starts at in [`Document::text`],
-/// which joins the lines with one `\n` each.
-fn line_starts(document: &Document) -> Vec<usize> {
-    (0..document.line_count())
-        .scan(0, |next, line| {
-            let start = *next;
-            *next += document.line(line).len() + 1;
-            Some(start)
-        })
-        .collect()
 }
 
 #[cfg(test)]

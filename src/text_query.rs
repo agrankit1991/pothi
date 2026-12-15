@@ -164,6 +164,39 @@ impl TextQuery {
             },
         )
     }
+
+    /// What puts `template` in each of `marks`, places of `document`
+    /// that [`marks_in`](Self::marks_in) gave: for every place, its
+    /// bytes in [`Document::text`] and the text that goes there, as
+    /// `Action::ReplaceRanges` takes them to replace all in one step.
+    pub(crate) fn replacements(
+        &self,
+        document: &Document,
+        marks: &[Mark],
+        template: &str,
+    ) -> Vec<(Range<usize>, String)> {
+        let starts = line_starts(document);
+        marks
+            .iter()
+            .map(|mark| {
+                let start = starts[mark.line] + mark.bytes.start;
+                let text = self.replacement_at(document.line(mark.line), &mark.bytes, template);
+                (start..start + mark.bytes.len(), text)
+            })
+            .collect()
+    }
+}
+
+/// The byte each line of `document` starts at in [`Document::text`],
+/// which joins the lines with one `\n` each.
+fn line_starts(document: &Document) -> Vec<usize> {
+    (0..document.line_count())
+        .scan(0, |next, line| {
+            let start = *next;
+            *next += document.line(line).len() + 1;
+            Some(start)
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -171,8 +171,8 @@ fn the_edit_menu_ends_with_the_editors_menu() {
         .collect();
     assert!(edit.ends_with(&editors));
     // Undo, redo, the four entries of the search in the note and the
-    // one of the search across the vault, with two lines.
-    assert_eq!(edit.len(), editors.len() + 9);
+    // two of the search across the vault, with two lines.
+    assert_eq!(edit.len(), editors.len() + 10);
     assert_eq!(
         state_of(
             &menus(BARE, &document),

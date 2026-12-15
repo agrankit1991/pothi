@@ -1774,6 +1774,7 @@ fn every_app_command_has_its_message() {
             "Search(Step(Next))",
             "Search(Step(Previous))",
             "VaultSearch(Show)",
+            "VaultSearch(Replace(Show))",
         ]
     );
 }
@@ -6006,6 +6007,201 @@ fn the_vault_searchs_dialog_publishes_what_is_pressed_in_it() {
     // Without a line found there is nothing to open.
     vault_search(&mut pothi, VaultSearchEvent::Query("nowhere".into()));
     assert_eq!(pressed(&pothi, "Open"), "[]");
+}
+
+fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {
+    vault_search(pothi, VaultSearchEvent::Replace(event));
+}
+
+/// Shows the vault's search with the part that replaces, looking for
+/// "plan" in `searchable()` with "scheme" to put in.
+fn replacing_plan(pothi: &mut Pothi) {
+    vault_replace(pothi, VaultReplaceEvent::Show);
+    vault_search(pothi, VaultSearchEvent::Query("plan".into()));
+    vault_replace(pothi, VaultReplaceEvent::Template("scheme".into()));
+}
+
+const REPLACE_QUESTION: &str = "Replace it in \u{2068}\u{2068}3\u{2069} lines\u{2069} of \u{2068}\u{2068}2\u{2069} notes\u{2069}? Each note's text from before is kept among its versions.";
+
+#[test]
+fn replace_in_vault_opens_the_search_with_the_part_that_replaces() {
+    let (_folder, mut pothi) = searchable();
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::ReplaceInVault),
+        Some(Message::VaultSearch(VaultSearchEvent::Replace(
+            VaultReplaceEvent::Show
+        )))
+    ));
+    send(
+        &mut pothi,
+        chord_press("h", key::Code::KeyH, Modifiers::CTRL | Modifiers::SHIFT),
+    );
+    assert!(pothi.vault_search.is_shown());
+    assert!(pothi.vault_replace.is_shown());
+    assert!(dialog_shows(&pothi, "Replace all"));
+    // Nothing is found yet, so there is nothing to replace.
+    assert_eq!(
+        format!("{:?}", click_in_dialog(&pothi, "Replace all")),
+        "[]"
+    );
+
+    // The arrow beside the field puts the part away and brings it back.
+    vault_replace(&mut pothi, VaultReplaceEvent::Toggle);
+    assert!(!pothi.vault_replace.is_shown());
+    assert!(!dialog_shows(&pothi, "Replace all"));
+    vault_replace(&mut pothi, VaultReplaceEvent::Toggle);
+    assert!(pothi.vault_replace.is_shown());
+
+    // Find in vault opens the dialog without it.
+    vault_search(&mut pothi, VaultSearchEvent::Close);
+    vault_search(&mut pothi, VaultSearchEvent::Show);
+    assert!(pothi.vault_search.is_shown());
+    assert!(!pothi.vault_replace.is_shown());
+}
+
+#[test]
+fn a_replacement_across_the_vault_asks_first_and_an_answer_of_no_changes_nothing() {
+    let (folder, mut pothi) = searchable();
+    replacing_plan(&mut pothi);
+    assert_eq!(
+        format!("{:?}", click_in_dialog(&pothi, "Replace all")),
+        "[VaultSearch(Replace(Ask))]"
+    );
+    vault_replace(&mut pothi, VaultReplaceEvent::Ask);
+    assert!(dialog_shows(&pothi, REPLACE_QUESTION));
+    assert_eq!(
+        format!("{:?}", click_in_dialog(&pothi, "Replace")),
+        "[VaultSearch(Replace(Answer(true)))]"
+    );
+    assert_eq!(
+        format!("{:?}", click_in_dialog(&pothi, "Cancel")),
+        "[VaultSearch(Replace(Answer(false)))]"
+    );
+    vault_replace(&mut pothi, VaultReplaceEvent::Answer(false));
+    assert!(!dialog_shows(&pothi, REPLACE_QUESTION));
+
+    // Escape takes the question back, and only then closes the dialog.
+    vault_replace(&mut pothi, VaultReplaceEvent::Ask);
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.vault_search.is_shown());
+    assert!(!dialog_shows(&pothi, REPLACE_QUESTION));
+    // Another text looked for is another question.
+    vault_replace(&mut pothi, VaultReplaceEvent::Ask);
+    vault_search(&mut pothi, VaultSearchEvent::Query("old".into()));
+    assert_eq!(pothi.vault_replace.stage(), ReplaceStage::Idle);
+    // Agreeing to a question that was not asked replaces nothing.
+    vault_replace(&mut pothi, VaultReplaceEvent::Answer(true));
+    vault_replace(&mut pothi, VaultReplaceEvent::Stop);
+    assert_eq!(pothi.vault_replace.stage(), ReplaceStage::Idle);
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(!pothi.vault_search.is_shown());
+
+    assert_eq!(
+        pothi.session.document().text(),
+        "the plan\n\nsecond Plan line"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\nan old plan"
+    );
+}
+
+#[test]
+fn an_agreed_replacement_rewrites_the_notes_keeps_their_text_and_reports() {
+    let (folder, mut pothi) = searchable();
+    replacing_plan(&mut pothi);
+    vault_replace(&mut pothi, VaultReplaceEvent::Ask);
+    vault_replace(&mut pothi, VaultReplaceEvent::Answer(true));
+
+    // The open note changed in the editor, the other on disk.
+    assert_eq!(
+        pothi.session.document().text(),
+        "the scheme\n\nsecond scheme line"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\nan old scheme"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("top.md")).unwrap(),
+        "top"
+    );
+    let vault = pothi.vault.clone().expect("a vault is open");
+    let kept = |note: &str| {
+        let note = VaultPath::new(note).unwrap();
+        let versions = vault.versions(&note).unwrap();
+        versions
+            .iter()
+            .map(|version| vault.read_version(&note, version).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kept("projects/old.md"), ["old\nan old plan"]);
+    assert_eq!(kept("plan.md"), ["the plan\n\nsecond Plan line"]);
+    assert_eq!(kept("top.md").len(), 0);
+
+    assert!(dialog_shows(
+        &pothi,
+        "Replaced \u{2068}\u{2068}3\u{2069} places\u{2069} in \u{2068}\u{2068}2\u{2069} notes\u{2069}"
+    ));
+    // The search read the notes again and finds the text nowhere.
+    assert_eq!(found_lines(&pothi).len(), 0);
+
+    // One undo takes the open note back.
+    send(&mut pothi, Message::Edit(Action::Undo));
+    assert_eq!(
+        pothi.session.document().text(),
+        "the plan\n\nsecond Plan line"
+    );
+}
+
+#[test]
+fn a_replacement_under_way_shows_its_stop_button() {
+    let (_folder, mut pothi) = searchable();
+    replacing_plan(&mut pothi);
+    vault_replace(&mut pothi, VaultReplaceEvent::Ask);
+    // The task is left undriven, so its end never arrives.
+    drop(pothi.update(replace_event(VaultReplaceEvent::Answer(true))));
+    assert_eq!(pothi.vault_replace.stage(), ReplaceStage::Replacing);
+    assert!(dialog_shows(&pothi, "Replacing..."));
+    assert_eq!(
+        format!("{:?}", click_in_dialog(&pothi, "Stop")),
+        "[VaultSearch(Replace(Stop))]"
+    );
+    vault_replace(&mut pothi, VaultReplaceEvent::Stop);
+    // Closing the dialog leaves it running.
+    vault_search(&mut pothi, VaultSearchEvent::Close);
+    assert_eq!(pothi.vault_replace.stage(), ReplaceStage::Replacing);
+}
+
+#[test]
+fn a_replacements_report_tells_what_was_left_and_whether_it_was_stopped() {
+    let replaced = Replaced {
+        places: 1,
+        notes: 1,
+        missed: 2,
+        unread: 1,
+        is_stopped: true,
+    };
+    assert_eq!(
+        vault_replaced_text(replaced),
+        "Stopped after \u{2068}\u{2068}1\u{2069} place\u{2069} in \u{2068}\u{2068}1\u{2069} note\u{2069}. \u{2068}2\u{2069} notes hold the text and stay as they were. \u{2068}\u{2068}1\u{2069} note\u{2069} could not be read"
+    );
+    assert!(vault_replace_stage(ReplaceStage::Idle).is_none());
+    let cut = vault_replace_stage(ReplaceStage::Asking {
+        lines: 1000,
+        notes: 40,
+        is_cut: true,
+    })
+    .expect("a question shows");
+    assert!(
+        text_at(
+            &mut simulator(cut),
+            "Replace it in every note the search reads? They hold more than the \u{2068}1000\u{2069} lines listed. Each note's text from before is kept among its versions."
+        )
+        .is_some()
+    );
 }
 
 /// `notes()` with headings, opened in Pothi with `plan.md` open: `plan.md`

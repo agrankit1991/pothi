@@ -12,7 +12,7 @@ paths:
 > - **What this is:** the security and licensing rules for Pothi's code and dependencies. Loads when Rust code, a manifest, `Cargo.lock` or `deny.toml` is read or edited.
 > - **Why:** the user asked, on 2026-12-12, for no vulnerabilities and no licenses the project cannot legally ship under MIT OR Apache-2.0 (D12). Pothi opens notes that may come from anyone and will run third-party plugins, so notes and plugins are untrusted input.
 > - **Enforced by:** `cargo deny check` (advisories, licenses, bans, sources; policy in `deny.toml`), `unsafe_code = "forbid"` and the lint bar (D11). Both run in `just check`.
-> - **Last updated:** 2026-12-16 (what a search finds, D79; which addresses a click hands to the desktop, D81, after a question, D82).
+> - **Last updated:** 2026-12-16 (what a search finds, D79; which addresses a click hands to the desktop, D81, after a question, D82; replacing across the vault, D86).
 
 ## Dependencies
 
@@ -51,6 +51,7 @@ paths:
 - **The diagnostic log (D41)** is private: its folder is created 0700 and the file 0600 on unix, since records name notes' paths. Pothi's own records never hold note contents; at `trace` level, records from other crates may include data they handle (not verified crate by crate), which is why the default keeps warnings and errors only.
 - **Pothi takes no drops from other apps** (D45): on Hyprland a drop never finishes and stalls every app the drag touched. When drops return, they accept Copy only (D40): a drag source that honours Move deletes its file once dropped, so a Move drop would remove the note the user dragged in.
 - Note writes are atomic (write to a temporary file in the same directory, then rename) and never follow a symlink out of the vault.
+- **A change to many notes at once asks first and can be taken back** (D86). Replacing across the vault starts only after a question that names how much it changes; each note is written through `Vault::rewrite_once_kept`, so only a note still as it was read is written, and only once its text from before is a version. The text looked for and the text put in are the user's words about notes: neither is logged. New work of this kind (a rename of a tag in every note, say) follows the same three rules.
 - No secrets in the repository. Personal and machine-specific files stay git-ignored (`CLAUDE.local.md`, `.claude/settings.local.json`).
 
 ## Code

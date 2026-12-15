@@ -32,6 +32,9 @@
 # Finding text in every note of the vault (D79).
 "vault.find" = ["Ctrl+Shift+F"]
 
+# Replacing text in every note the vault's search reads (D86).
+"vault.replace" = ["Ctrl+Shift+H"]
+
 # Going back and forward between the notes shown (D42).
 "navigation.back" = ["Alt+Left"]
 "navigation.forward" = ["Alt+Right"]

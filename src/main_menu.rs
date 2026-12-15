@@ -127,6 +127,11 @@ fn edit(state: MenuState, document: &Document) -> Vec<MenuEntry<Command>> {
             AppCommand::FindInVault,
             state.has_vault,
         ),
+        app(
+            fl!("replace-in-vault-menu"),
+            AppCommand::ReplaceInVault,
+            state.has_vault,
+        ),
         MenuEntry::Divider,
     ];
     entries.extend(

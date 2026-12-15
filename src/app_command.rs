@@ -60,11 +60,14 @@ pub(crate) enum AppCommand {
     /// Shows the dialog that looks for text in every note of the vault
     /// (D79).
     FindInVault,
+    /// Shows that dialog with the part that replaces what it finds
+    /// (D86).
+    ReplaceInVault,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -88,6 +91,7 @@ impl AppCommand {
         Self::FindNext,
         Self::FindPrevious,
         Self::FindInVault,
+        Self::ReplaceInVault,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -116,6 +120,7 @@ impl AppCommand {
             Self::FindNext => "note.find-next",
             Self::FindPrevious => "note.find-previous",
             Self::FindInVault => "vault.find",
+            Self::ReplaceInVault => "vault.replace",
         }
     }
 

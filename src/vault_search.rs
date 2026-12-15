@@ -166,6 +166,38 @@ impl Scope {
             .is_none_or(|folder| note.is_within(folder))
             && self.names.passes(note.stem())
     }
+
+    /// Whether `note`, open in the editor with `text` there, is one the
+    /// search reads: its tags are those the text names, so a tag typed
+    /// and not yet saved counts.
+    pub(crate) fn reads_open(&self, note: &VaultPath, text: &str) -> bool {
+        self.holds(note) && (self.tags.is_empty() || self.tags.passes(&outline(text).tags))
+    }
+
+    /// The notes of `tree` the search reads, in the tree's order. `open`
+    /// is the note in the editor with its text there
+    /// ([`reads_open`](Self::reads_open)); any other note's tags are
+    /// those `index` holds for it, so a note the index has not read yet
+    /// carries none.
+    pub(crate) fn notes<'a>(
+        &self,
+        tree: &'a Tree,
+        index: &Index,
+        open: Option<(&VaultPath, &str)>,
+    ) -> Vec<&'a VaultPath> {
+        let reads_open = open
+            .filter(|_| !self.tags.is_empty())
+            .map(|(note, text)| (note, self.reads_open(note, text)));
+        tree.entries()
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Note)
+            .map(|entry| &entry.path)
+            .filter(|note| match reads_open {
+                Some((open, is_read)) if open == *note => is_read,
+                _ => self.holds(note) && self.tags.passes(index.tags(note)),
+            })
+            .collect()
+    }
 }
 
 /// A line's text as a result shows it: the whole line less the blanks it
@@ -296,21 +328,7 @@ impl Reading {
         index: &Index,
         open: Option<(&VaultPath, &str)>,
     ) -> Option<Found> {
-        let tags = &self.scope.tags;
-        let open_tags = open
-            .filter(|_| !tags.is_empty())
-            .map(|(note, text)| (note, outline(text).tags));
-        let is_tagged = |note: &VaultPath| match &open_tags {
-            Some((open, in_editor)) if *open == note => tags.passes(in_editor),
-            _ => tags.passes(index.tags(note)),
-        };
-        let notes: Vec<&VaultPath> = tree
-            .entries()
-            .iter()
-            .filter(|entry| entry.kind == EntryKind::Note)
-            .map(|entry| &entry.path)
-            .filter(|note| self.scope.holds(note) && is_tagged(note))
-            .collect();
+        let notes = self.scope.notes(tree, index, open);
         let taken = AtomicUsize::new(0);
         let read = pothi_parallel_map::mapped(&notes, |note| {
             let room = MAX_LINES.saturating_sub(taken.load(Ordering::Relaxed));
@@ -570,12 +588,30 @@ impl VaultSearch {
         Some(Reading {
             run,
             query: self.looked_for.clone(),
-            scope: Scope {
-                folder: self.folder.clone(),
-                names: NameFilter::new(&self.names),
-                tags: TagFilter::new(&self.tags),
-            },
+            scope: self.scope(),
         })
+    }
+
+    /// Where the search looks, as its fields say.
+    fn scope(&self) -> Scope {
+        Scope {
+            folder: self.folder.clone(),
+            names: NameFilter::new(&self.names),
+            tags: TagFilter::new(&self.tags),
+        }
+    }
+
+    /// What the search looks for and where, for work on the notes it
+    /// found (replacing, D86); `None` while it looks for nothing.
+    pub(crate) fn looked_for(&self) -> Option<(TextQuery, Scope)> {
+        (!self.looked_for.is_empty()).then(|| (self.looked_for.clone(), self.scope()))
+    }
+
+    /// What the dialog tells under its fields once no reading is under
+    /// way: what the notes hold as last read, with no result of an
+    /// earlier search standing in for it.
+    pub(crate) fn settled_tally(&self) -> Option<VaultTally> {
+        self.reading.is_none().then(|| self.tally())
     }
 
     /// Takes what the reading `ticket` names found, with the first line

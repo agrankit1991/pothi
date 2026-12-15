@@ -44,6 +44,7 @@ fn app(command: AppCommand) -> String {
         AppCommand::FindNext => fl!("find-next"),
         AppCommand::FindPrevious => fl!("find-previous"),
         AppCommand::FindInVault => fl!("find-in-vault"),
+        AppCommand::ReplaceInVault => fl!("replace-in-vault"),
     }
 }
 
