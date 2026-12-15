@@ -9,6 +9,7 @@
 
 use crate::app_command::{AppCommand, Command, is_known};
 use crate::background_run::{Run, RunTicket};
+use crate::command_names;
 use crate::comparison::{Comparison, Row};
 use crate::config_change::ConfigChange;
 use crate::config_file::{self, Config};
@@ -312,6 +313,8 @@ pub(crate) struct Pothi {
     awaited_spot: Option<AwaitedSpot>,
     /// Which shortcut runs which command (D43).
     keymap: Keymap,
+    /// Every command with its name, for the command palette (D93).
+    commands: Vec<(Command, String)>,
     /// The keymap's shortcuts as the editor answers them.
     shortcuts: Shortcuts,
     /// The keymap's chords as menus draw them beside their entries (D72).
@@ -524,6 +527,9 @@ pub(crate) enum TreeDrag {
 /// What happens to the quick switcher while it shows.
 #[derive(Debug, Clone)]
 pub(crate) enum SwitcherEvent {
+    /// Show the switcher looking for a command: the command palette
+    /// (D93).
+    ShowCommands,
     /// The user typed in the switcher.
     Query(String),
     /// The user pressed Enter: go to the selected choice.
@@ -815,6 +821,7 @@ impl cosmic::Application for Pothi {
             vault_replace: VaultReplace::default(),
             awaited_spot: None,
             keymap: Keymap::default(),
+            commands: command_names::named(),
             shortcuts: Shortcuts::default(),
             key_binds: HashMap::new(),
             shows_about: false,
@@ -2812,6 +2819,7 @@ impl Pothi {
             AppCommand::CloseTab => Message::Tab(TabEvent::CloseShown),
             AppCommand::NextTab => Message::Tab(TabEvent::Step(true)),
             AppCommand::PreviousTab => Message::Tab(TabEvent::Step(false)),
+            AppCommand::OpenCommands => Message::Switcher(SwitcherEvent::ShowCommands),
         }
     }
 
@@ -3336,15 +3344,23 @@ impl Pothi {
         Task::none()
     }
 
-    /// Shows the quick switcher with its field focused, over no other
-    /// dialog. Without a vault there are no notes to find.
     /// Applies what happened to the quick switcher. Events for a switcher
-    /// already closed change nothing.
+    /// already closed change nothing, but the one that shows it looking
+    /// for a command (D93), over no other dialog and with or without a
+    /// vault.
     fn follow_switcher(&mut self, event: SwitcherEvent) -> Task<Message> {
+        if matches!(event, SwitcherEvent::ShowCommands) {
+            if self.dialog().is_some() {
+                return Task::none();
+            }
+            self.switcher = Some(QuickSwitcher::for_commands());
+            return text_input::focus(switcher_field());
+        }
         let Some(switcher) = &mut self.switcher else {
             return Task::none();
         };
         match event {
+            SwitcherEvent::ShowCommands => {}
             SwitcherEvent::Query(query) => switcher.set_query(query),
             SwitcherEvent::Submit => return self.switcher_pick(None),
             SwitcherEvent::Pick(index) => return self.switcher_pick(Some(index)),
@@ -3774,7 +3790,7 @@ impl Pothi {
             return Vec::new();
         };
         let here = self.explorer.working_folder(self.session.note());
-        switcher.choices(self.scope(), &self.index, here.as_ref())
+        switcher.choices(self.scope(), &self.index, here.as_ref(), &self.commands)
     }
 
     /// The notes a lookup chooses from: the vault's listing, with the notes
@@ -3796,15 +3812,57 @@ impl Pothi {
         };
         let index = index.or_else(|| switcher.selected(choices.len()));
         if let Some(choice) = index.and_then(|index| choices.into_iter().nth(index)) {
-            self.go_to(choice.destination)
+            match choice {
+                Choice::Place { destination, .. } => self.go_to(destination),
+                Choice::Command(command) => self.update(Message::Window(WindowEvent::Run(command))),
+            }
         } else {
             self.switcher = Some(switcher);
             Task::none()
         }
     }
 
-    /// The quick switcher: a field for a few letters of a note's name, and
-    /// the notes they match, the selected one marked.
+    /// What one of the switcher's choices shows: a note's name over its
+    /// folder, or the alias it was found by over its note; the note a
+    /// name would create; a command's name over its first shortcut.
+    fn choice_lines<'a>(&self, choice: Choice) -> Vec<Element<'a, Message>> {
+        match choice {
+            Choice::Place {
+                destination: Destination::Note(note),
+                alias: Some(alias),
+            } => vec![
+                text::body(alias).into(),
+                text::caption(without_md(note.as_str()).to_owned()).into(),
+            ],
+            Choice::Place {
+                destination: Destination::Note(note),
+                alias: None,
+            } => std::iter::once(text::body(note.stem().to_owned()).into())
+                .chain(
+                    note.parent()
+                        .map(|folder| text::caption(folder.as_str().to_owned()).into()),
+                )
+                .collect(),
+            Choice::Place {
+                destination: Destination::NewNote { name, .. },
+                ..
+            } => vec![text::body(fl!("switcher-create", name = name)).into()],
+            Choice::Command(command) => {
+                let chords = self.keymap.chords(command.id());
+                std::iter::once(text::body(command_names::name(command)).into())
+                    .chain(
+                        chords
+                            .first()
+                            .map(|chord| text::caption(chord.to_string()).into()),
+                    )
+                    .collect()
+            }
+        }
+    }
+
+    /// The quick switcher: a field for a few letters of a note's name, or
+    /// of a command's after a `>` (D93), and what they match, the selected
+    /// choice marked.
     fn switcher_dialog<'a>(&'a self, switcher: &'a QuickSwitcher) -> Element<'a, Message> {
         let choices = self.switcher_choices();
         let selected = switcher.selected(choices.len());
@@ -3813,28 +3871,16 @@ impl Pothi {
             .on_input(|query| Message::Switcher(SwitcherEvent::Query(query)))
             .on_submit(|_| Message::Switcher(SwitcherEvent::Submit));
         let list: Element<'a, Message> = if choices.is_empty() {
-            text::body(fl!("switcher-none")).into()
+            text::body(if switcher.finds_commands() {
+                fl!("switcher-no-command")
+            } else {
+                fl!("switcher-none")
+            })
+            .into()
         } else {
             let mut list = list::list_column();
             for (index, choice) in choices.into_iter().enumerate() {
-                let lines: Vec<Element<'a, Message>> = match (choice.destination, choice.alias) {
-                    // Found by an alias: the name looked for, then its note.
-                    (Destination::Note(note), Some(alias)) => vec![
-                        text::body(alias).into(),
-                        text::caption(without_md(note.as_str()).to_owned()).into(),
-                    ],
-                    (Destination::Note(note), None) => {
-                        std::iter::once(text::body(note.stem().to_owned()).into())
-                            .chain(
-                                note.parent()
-                                    .map(|folder| text::caption(folder.as_str().to_owned()).into()),
-                            )
-                            .collect()
-                    }
-                    (Destination::NewNote { name, .. }, _) => {
-                        vec![text::body(fl!("switcher-create", name = name)).into()]
-                    }
-                };
+                let lines = self.choice_lines(choice);
                 list = list.add(
                     list::button(cosmic::iced::widget::Column::with_children(lines).spacing(2))
                         .selected(Some(index) == selected)

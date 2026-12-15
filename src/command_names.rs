@@ -10,6 +10,17 @@ use pothi_editor::{
     CellAlignment, ColumnChange, EditorCommand, Formatting, Markup, RowChange, TableChange,
 };
 
+/// Every command with its name, the app's first: what the command
+/// palette lists and looks through (D93).
+pub(crate) fn named() -> Vec<(Command, String)> {
+    AppCommand::ALL
+        .into_iter()
+        .map(Command::App)
+        .chain(EditorCommand::ALL.into_iter().map(Command::Editor))
+        .map(|command| (command, name(command)))
+        .collect()
+}
+
 /// `command`'s name, understood without a menu around it.
 pub(crate) fn name(command: Command) -> String {
     match command {
@@ -48,6 +59,7 @@ fn app(command: AppCommand) -> String {
         AppCommand::CloseTab => fl!("close-tab"),
         AppCommand::NextTab => fl!("next-tab"),
         AppCommand::PreviousTab => fl!("previous-tab"),
+        AppCommand::OpenCommands => fl!("command-palette"),
     }
 }
 

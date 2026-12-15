@@ -2,24 +2,37 @@
 
 //! The quick switcher (D36): find a note from a few typed letters and open
 //! it, or create it when no note matches, without reaching for the mouse.
+//! Typed after a `>`, the letters find a command by its name and run it:
+//! the command palette (D93).
 
+use crate::app_command::Command;
 use crate::destination::{Destination, new_note};
+use crate::fuzzy_match::score;
 use crate::note_lookup::{Scope, lookup};
 use pothi_index::Index;
 use pothi_vault::VaultPath;
+use std::cmp::Reverse;
 
 /// How many choices the switcher shows: enough to pick from, few enough to
 /// fit its dialog without scrolling.
 pub(crate) const SHOWN: usize = 8;
 
+/// What a query starts with to look for a command (D93).
+pub(crate) const COMMAND_MARK: char = '>';
+
 /// One of the switcher's choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Choice {
-    /// Where picking it leads.
-    pub(crate) destination: Destination,
-    /// The alias of the note (D88) the typed letters found it by, for
-    /// showing the name the user looked for.
-    pub(crate) alias: Option<String>,
+pub(crate) enum Choice {
+    /// A place to go: a note, or the note a typed name would create.
+    Place {
+        /// Where picking it leads.
+        destination: Destination,
+        /// The alias of the note (D88) the typed letters found it by,
+        /// for showing the name the user looked for.
+        alias: Option<String>,
+    },
+    /// A command to run (D93).
+    Command(Command),
 }
 
 /// The switcher while it shows: what the user typed and which choice is
@@ -33,6 +46,29 @@ pub(crate) struct QuickSwitcher {
 }
 
 impl QuickSwitcher {
+    /// A switcher that opens looking for a command: its query holds the
+    /// [`COMMAND_MARK`] alone, for the user to type a name after.
+    pub(crate) fn for_commands() -> Self {
+        Self {
+            query: COMMAND_MARK.to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether what is typed looks for a command.
+    pub(crate) fn finds_commands(&self) -> bool {
+        self.typed_command().is_some()
+    }
+
+    /// What is typed of a command's name, after the mark and blanks;
+    /// `None` while the query looks for a note.
+    fn typed_command(&self) -> Option<&str> {
+        self.query
+            .trim_start()
+            .strip_prefix(COMMAND_MARK)
+            .map(str::trim)
+    }
+
     /// Notes that a press landed inside the switcher. The switcher reports
     /// each press on it before the app hears of the press itself, so
     /// [`QuickSwitcher::press_landed_outside`] can tell the two apart.
@@ -87,17 +123,43 @@ impl QuickSwitcher {
     /// aliases `names` holds, or when it finds none for typed letters,
     /// the note the typed name would create in `here` (D26's working
     /// folder; `None` is the vault's top), if it names one.
+    ///
+    /// After a [`COMMAND_MARK`], the choices are those of `commands`,
+    /// each with its name, whose names the letters match, best first
+    /// and then in the order given; with no letter typed, the first of
+    /// them as given.
     pub(crate) fn choices(
         &self,
         scope: Scope<'_>,
         names: &Index,
         here: Option<&VaultPath>,
+        commands: &[(Command, String)],
     ) -> Vec<Choice> {
+        if let Some(typed) = self.typed_command() {
+            let mut matched: Vec<(i32, usize)> = commands
+                .iter()
+                .enumerate()
+                .filter_map(|(place, (_, name))| {
+                    let rank = if typed.is_empty() {
+                        0
+                    } else {
+                        score(typed, name)?
+                    };
+                    Some((rank, place))
+                })
+                .collect();
+            matched.sort_by_key(|&(rank, place)| (Reverse(rank), place));
+            return matched
+                .into_iter()
+                .take(SHOWN)
+                .map(|(_, place)| Choice::Command(commands[place].0))
+                .collect();
+        }
         let found = lookup(&self.query, scope, names, SHOWN);
         if found.is_empty() && !self.query.trim().is_empty() {
             return new_note(self.query.trim(), here.cloned(), scope.tree)
                 .into_iter()
-                .map(|destination| Choice {
+                .map(|destination| Choice::Place {
                     destination,
                     alias: None,
                 })
@@ -105,7 +167,7 @@ impl QuickSwitcher {
         }
         found
             .into_iter()
-            .map(|found| Choice {
+            .map(|found| Choice::Place {
                 destination: Destination::Note(found.note.clone()),
                 alias: found.alias.map(str::to_owned),
             })

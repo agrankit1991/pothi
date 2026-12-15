@@ -69,11 +69,14 @@ pub(crate) enum AppCommand {
     NextTab,
     /// Goes to the tab before the one showing, round to the last (D91).
     PreviousTab,
+    /// Shows the command palette: every command, found by its name
+    /// (D93).
+    OpenCommands,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 27] = [
+    pub(crate) const ALL: [Self; 28] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -101,6 +104,7 @@ impl AppCommand {
         Self::CloseTab,
         Self::NextTab,
         Self::PreviousTab,
+        Self::OpenCommands,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -133,6 +137,7 @@ impl AppCommand {
             Self::CloseTab => "tab.close",
             Self::NextTab => "tab.next",
             Self::PreviousTab => "tab.previous",
+            Self::OpenCommands => "commands.open",
         }
     }
 

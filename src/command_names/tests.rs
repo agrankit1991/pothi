@@ -13,6 +13,18 @@ fn every_command() -> Vec<Command> {
 }
 
 #[test]
+fn the_named_commands_are_all_of_them_in_order() {
+    let named = named();
+    let commands: Vec<Command> = named.iter().map(|(command, _)| *command).collect();
+    assert_eq!(commands, every_command());
+    assert!(
+        named
+            .iter()
+            .all(|(command, shown)| *shown == name(*command))
+    );
+}
+
+#[test]
 fn every_command_has_a_name_of_its_own() {
     let commands = every_command();
     let names: HashSet<String> = commands.iter().map(|command| name(*command)).collect();

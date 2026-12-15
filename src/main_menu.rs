@@ -170,6 +170,7 @@ fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
             AppCommand::OpenSwitcher,
             state.has_vault,
         ),
+        app(fl!("command-palette-menu"), AppCommand::OpenCommands, true),
         MenuEntry::Divider,
         app(fl!("next-tab"), AppCommand::NextTab, state.open_tabs > 1),
         app(

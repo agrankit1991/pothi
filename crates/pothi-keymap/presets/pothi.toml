@@ -35,6 +35,9 @@
 # Replacing text in every note the vault's search reads (D86).
 "vault.replace" = ["Ctrl+Shift+H"]
 
+# The command palette: every command, found by its name (D93).
+"commands.open" = ["Ctrl+Shift+P"]
+
 # The tabs over the note (D91).
 "tab.close" = ["Ctrl+W"]
 "tab.next" = ["Ctrl+Tab"]

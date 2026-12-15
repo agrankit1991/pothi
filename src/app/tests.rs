@@ -1815,6 +1815,7 @@ fn every_app_command_has_its_message() {
             "Tab(CloseShown)",
             "Tab(Step(true))",
             "Tab(Step(false))",
+            "Switcher(ShowCommands)",
         ]
     );
 }
@@ -6275,6 +6276,79 @@ fn two_tabs_of_one_name_show_their_paths() {
     assert!(strip_shows(&pothi, "projects/plan"));
     // The one at the top is told apart by having no folder.
     assert!(strip_shows(&pothi, "plan"));
+}
+
+#[test]
+fn the_command_palette_finds_a_command_by_name_and_runs_it() {
+    // It opens without a vault too: commands such as opening one apply.
+    let mut pothi = start(None);
+    send(
+        &mut pothi,
+        chord_press("p", key::Code::KeyP, Modifiers::CTRL | Modifiers::SHIFT),
+    );
+    let switcher = pothi.switcher.as_ref().expect("the palette shows");
+    assert_eq!(switcher.query(), ">");
+    // With nothing typed after the mark the commands are listed as given.
+    assert!(dialog_shows(&pothi, "Save"));
+    assert!(dialog_shows(&pothi, "Ctrl+S"));
+    let task = pothi.on_escape();
+    drive(&mut pothi, task);
+    assert!(pothi.switcher.is_none());
+
+    let (_folder, mut pothi) = searchable();
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::OpenCommands),
+        Some(Message::Switcher(SwitcherEvent::ShowCommands))
+    ));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::ShowCommands));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query(">find vault".into())),
+    );
+    assert!(dialog_shows(&pothi, "Find in vault"));
+    assert!(dialog_shows(&pothi, "Ctrl+Shift+F"));
+    // Enter runs the best match: the palette closes and the search shows.
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert!(pothi.switcher.is_none());
+    assert!(pothi.vault_search.is_shown());
+    vault_search(&mut pothi, VaultSearchEvent::Close);
+
+    // An editor's command runs on the note.
+    send(&mut pothi, Message::Switcher(SwitcherEvent::ShowCommands));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query(">heading 2".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Pick(0)));
+    assert_eq!(pothi.session.document().line(0), "## the plan");
+
+    // Letters no command has say so, and Enter leaves the palette open.
+    send(&mut pothi, Message::Switcher(SwitcherEvent::ShowCommands));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query(">zzzz".into())),
+    );
+    assert!(dialog_shows(&pothi, "No command matches."));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert!(pothi.switcher.is_some());
+    // Without the mark the same field finds notes, as before.
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("top".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert_eq!(open_note(&pothi), Some("top.md"));
+    // Over another dialog the palette stays away.
+    send(&mut pothi, Message::OpenSwitcher);
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("plan".into())),
+    );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::ShowCommands));
+    assert_eq!(
+        pothi.switcher.as_ref().map(QuickSwitcher::query),
+        Some("plan")
+    );
 }
 
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {

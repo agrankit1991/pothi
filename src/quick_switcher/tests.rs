@@ -56,14 +56,21 @@ fn offered(query: &str, tree: &Tree, recent: &RecentNotes, open: Option<&str>) -
         open: open.as_ref(),
     };
     switcher
-        .choices(scope, &Index::default(), Some(&here))
+        .choices(scope, &Index::default(), Some(&here), &[])
         .into_iter()
-        .map(|choice| match choice.destination {
-            Destination::Note(note) => note.as_str().to_owned(),
-            Destination::NewNote { folder, name } => format!(
+        .map(|choice| match choice {
+            Choice::Place {
+                destination: Destination::Note(note),
+                ..
+            } => note.as_str().to_owned(),
+            Choice::Place {
+                destination: Destination::NewNote { folder, name },
+                ..
+            } => format!(
                 "+{}{name}",
                 folder.map_or_else(String::new, |folder| format!("{}/", folder.as_str()))
             ),
+            Choice::Command(command) => format!(">{}", command.id()),
         })
         .collect()
 }
@@ -94,16 +101,16 @@ fn a_note_found_by_an_alias_is_offered_with_it() {
     let mut switcher = QuickSwitcher::default();
     switcher.set_query("road".into());
     assert_eq!(
-        switcher.choices(scope, &names, None),
-        [Choice {
+        switcher.choices(scope, &names, None, &[]),
+        [Choice::Place {
             destination: Destination::Note(path("plan.md")),
             alias: Some("Road map".to_owned()),
         }]
     );
     switcher.set_query("plan".into());
     assert_eq!(
-        switcher.choices(scope, &names, None),
-        [Choice {
+        switcher.choices(scope, &names, None, &[]),
+        [Choice::Place {
             destination: Destination::Note(path("plan.md")),
             alias: None,
         }]
@@ -111,14 +118,88 @@ fn a_note_found_by_an_alias_is_offered_with_it() {
     // A name no note or alias matches is offered as a new note.
     switcher.set_query("fresh".into());
     assert_eq!(
-        switcher.choices(scope, &names, None),
-        [Choice {
+        switcher.choices(scope, &names, None, &[]),
+        [Choice::Place {
             destination: Destination::NewNote {
                 folder: None,
                 name: "fresh".to_owned(),
             },
             alias: None,
         }]
+    );
+}
+
+#[test]
+fn letters_after_the_mark_find_commands_by_name() {
+    use crate::app_command::AppCommand;
+    let commands: Vec<(Command, String)> = [
+        (AppCommand::SaveNote, "Save"),
+        (AppCommand::NewNote, "New note"),
+        (AppCommand::CloseTab, "Close tab"),
+        (AppCommand::NextTab, "Next tab"),
+    ]
+    .into_iter()
+    .map(|(command, name)| (Command::App(command), name.to_owned()))
+    .collect();
+    let tree = tree(&["tab.md"]);
+    let recent = RecentNotes::default();
+    let scope = Scope {
+        tree: &tree,
+        recent: &recent,
+        open: None,
+    };
+    let found = |query: &str| -> Vec<&'static str> {
+        let mut switcher = QuickSwitcher::default();
+        switcher.set_query(query.into());
+        switcher
+            .choices(scope, &Index::default(), None, &commands)
+            .into_iter()
+            .map(|choice| match choice {
+                Choice::Command(command) => command.id(),
+                Choice::Place { .. } => "a place",
+            })
+            .collect()
+    };
+    // Without the mark the letters find notes.
+    assert_eq!(found("tab"), ["a place"]);
+    // With it, commands: the better match first, then the order given.
+    assert_eq!(found(">tab"), ["tab.close", "tab.next"]);
+    assert_eq!(found("  > next "), ["tab.next"]);
+    // Letters that start two words outrank letters inside one.
+    assert_eq!(found(">nt"), ["tab.next", "note.new"]);
+    assert_eq!(found(">zzz").len(), 0);
+    // The mark alone lists the commands as given.
+    assert_eq!(
+        found(">"),
+        ["note.save", "note.new", "tab.close", "tab.next"]
+    );
+
+    let opened = QuickSwitcher::for_commands();
+    assert_eq!(opened.query(), ">");
+    assert!(opened.finds_commands());
+    assert!(!QuickSwitcher::default().finds_commands());
+}
+
+#[test]
+fn no_more_commands_than_a_screenful_are_offered() {
+    use crate::app_command::AppCommand;
+    let commands: Vec<(Command, String)> = AppCommand::ALL
+        .into_iter()
+        .map(|command| (Command::App(command), command.id().to_owned()))
+        .collect();
+    let tree = tree(&[]);
+    let recent = RecentNotes::default();
+    let scope = Scope {
+        tree: &tree,
+        recent: &recent,
+        open: None,
+    };
+    let switcher = QuickSwitcher::for_commands();
+    assert_eq!(
+        switcher
+            .choices(scope, &Index::default(), None, &commands)
+            .len(),
+        SHOWN
     );
 }
 
