@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-15 (checking the copies of an encrypted folder, D74, and exporting, D75).
+> - **Last updated:** 2026-12-16 (a rewrite that waits on its version, D86).
 
 ## Layout (D62)
 
@@ -52,6 +52,7 @@ paths:
 - **When (`version_schedule.rs`):** `write` keeps the text it replaces when the note's newest version lies at least 5 minutes from now either way (a version a few milliseconds ahead is recent: a name clash moves it a millisecond on; one far ahead means the clock went back); `overwrite` always keeps it, since it may be another program's text Pothi never showed; `keep_version` keeps any text at once (the app uses it before taking in another program's change). Nothing is kept for an empty note, a new note, or a text equal to the newest version.
 - **Thinning, after each version kept:** every version under 14 days stays; under 90 days the newest of each UTC day; past that the newest of each Monday-to-Sunday week. Files whose names aren't version names are never deleted.
 - **Never at a note's expense:** a version that can't be kept or moved is logged (`pothi::vault`) and the save or rename goes on.
+- **Except where the version is the safety:** `rewrite_once_kept` (D86) writes nothing unless the text it replaces was kept first, and returns the error of keeping it. It is for a change to many notes at once that nobody looked at (replacing across the vault); such work runs one note after another: whether two threads keeping versions at once can make one of them fail is not verified, and one at a time leaves the question aside.
 - **Same safety as notes:** every folder from the vault down is checked to be a real folder, never a link (`Symlink`, `NotAFolder`), and the vault folder must still resolve where it was opened; folders are made `0700`, versions written atomically as `0600` and never replace another (a clash takes the next free millisecond). Reading a version refuses links, non-files and non-UTF-8.
 - **Renames move history:** `rename` moves the versions of the note, or of every note in a folder, to the new path; when the new path already has versions, the two histories join, and entries that would replace another stay where they were. The merge walks folders with a list, never recursion. Trashed and deleted notes keep their versions.
 

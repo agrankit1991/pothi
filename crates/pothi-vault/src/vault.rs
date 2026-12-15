@@ -310,6 +310,26 @@ impl Vault {
         self.save(path, text, Some(expected), Keep::Always)
     }
 
+    /// Saves `text` as the note at `path` as [`rewrite`](Self::rewrite)
+    /// does, and only once the text it replaces is kept as a version: for
+    /// a change made to many notes at once (replacing text across the
+    /// vault), most of which the user never looked at, so that each of
+    /// them can be taken back.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write`](Self::write), and those of
+    /// [`keep_version`](Self::keep_version) when the version can't be
+    /// kept; nothing is written then.
+    pub fn rewrite_once_kept(
+        &self,
+        path: &VaultPath,
+        text: &str,
+        expected: Fingerprint,
+    ) -> Result<Fingerprint, VaultError> {
+        self.save(path, text, Some(expected), Keep::First)
+    }
+
     /// Saves `text` as the note at `path` whatever is on disk now, creating
     /// the note when it is missing. Returns the new fingerprint.
     ///
@@ -361,11 +381,15 @@ impl Vault {
             .map_err(unreadable(path))?;
         let existing = existing_note(path, &target)?;
         // Kept before the slow write, so the checks below still run just
-        // before the rename. A version that can't be kept never stops the
-        // save: the note's own text matters more.
+        // before the rename. A version that can't be kept stops only a
+        // save that asked for it first: elsewhere the note's own text
+        // matters more.
         if existing.is_some()
-            && let Err(error) = self.keep_replaced(path, &target, text, keep == Keep::Always)
+            && let Err(error) = self.keep_replaced(path, &target, text, keep != Keep::WhenDue)
         {
+            if keep == Keep::First {
+                return Err(error);
+            }
             self.warn(
                 path,
                 "the text this save replaces was not kept as a version",
@@ -618,6 +642,9 @@ enum Keep {
     WhenDue,
     /// Every time: changes Pothi makes on its own, and overwrites.
     Always,
+    /// Every time, and the save waits on it: a change to many notes at
+    /// once is refused for a note whose text can't be kept.
+    First,
 }
 
 /// A temporary file in `folder` that holds `stored`, to be synced and

@@ -93,6 +93,42 @@ fn a_rewrite_always_keeps_the_text_it_replaces_and_checks_for_conflicts() {
 }
 
 #[test]
+fn a_rewrite_once_kept_writes_nothing_when_the_version_cannot_be_kept() {
+    let (_folder, vault) = vault();
+    put(&vault, "plan.md", "one");
+    let read = vault.read(&path("plan.md")).unwrap();
+    let two = vault
+        .rewrite_once_kept(&path("plan.md"), "two", read.fingerprint)
+        .unwrap();
+    assert_eq!(texts(&vault, "plan.md"), ["one"]);
+    assert!(matches!(
+        vault.rewrite_once_kept(&path("plan.md"), "three", read.fingerprint),
+        Err(VaultError::Changed(_))
+    ));
+
+    // Where the versions go is a file: nothing can be kept there.
+    put(&vault, "other.md", "old");
+    let other = vault.read(&path("other.md")).unwrap();
+    fs::remove_dir_all(vault.root().join(".pothi")).unwrap();
+    fs::write(vault.root().join(".pothi"), "in the way").unwrap();
+    assert!(
+        vault
+            .rewrite_once_kept(&path("other.md"), "new", other.fingerprint)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root().join("other.md")).unwrap(),
+        "old"
+    );
+    // A rewrite that does not wait on the version still saves.
+    vault.rewrite(&path("plan.md"), "three", two).unwrap();
+    assert_eq!(
+        fs::read_to_string(vault.root().join("plan.md")).unwrap(),
+        "three"
+    );
+}
+
+#[test]
 fn new_and_empty_notes_and_repeated_texts_keep_no_version() {
     let (_folder, vault) = vault();
     vault.overwrite(&path("new.md"), "first").unwrap();
