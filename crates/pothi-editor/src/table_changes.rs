@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Changes to the rows and columns of a table (D71): a row or a column
-//! added, deleted or moved, and a column's alignment, each worked out as
-//! one [`Replacement`] the document applies as one undo step.
+//! Changes to the rows and columns of a table (D71): rows or columns
+//! added, deleted or moved, and columns' alignment, each worked out as
+//! one [`Replacement`] the document applies as one undo step. A change
+//! acts on the rows and columns of a [`CellSpan`]: the caret's cell, or
+//! the cells selected whole.
 //!
 //! A change to rows touches only the lines it adds, removes or swaps. A
 //! change to columns gives every row a cell more or less, so it writes
@@ -11,11 +13,13 @@
 use crate::Position;
 use crate::list_edits::Replacement;
 use crate::markdown::{RowKind, Table};
-use crate::table_edits::{Cell, NoteTables};
+use crate::table_edits::{CellSpan, NoteTables};
+use std::ops::RangeInclusive;
 
 pub use crate::markdown::CellAlignment;
 
-/// A change to the table the caret is in, made from the cell it is in.
+/// A change to the table the caret is in, made to the rows and columns of
+/// the caret's cell, or of the cells selected whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TableChange {
     /// A change to the table's rows.
@@ -24,35 +28,36 @@ pub enum TableChange {
     Column(ColumnChange),
 }
 
-/// A change to a table's rows, from the caret's row.
+/// A change to a table's rows, to the caret's row or the rows selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowChange {
-    /// A new, empty row above the caret's.
+    /// A new, empty row above the first of them.
     InsertAbove,
-    /// A new, empty row under the caret's.
+    /// A new, empty row under the last of them.
     InsertBelow,
-    /// The caret's row changes places with the one above it.
+    /// The rows change places with the one above them.
     MoveUp,
-    /// The caret's row changes places with the one under it.
+    /// The rows change places with the one under them.
     MoveDown,
-    /// The caret's row is deleted.
+    /// The rows are deleted.
     Delete,
 }
 
-/// A change to a table's columns, from the caret's column.
+/// A change to a table's columns, to the caret's column or the columns
+/// selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColumnChange {
-    /// A new, empty column left of the caret's.
+    /// A new, empty column left of the first of them.
     InsertLeft,
-    /// A new, empty column right of the caret's.
+    /// A new, empty column right of the last of them.
     InsertRight,
-    /// The caret's column changes places with the one left of it.
+    /// The columns change places with the one left of them.
     MoveLeft,
-    /// The caret's column changes places with the one right of it.
+    /// The columns change places with the one right of them.
     MoveRight,
-    /// The caret's column is deleted.
+    /// The columns are deleted.
     Delete,
-    /// The caret's column places its text this way.
+    /// The columns place their text this way.
     Align(CellAlignment),
 }
 
@@ -100,59 +105,77 @@ impl TableChange {
     }
 }
 
-/// Tells whether `change` can be made from `cell`: the header stays the
-/// first row and is never deleted, a row moves only past another row
-/// under the header, a column only past another column, a table keeps
-/// at least one column, and an alignment a column has is no change.
-pub(crate) fn applies(tables: &NoteTables<'_>, cell: &Cell, change: TableChange) -> bool {
-    let Some((row, table)) = tables.row(cell.line).zip(tables.table_of(cell.line)) else {
+/// Tells whether `change` can be made to the rows and columns of `cells`:
+/// the header stays the first row and is never deleted, rows move only
+/// past another row under the header, columns only past another column,
+/// a table keeps at least one column, and an alignment every one of the
+/// columns has is no change.
+pub(crate) fn applies(tables: &NoteTables<'_>, cells: &CellSpan, change: TableChange) -> bool {
+    let (first, last) = (*cells.lines.start(), *cells.lines.end());
+    let Some((row, table)) = tables.row(first).zip(tables.table_of(first)) else {
         return false;
     };
-    let in_header = row.kind == RowKind::Header;
+    let holds_header = row.kind == RowKind::Header;
     let columns = table.columns.len();
+    let (left, right) = (*cells.columns.start(), *cells.columns.end());
     match change {
         TableChange::Row(RowChange::InsertBelow)
         | TableChange::Column(ColumnChange::InsertLeft | ColumnChange::InsertRight) => true,
-        TableChange::Row(RowChange::InsertAbove | RowChange::Delete) => !in_header,
+        TableChange::Row(RowChange::InsertAbove | RowChange::Delete) => !holds_header,
         // The header and the `|---|` row are the table's first two lines.
-        TableChange::Row(RowChange::MoveUp) => !in_header && cell.line > table.first_line + 2,
-        TableChange::Row(RowChange::MoveDown) => !in_header && cell.line < table.last_line,
-        TableChange::Column(ColumnChange::Delete) => columns > 1,
-        TableChange::Column(ColumnChange::MoveLeft) => cell.column > 0,
-        TableChange::Column(ColumnChange::MoveRight) => cell.column + 1 < columns,
-        TableChange::Column(ColumnChange::Align(alignment)) => {
-            table.columns.get(cell.column) != Some(&alignment)
-        }
+        TableChange::Row(RowChange::MoveUp) => !holds_header && first > table.first_line + 2,
+        TableChange::Row(RowChange::MoveDown) => !holds_header && last < table.last_line,
+        TableChange::Column(ColumnChange::Delete) => cells.columns.clone().count() < columns,
+        TableChange::Column(ColumnChange::MoveLeft) => left > 0,
+        TableChange::Column(ColumnChange::MoveRight) => right + 1 < columns,
+        TableChange::Column(ColumnChange::Align(alignment)) => table
+            .columns
+            .get(left..=right)
+            .is_some_and(|taken| taken.iter().any(|column| *column != alignment)),
     }
 }
 
-/// The replacement that makes `change` from `cell`, the selection
-/// (anchor, then head) being `selection`; `None` when the change does
-/// not apply there.
+/// The replacement that makes `change` to the rows and columns of
+/// `cells`, the selection (anchor, then head) being `selection`, each end
+/// in one of them; `None` when the change does not apply there.
+///
+/// Rows and columns that move keep the selection on their cells. Any
+/// other change to rows or to the number of columns leaves a caret, in
+/// the head's column or row.
 pub(crate) fn change(
     tables: &NoteTables<'_>,
-    cell: &Cell,
+    cells: &CellSpan,
     selection: (Position, Position),
     change: TableChange,
 ) -> Option<Replacement> {
-    if !applies(tables, cell, change) {
+    if !applies(tables, cells, change) {
         return None;
     }
-    let (row, table) = tables.row(cell.line).zip(tables.table_of(cell.line))?;
+    let (first, last) = (*cells.lines.start(), *cells.lines.end());
+    let (left, right) = (*cells.columns.start(), *cells.columns.end());
+    let (last_row, table) = tables.row(last).zip(tables.table_of(last))?;
     let columns = table.columns.len();
+    let (anchor, head) = (tables.cell_at(selection.0)?, tables.cell_at(selection.1)?);
+    let caret_in = |column: usize| [(head.line, column); 2];
     Some(match change {
-        TableChange::Row(RowChange::InsertAbove) => row_above(cell.line, columns, cell.column),
+        TableChange::Row(RowChange::InsertAbove) => row_above(first, columns, head.column),
         TableChange::Row(RowChange::InsertBelow) => {
             // Under the header a row goes under the `|---|` row.
-            let line = cell.line + usize::from(row.kind == RowKind::Header);
-            tables.new_row(line, columns, cell.column)
+            let line = last + usize::from(last_row.kind == RowKind::Header);
+            tables.new_row(line, columns, head.column)
         }
-        TableChange::Row(RowChange::Delete) => row_deleted(tables, cell, table),
-        TableChange::Row(RowChange::MoveUp) => rows_swapped(tables, cell.line - 1, selection, true),
-        TableChange::Row(RowChange::MoveDown) => rows_swapped(tables, cell.line, selection, false),
+        TableChange::Row(RowChange::Delete) => {
+            rows_deleted(tables, first..=last, head.column, table)
+        }
+        TableChange::Row(RowChange::MoveUp) => {
+            rows_moved(tables, first - 1..=last, selection, true)
+        }
+        TableChange::Row(RowChange::MoveDown) => {
+            rows_moved(tables, first..=last + 1, selection, false)
+        }
         TableChange::Column(ColumnChange::Align(alignment)) => {
             let mut alignments = table.columns.clone();
-            alignments[cell.column] = alignment;
+            alignments.get_mut(left..=right)?.fill(alignment);
             let rules: Vec<String> = alignments.iter().map(|a| rule_of(*a).to_owned()).collect();
             let line = table.first_line + 1;
             Replacement {
@@ -163,30 +186,32 @@ pub(crate) fn change(
             }
         }
         TableChange::Column(ColumnChange::InsertLeft) => {
-            columns_changed(tables, cell, table, cell.column, |cells, at| {
-                cells.insert(at, String::new());
+            columns_changed(tables, table, caret_in(left), &|row| {
+                row.insert(left, String::new());
             })
         }
         TableChange::Column(ColumnChange::InsertRight) => {
-            columns_changed(tables, cell, table, cell.column + 1, |cells, at| {
-                cells.insert(at + 1, String::new());
+            columns_changed(tables, table, caret_in(right + 1), &|row| {
+                row.insert(right + 1, String::new());
             })
         }
         TableChange::Column(ColumnChange::MoveLeft) => {
-            columns_changed(tables, cell, table, cell.column - 1, |cells, at| {
-                cells.swap(at - 1, at);
+            let ends = [&anchor, &head].map(|end| (end.line, end.column.saturating_sub(1)));
+            columns_changed(tables, table, ends, &|row| {
+                row[left - 1..=right].rotate_left(1);
             })
         }
         TableChange::Column(ColumnChange::MoveRight) => {
-            columns_changed(tables, cell, table, cell.column + 1, |cells, at| {
-                cells.swap(at, at + 1);
+            let ends = [&anchor, &head].map(|end| (end.line, end.column + 1));
+            columns_changed(tables, table, ends, &|row| {
+                row[left..=right + 1].rotate_right(1);
             })
         }
         TableChange::Column(ColumnChange::Delete) => {
-            // From the last column the caret goes to the one before it.
-            let caret_column = cell.column.min(columns.saturating_sub(2));
-            columns_changed(tables, cell, table, caret_column, |cells, at| {
-                cells.remove(at);
+            // From the last columns the caret goes to the one before them.
+            let kept = columns - cells.columns.clone().count();
+            columns_changed(tables, table, caret_in(left.min(kept - 1)), &|row| {
+                row.drain(left..=right);
             })
         }
     })
@@ -206,29 +231,34 @@ fn row_above(line: usize, columns: usize, column: usize) -> Replacement {
     }
 }
 
-/// The row of `cell` taken out with its line; the caret goes to the same
-/// column of the row that follows, or of the row above when it was the
-/// last.
-fn row_deleted(tables: &NoteTables<'_>, cell: &Cell, table: &Table) -> Replacement {
-    let line = cell.line;
+/// The rows on `lines` taken out with their lines; the caret goes to
+/// `column` of the row that follows them, or of the row above when they
+/// were the table's last.
+fn rows_deleted(
+    tables: &NoteTables<'_>,
+    lines: RangeInclusive<usize>,
+    column: usize,
+    table: &Table,
+) -> Replacement {
+    let (first, last) = (*lines.start(), *lines.end());
     let column_in = |row: usize| {
-        let last = tables.cells(row).count().checked_sub(1)?;
-        tables.cell(row, cell.column.min(last))
+        let last_cell = tables.cells(row).count().checked_sub(1)?;
+        tables.cell(row, column.min(last_cell))
     };
-    let below = (line + 1..=table.last_line).find_map(column_in);
-    let above = || (table.first_line..line).rev().find_map(column_in);
+    let below = (last + 1..=table.last_line).find_map(column_in);
+    let above = || (table.first_line..first).rev().find_map(column_in);
     let caret = match below {
-        // The row under it moves up one line.
-        Some(below) => Position::new(line, below.text.end),
+        // The rows under them move up by as many lines as go.
+        Some(below) => Position::new(below.line - (last + 1 - first), below.text.end),
         None => above().map_or(Position::new(table.first_line, 0), |above| above.end()),
     };
-    let (start, end) = if line + 1 < tables.lines.len() {
-        (Position::new(line, 0), Position::new(line + 1, 0))
+    let (start, end) = if last + 1 < tables.lines.len() {
+        (Position::new(first, 0), Position::new(last + 1, 0))
     } else {
-        // The note's last line goes with the break before it.
+        // The note's last lines go with the break before them.
         (
-            Position::new(line - 1, tables.lines[line - 1].len()),
-            Position::new(line, tables.lines[line].len()),
+            Position::new(first - 1, tables.lines[first - 1].len()),
+            Position::new(last, tables.lines[last].len()),
         )
     };
     Replacement {
@@ -239,14 +269,26 @@ fn row_deleted(tables: &NoteTables<'_>, cell: &Cell, table: &Table) -> Replaceme
     }
 }
 
-/// Line `upper` and the line under it changing places, the selection
-/// going with its row: up a line (`up`), or down.
-fn rows_swapped(
+/// The rows on `lines` with the first of them moved under the others
+/// (`up`, which takes every other row up a line), or the last moved
+/// above the others; the selection goes with the rows that were asked to
+/// move: up a line, or down.
+fn rows_moved(
     tables: &NoteTables<'_>,
-    upper: usize,
+    lines: RangeInclusive<usize>,
     (anchor, head): (Position, Position),
     up: bool,
 ) -> Replacement {
+    let (first, last) = (*lines.start(), *lines.end());
+    let mut rows: Vec<&str> = tables.lines[first..=last]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if up {
+        rows.rotate_left(1);
+    } else {
+        rows.rotate_right(1);
+    }
     let moved = |position: Position| {
         let line = if up {
             position.line - 1
@@ -256,9 +298,9 @@ fn rows_swapped(
         Position::new(line, position.byte)
     };
     Replacement {
-        start: Position::new(upper, 0),
-        end: Position::new(upper + 1, tables.lines[upper + 1].len()),
-        text: format!("{}\n{}", tables.lines[upper + 1], tables.lines[upper]),
+        start: Position::new(first, 0),
+        end: Position::new(last, tables.lines[last].len()),
+        text: rows.join("\n"),
         selection: (moved(anchor), moved(head)),
     }
 }
@@ -273,38 +315,41 @@ struct ReadRow {
 }
 
 /// The table's rows written again with `reshape` applied to the columns
-/// of each, at the column of `cell`; the caret goes to the end of the
-/// cell of `caret_column` in its row.
+/// of each; the selection's ends (anchor, then head) go to the ends of
+/// the cells `ends` names, each by its line and its column after the
+/// change.
 fn columns_changed(
     tables: &NoteTables<'_>,
-    cell: &Cell,
     table: &Table,
-    caret_column: usize,
-    reshape: fn(&mut Vec<String>, usize),
+    ends: [(usize, usize); 2],
+    reshape: &dyn Fn(&mut Vec<String>),
 ) -> Replacement {
     let mut rules: Vec<String> = table
         .columns
         .iter()
         .map(|alignment| rule_of(*alignment).to_owned())
         .collect();
-    reshape(&mut rules, cell.column);
+    reshape(&mut rules);
     for rule in &mut rules {
         // A new column asks for no alignment.
         if rule.is_empty() {
             rule.push_str(rule_of(CellAlignment::Default));
         }
     }
-    let mut caret = Position::new(cell.line, 0);
+    let mut selection = ends.map(|(line, _)| Position::new(line, 0));
     let rows: Vec<String> = (table.first_line..=table.last_line)
         .map(|line| {
             if line == table.first_line + 1 {
                 return rule_row(&rules);
             }
             let mut row = read_row(tables, line, table.columns.len());
-            reshape(&mut row.cells, cell.column);
-            let (text, ends) = written_row(&row);
-            if line == cell.line {
-                caret.byte = ends[caret_column];
+            reshape(&mut row.cells);
+            let (text, text_ends) = written_row(&row);
+            for (position, (end_line, column)) in selection.iter_mut().zip(ends) {
+                if end_line == line {
+                    let end = text_ends.get(column).or(text_ends.last());
+                    position.byte = end.copied().unwrap_or_default();
+                }
             }
             text
         })
@@ -313,7 +358,7 @@ fn columns_changed(
         start: Position::new(table.first_line, 0),
         end: Position::new(table.last_line, tables.lines[table.last_line].len()),
         text: rows.join("\n"),
-        selection: (caret, caret),
+        selection: (selection[0], selection[1]),
     }
 }
 

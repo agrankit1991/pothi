@@ -1655,12 +1655,51 @@ fn tab_and_enter_move_on_from_the_cell_whole_cells_end_in() {
 }
 
 #[test]
+fn rows_and_columns_of_selected_cells_change_together() {
+    let table = "| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n| 7 | 8 | 9 |";
+    let mut document = Document::new(table);
+    let down = TableChange::Row(RowChange::MoveDown);
+    assert!(!document.can_change_table(down));
+    move_to(&mut document, 2, 2);
+    select_to(&mut document, 3, 6);
+    assert!(document.can_change_table(down));
+    document.perform(Action::ChangeTable(down));
+    assert_eq!(
+        document.text(),
+        "| a | b | c |\n|---|---|---|\n| 7 | 8 | 9 |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |"
+    );
+    // The cells that moved are the ones still selected.
+    assert_eq!(cells(&document), Some((3..=4, 0..=1)));
+    assert_eq!(document.selected_text().as_deref(), Some("1\t2\n4\t5"));
+    assert!(!document.can_change_table(down));
+
+    let right = TableChange::Column(ColumnChange::MoveRight);
+    document.perform(Action::ChangeTable(right));
+    assert_eq!(cells(&document), Some((3..=4, 1..=2)));
+    assert_eq!(document.selected_text().as_deref(), Some("1\t2\n4\t5"));
+
+    document.perform(Action::ChangeTable(TableChange::Row(RowChange::Delete)));
+    assert_eq!(
+        document.text(),
+        "| c | a | b |\n|---|---|---|\n| 9 | 7 | 8 |"
+    );
+    assert_eq!(cells(&document), None);
+    assert!(document.is_in_cell());
+    // Each change is one step to undo.
+    document.perform(Action::Undo);
+    document.perform(Action::Undo);
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), table);
+    assert_eq!(cells(&document), Some((2..=3, 0..=1)));
+}
+
+#[test]
 fn the_table_of_selected_cells_shows_as_markdown_when_asked() {
     let mut document = Document::new(GRID);
-    assert!(!document.can_show_table_source());
+    assert!(!document.is_in_grid());
     move_to(&mut document, 1, 2);
     select_to(&mut document, 3, 6);
-    assert!(document.can_show_table_source());
+    assert!(document.is_in_grid());
     assert!(!document.is_in_cell());
     document.perform(Action::ShowTableSource);
     assert_eq!(cells(&document), None);

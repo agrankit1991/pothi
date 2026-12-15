@@ -10,12 +10,12 @@ use crate::fl;
 use crate::menu_entry::MenuEntry;
 use pothi_editor::{CellAlignment, ColumnChange, Document, EditorCommand, RowChange, TableChange};
 
-/// The entries for the cell the caret of `document` is in, each change
-/// greyed out where it does not apply and the column's alignment ticked;
-/// with the caret in no cell of a grid, every entry greyed out. Whole
-/// cells selected leave only the table's markdown on offer.
+/// The entries for the cells the selection of `document` is on, the
+/// caret's or those selected whole: each change greyed out where it does
+/// not apply, and the alignment their columns share ticked. With the
+/// selection in no grid, every entry greyed out.
 pub(crate) fn entries(document: &Document) -> Vec<MenuEntry<EditorCommand>> {
-    let is_in_cell = document.is_in_cell();
+    let is_in_grid = document.is_in_grid();
     let change = |label: String, change: TableChange| {
         let applies = document.can_change_table(change);
         MenuEntry::command(label, EditorCommand::Table(change), applies)
@@ -24,8 +24,8 @@ pub(crate) fn entries(document: &Document) -> Vec<MenuEntry<EditorCommand>> {
     let column = |label: String, column: ColumnChange| change(label, TableChange::Column(column));
     let aligned = |label: String, alignment: CellAlignment| {
         let align = TableChange::Column(ColumnChange::Align(alignment));
-        if is_in_cell {
-            // The alignment the column has is the one that would change
+        if is_in_grid {
+            // The alignment the columns have is the one that would change
             // nothing.
             let is_in_force = !document.can_change_table(align);
             MenuEntry::setting(label, EditorCommand::Table(align), is_in_force)
@@ -71,7 +71,7 @@ pub(crate) fn entries(document: &Document) -> Vec<MenuEntry<EditorCommand>> {
         MenuEntry::command(
             fl!("table-show-markdown"),
             EditorCommand::ShowTableSource,
-            document.can_show_table_source(),
+            is_in_grid,
         ),
     ]
 }

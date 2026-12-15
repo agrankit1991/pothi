@@ -8,7 +8,7 @@ use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
 use crate::markdown::{self, CodeLine, Styling, Table, TableRow, TextStyle};
 use crate::table_changes::{self, TableChange};
-use crate::table_edits::{self, Cell, CellKey, CellMove, NoteTables, SelectedCells};
+use crate::table_edits::{self, Cell, CellKey, CellMove, CellSpan, NoteTables};
 use pothi_highlight::CodeHighlights;
 use pothi_markdown::Embed;
 use std::ops::Range;
@@ -107,9 +107,10 @@ pub enum Action {
         /// The line whose task to tick.
         line: usize,
     },
-    /// Adds, deletes or moves a row or a column of the table the caret is
-    /// in, or aligns its column, from the caret's cell (D71). Does nothing
-    /// outside a table's cell and where the change does not apply (see
+    /// Adds, deletes or moves rows or columns of the table the caret is
+    /// in, or aligns its columns (D71): those of the caret's cell, or of
+    /// the cells selected whole. Does nothing outside a table's grid and
+    /// where the change does not apply (see
     /// [`Document::can_change_table`]). One undo step.
     ChangeTable(TableChange),
     /// Shows the table the caret is in as its markdown, pipes and all,
@@ -547,7 +548,7 @@ impl Document {
     /// The cells the selection takes whole (D71): those between its ends
     /// when the two are in different cells of one table, which its grid
     /// shows shaded. None in a table shown as its markdown.
-    pub(crate) fn selected_cells(&self) -> Option<SelectedCells> {
+    pub(crate) fn selected_cells(&self) -> Option<CellSpan> {
         if self.is_in_source_table() {
             return None;
         }
@@ -555,9 +556,20 @@ impl Document {
     }
 
     /// Tells whether the selection is one a table's grid shows (D71):
-    /// within one cell, or of whole cells.
-    pub(crate) fn is_in_grid(&self) -> bool {
-        self.cell_in_use().is_some() || self.selected_cells().is_some()
+    /// within one cell, or of whole cells. It is where
+    /// [`Action::ChangeTable`] and [`Action::ShowTableSource`] have a
+    /// table to act on, so a menu for tables has something to offer.
+    #[must_use]
+    pub fn is_in_grid(&self) -> bool {
+        self.cells_in_grid().is_some()
+    }
+
+    /// The cells the selection is on in a table's grid (D71): the cell in
+    /// use alone, or the cells selected whole. They are what a change to
+    /// the table's rows and columns acts on.
+    fn cells_in_grid(&self) -> Option<CellSpan> {
+        let in_use = self.cell_in_use().map(|cell| CellSpan::of(&cell));
+        in_use.or_else(|| self.selected_cells())
     }
 
     /// Tells whether the caret is in the table shown as its markdown.
@@ -581,8 +593,8 @@ impl Document {
     }
 
     /// Tells whether the caret, or the whole selection, is in one cell of
-    /// a table drawn as a grid (D71): where [`Action::ChangeTable`] has a
-    /// table to act on, so a menu for tables has something to offer.
+    /// a table drawn as a grid (D71), where typing and deleting stay
+    /// inside the cell.
     #[must_use]
     pub fn is_in_cell(&self) -> bool {
         self.cell_in_use().is_some()
@@ -596,31 +608,25 @@ impl Document {
         self.selected_cells().is_some()
     }
 
-    /// Tells whether [`Action::ShowTableSource`] has a table to show: the
-    /// selection is in one cell of a grid or takes whole cells of it.
-    #[must_use]
-    pub fn can_show_table_source(&self) -> bool {
-        self.is_in_grid()
-    }
-
     /// Tells whether [`Action::ChangeTable`] with `change` would change
     /// the table the caret is in, for offering only what applies: the
-    /// header stays the first row, a row or column moves only past
-    /// another, a table keeps one column, and the alignment a column has
-    /// is no change. False outside a table's cell.
+    /// header stays the first row, rows and columns move only past
+    /// another, a table keeps one column, and the alignment every column
+    /// of the selection has is no change. False outside a table's grid.
     #[must_use]
     pub fn can_change_table(&self, change: TableChange) -> bool {
-        self.cell_in_use()
-            .is_some_and(|cell| table_changes::applies(&self.tables(), &cell, change))
+        self.cells_in_grid()
+            .is_some_and(|cells| table_changes::applies(&self.tables(), &cells, change))
     }
 
     /// Makes `change` to the table the caret is in, where it applies.
     fn change_table(&mut self, change: TableChange) {
-        let Some(cell) = self.cell_in_use() else {
+        let Some(cells) = self.cells_in_grid() else {
             return;
         };
         let selection = (self.anchor, self.head);
-        if let Some(replacement) = table_changes::change(&self.tables(), &cell, selection, change) {
+        let replacement = table_changes::change(&self.tables(), &cells, selection, change);
+        if let Some(replacement) = replacement {
             self.apply(replacement);
         }
     }

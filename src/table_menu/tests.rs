@@ -161,23 +161,56 @@ fn the_columns_alignment_is_the_one_ticked() {
 }
 
 #[test]
-fn whole_cells_selected_offer_the_tables_markdown_alone() {
+fn whole_cells_selected_offer_what_applies_to_their_rows_and_columns() {
     let mut document = with_caret(4, 2);
     document.perform(Action::MoveTo {
         position: Position::new(5, 6),
         select: true,
     });
     assert_eq!(document.selected_text().as_deref(), Some("1\t2\n3\t4"));
-    for (command, state) in states(&entries(&document)) {
-        let expected = if command == EditorCommand::ShowTableSource {
-            EntryState::Enabled
-        } else {
-            EntryState::Disabled
-        };
-        assert_eq!(state, expected, "{command:?}");
+    let enabled = EntryState::Enabled;
+    let disabled = EntryState::Disabled;
+    assert_eq!(state_of(&document, EditorCommand::ShowTableSource), enabled);
+    // Both rows under the header and both columns are taken: none has a
+    // row or a column to move past, and the columns can't all go.
+    assert_eq!(state_of(&document, row(RowChange::Delete)), enabled);
+    assert_eq!(state_of(&document, row(RowChange::InsertAbove)), enabled);
+    assert_eq!(state_of(&document, row(RowChange::MoveUp)), disabled);
+    assert_eq!(state_of(&document, row(RowChange::MoveDown)), disabled);
+    assert_eq!(
+        state_of(&document, column(ColumnChange::InsertLeft)),
+        enabled
+    );
+    assert_eq!(
+        state_of(&document, column(ColumnChange::MoveRight)),
+        disabled
+    );
+    assert_eq!(state_of(&document, column(ColumnChange::Delete)), disabled);
+    // The columns are aligned left and right: neither is ticked for both.
+    for alignment in [CellAlignment::Left, CellAlignment::Right] {
+        let align = column(ColumnChange::Align(alignment));
+        assert_eq!(
+            state_of(&document, align),
+            EntryState::Ticked(false),
+            "{alignment:?}"
+        );
     }
     assert_eq!(
         shape(&entries(&document)),
         shape(&entries(&with_caret(4, 2)))
     );
+
+    // Two rows of the first column alone.
+    let mut document = with_caret(4, 2);
+    document.perform(Action::MoveTo {
+        position: Position::new(5, 2),
+        select: true,
+    });
+    assert_eq!(
+        state_of(&document, column(ColumnChange::MoveRight)),
+        enabled
+    );
+    assert_eq!(state_of(&document, column(ColumnChange::Delete)), enabled);
+    let left = column(ColumnChange::Align(CellAlignment::Left));
+    assert_eq!(state_of(&document, left), EntryState::Ticked(true));
 }

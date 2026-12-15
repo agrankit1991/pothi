@@ -57,17 +57,27 @@ impl Cell {
     }
 }
 
-/// The cells of one table a selection takes whole (D71): every cell of the
-/// rows and columns between the two cells its ends are in.
+/// A rectangle of one table's cells (D71): every cell of the rows and
+/// columns between two of them. It is what a selection with its ends in
+/// two cells takes whole, and what a change to the table's rows and
+/// columns acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SelectedCells {
+pub(crate) struct CellSpan {
     /// The first and the last line whose rows are taken.
     pub(crate) lines: RangeInclusive<usize>,
     /// The first and the last column taken, from 0.
     pub(crate) columns: RangeInclusive<usize>,
 }
 
-impl SelectedCells {
+impl CellSpan {
+    /// The span that holds `cell` alone.
+    pub(crate) fn of(cell: &Cell) -> Self {
+        Self {
+            lines: cell.line..=cell.line,
+            columns: cell.column..=cell.column,
+        }
+    }
+
     /// Tells whether the cell of `column` on line `line` is one of them.
     pub(crate) fn holds(&self, line: usize, column: usize) -> bool {
         self.lines.contains(&line) && self.columns.contains(&column)
@@ -122,13 +132,10 @@ impl NoteTables<'_> {
     /// The cells a selection (anchor, then head) takes whole: those
     /// between its ends, when the two are in different cells of one
     /// table.
-    pub(crate) fn cells_between(
-        &self,
-        (anchor, head): (Position, Position),
-    ) -> Option<SelectedCells> {
+    pub(crate) fn cells_between(&self, (anchor, head): (Position, Position)) -> Option<CellSpan> {
         let (from, to) = (self.cell_at(anchor)?, self.cell_at(head)?);
         let is_one_table = self.row(from.line)?.table == self.row(to.line)?.table;
-        (is_one_table && from != to).then(|| SelectedCells {
+        (is_one_table && from != to).then(|| CellSpan {
             lines: from.line.min(to.line)..=from.line.max(to.line),
             columns: from.column.min(to.column)..=from.column.max(to.column),
         })
@@ -137,7 +144,7 @@ impl NoteTables<'_> {
     /// The text of `cells` for the clipboard, as spreadsheets write it:
     /// one line per row, a tab between two cells, and nothing for a cell
     /// its row lacks.
-    pub(crate) fn text_of(&self, cells: &SelectedCells) -> String {
+    pub(crate) fn text_of(&self, cells: &CellSpan) -> String {
         let rows = cells
             .lines
             .clone()
@@ -157,7 +164,7 @@ impl NoteTables<'_> {
     /// cells. `None` when every one of them is empty.
     pub(crate) fn emptied(
         &self,
-        cells: &SelectedCells,
+        cells: &CellSpan,
         selection: (Position, Position),
     ) -> Option<Replacement> {
         let (first, last) = (*cells.lines.start(), *cells.lines.end());

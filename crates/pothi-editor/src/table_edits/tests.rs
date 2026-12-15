@@ -312,7 +312,7 @@ fn a_selection_takes_the_cells_between_its_ends() {
 #[test]
 fn selected_cells_give_their_text_row_by_row() {
     let note = Note::new("| ab | c | d |\n|---|---|---|\n| x | y\n| **b** |  | z |");
-    let cells = SelectedCells {
+    let cells = CellSpan {
         lines: 0..=3,
         columns: 1..=2,
     };
@@ -321,7 +321,7 @@ fn selected_cells_give_their_text_row_by_row() {
     assert!(cells.holds(3, 2));
     assert!(!cells.holds(3, 0));
     assert!(!cells.holds(4, 1));
-    let first = SelectedCells {
+    let first = CellSpan {
         lines: 3..=3,
         columns: 0..=0,
     };
