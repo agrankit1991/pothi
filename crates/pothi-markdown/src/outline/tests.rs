@@ -113,6 +113,33 @@ fn a_markdown_link_that_is_not_utf8_once_decoded_is_left_out() {
 }
 
 #[test]
+fn tasks_are_the_list_items_that_open_with_a_checkbox() {
+    let text = "- [ ] buy milk\n- [x] done **well**  \n- plain item\n  - [X] nested\r\n1. [ ]\n[ ] no item\n```\n- [ ] code\n```\n> - [ ] quoted";
+    let tasks = outline(text).tasks;
+    let told: Vec<(bool, &str, &str)> = tasks
+        .iter()
+        .map(|task| {
+            (
+                task.is_done,
+                task.text.as_str(),
+                &text[task.checkbox.clone()],
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (false, "buy milk", "[ ]"),
+            (true, "done **well**", "[x]"),
+            (true, "nested", "[X]"),
+            (false, "", "[ ]"),
+            (false, "quoted", "[ ]"),
+        ]
+    );
+    assert_eq!(outline("no tasks here").tasks.len(), 0);
+}
+
+#[test]
 fn code_holds_no_links_or_tags() {
     let text =
         "`[[Inline]] #inline`\n\n```\n[[Fenced]] #fenced\n```\n\n    [[Indented]] #indented\n";

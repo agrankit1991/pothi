@@ -524,6 +524,33 @@ fn a_tags_parts_that_name_nothing_give_no_tag() {
 }
 
 #[test]
+fn the_vaults_open_tasks_are_listed_note_by_note_with_their_lines() {
+    let index = index(&[
+        (
+            "b.md",
+            "# B\n\n- [ ] second note\n- [x] done\n- [ ] also open",
+        ),
+        ("a.md", "- [x] all done here"),
+        ("c.md", "text\r\n- [ ] after a windows break\n"),
+        ("plain.md", "no tasks"),
+        ("shot.png", ""),
+    ]);
+    let tasks: Vec<(&str, usize, &str)> = index
+        .open_tasks()
+        .map(|task| (task.note.as_str(), task.line, task.text))
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            ("b.md", 2, "second note"),
+            ("b.md", 4, "also open"),
+            ("c.md", 1, "after a windows break"),
+        ]
+    );
+    assert_eq!(Index::default().open_tasks().count(), 0);
+}
+
+#[test]
 fn a_notes_aliases_are_its_frontmatters() {
     let index = index(&[
         ("plan.md", "---\naliases: [Road map, Q3]\n---\ntext"),

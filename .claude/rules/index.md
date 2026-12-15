@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the rules for `crates/pothi-index`, which knows what every note holds and which note each link points to. Loads when a file in that crate is read or edited.
 > - **Why:** following links, backlinks, the quick switcher and renames that update links all ask the index, so it must give one answer for every caller and never drift from the notes on disk (D32).
-> - **Last updated:** 2026-12-16 (a note's tags, D84, and headings, D85; the notes of each tag, D87; aliases, D88).
+> - **Last updated:** 2026-12-16 (a note's tags, D84, and headings, D85; the notes of each tag, D87; aliases, D88; open tasks, D97).
 
 ## A snapshot
 
@@ -17,6 +17,7 @@ paths:
 - **Files are named by number:** a file's place in `files`, which is in path order. Numbers mean nothing in another index unless it lists the same paths, which is the one case targets are shared in.
 - Reading notes and resolving links run on every core through `pothi_parallel_map::mapped` (its own crate, shared with the vault's encrypted listing, D64), which keeps the order of its input; work passed to it only reads shared state.
 - `cargo bench -p pothi-index` measures all of it (20,000 notes, 800,000 links, 2026-12-13: 0.34 s for a first read, 0.08 s after one note changed, 0.21 s after a file was added).
+- **A note's open tasks are kept with it** (`Contents::open_tasks`, D97): each one's line, counted by line breaks as the editor numbers lines, and its text. `with_open_tasks` lists the notes that hold one, so `Index::open_tasks` looks at no other note and a caller that shows the first few stops early.
 - **A note's aliases are a lookup** (`Index::aliases`, D88), for finding a note by another name. `resolve` never reads them: an alias is no link target, so link resolution (D32) and renames (D54) stay as they are.
 - **A note's headings are a lookup** (`Index::headings`, D85), for the suggestions under a link being typed.
 - **A note's tags are a lookup** (`Index::tags`, D84): the outline's, its frontmatter's first, as written. The vault's search filters by them, so it reads no note the filter leaves out; a caller that needs the open note's unsaved tags reads them from its text.

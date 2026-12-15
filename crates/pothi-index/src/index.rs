@@ -43,6 +43,20 @@ pub struct Index {
     /// The notes that carry each tag, by the tag's name lowercased, so
     /// listing the vault's tags reads no note.
     by_tag: BTreeMap<String, Tagged>,
+    /// The numbers of the notes that hold a task not yet done, in path
+    /// order, so listing the vault's open tasks looks at no other note.
+    with_open_tasks: Vec<usize>,
+}
+
+/// A task not yet done, for a list of the vault's (D97).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenTask<'a> {
+    /// The note it is in.
+    pub note: &'a VaultPath,
+    /// Its line in the note, from 0, as the editor numbers lines.
+    pub line: usize,
+    /// What its line holds after the checkbox, as written.
+    pub text: &'a str,
 }
 
 /// The notes that carry one tag.
@@ -99,6 +113,9 @@ struct Contents {
     /// Each link's line, by the link's position in the outline, for showing
     /// a backlink without reading the note again.
     contexts: Vec<String>,
+    /// The note's tasks not yet done (D97): each one's line, from 0, and
+    /// its text.
+    open_tasks: Vec<(usize, String)>,
 }
 
 impl Contents {
@@ -110,10 +127,24 @@ impl Contents {
             .iter()
             .map(|link| context(text, &link.range))
             .collect();
+        // Tasks come in the note's order, so one walk down the text
+        // counts each one's line.
+        let (mut line, mut counted_to) = (0, 0);
+        let open_tasks = outline
+            .tasks
+            .iter()
+            .filter_map(|task| {
+                let start = task.checkbox.start;
+                line += text[counted_to..start].matches('\n').count();
+                counted_to = start;
+                (!task.is_done).then(|| (line, task.text.clone()))
+            })
+            .collect();
         Self {
             fingerprint,
             outline,
             contexts,
+            open_tasks,
         }
     }
 }
@@ -254,6 +285,9 @@ impl Index {
             file.targets = targets;
         }
         index.linked_from = linked_from;
+        index.with_open_tasks = (0..index.files.len())
+            .filter(|&number| !index.files[number].contents.open_tasks.is_empty())
+            .collect();
         for (number, file) in index.files.iter().enumerate() {
             let tags = &file.contents.outline.tags;
             for name in tags.iter().flat_map(|tag| with_parents(tag)) {
@@ -282,6 +316,24 @@ impl Index {
         self.by_tag.values().map(|tagged| TagInUse {
             name: &tagged.written,
             notes: tagged.notes.len(),
+        })
+    }
+
+    /// Every task of the vault not yet done (D97), note after note in
+    /// path order and in each note's own order. Only notes that hold one
+    /// are looked at, so a caller that shows the first few stops early at
+    /// little cost.
+    pub fn open_tasks(&self) -> impl Iterator<Item = OpenTask<'_>> {
+        self.with_open_tasks.iter().flat_map(|&number| {
+            let file = &self.files[number];
+            file.contents
+                .open_tasks
+                .iter()
+                .map(|(line, text)| OpenTask {
+                    note: &file.path,
+                    line: *line,
+                    text,
+                })
         })
     }
 

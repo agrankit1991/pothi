@@ -23,6 +23,23 @@ pub struct Outline {
     pub tags: Vec<String>,
     /// The other names the note's frontmatter gives it (D88).
     pub aliases: Vec<String>,
+    /// Every task: a list item that opens with a checkbox (D97), in the
+    /// note's order.
+    pub tasks: Vec<Task>,
+}
+
+/// A task in a note: a list item that opens with a checkbox, `- [ ] text`
+/// or `- [x] text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    /// Whether its checkbox is ticked.
+    pub is_done: bool,
+    /// Where its checkbox, the three bytes `[ ]` or `[x]`, is in the
+    /// note.
+    pub checkbox: Range<usize>,
+    /// What its line holds after the checkbox, without the blanks around
+    /// it, as written.
+    pub text: String,
 }
 
 /// A heading, for jumping to it and for links that name it.
@@ -142,6 +159,16 @@ pub fn outline(text: &str) -> Outline {
                 if let Some(heading) = &mut heading {
                     heading.text.push_str(&code);
                 }
+            }
+            Event::TaskListMarker(is_done) => {
+                let line_end = text[range.end..]
+                    .find('\n')
+                    .map_or(text.len(), |at| range.end + at);
+                outline.tasks.push(Task {
+                    is_done,
+                    text: text[range.end..line_end].trim().to_owned(),
+                    checkbox: range,
+                });
             }
             _ => {}
         }

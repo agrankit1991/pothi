@@ -24,7 +24,7 @@ mod written_target;
 pub use dialect::{Events, parse};
 pub use embed::{Embed, EmbedSource, embed};
 pub use frontmatter::{Frontmatter, frontmatter};
-pub use outline::{Heading, Link, LinkForm, Outline, outline};
+pub use outline::{Heading, Link, LinkForm, Outline, Task, outline};
 pub use pulldown_cmark;
 pub use web_link::{WebAddress, WebLink, web_links};
 pub use written_target::{Spelling, WrittenTarget, spell};
