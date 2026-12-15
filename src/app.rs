@@ -14,7 +14,7 @@ use crate::config_change::ConfigChange;
 use crate::config_file::{self, Config};
 use crate::context_sections::{ContextSection, ContextSections};
 use crate::copied_secret::{self, CopiedSecret};
-use crate::destination::{Destination, destination, heading_spot};
+use crate::destination::{Destination, destination, heading_spot, without_md};
 use crate::drag_label::drag_label;
 use crate::editor_menu;
 use crate::editor_settings::TEXT_SIZES;
@@ -41,7 +41,7 @@ use crate::note_status::NoteStatus;
 use crate::password_form::{self, Field, PasswordForm, Submission};
 use crate::press_sensor::press_sensor;
 use crate::private_memory;
-use crate::quick_switcher::QuickSwitcher;
+use crate::quick_switcher::{Choice, QuickSwitcher};
 use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use crate::settings_screen::{
@@ -3673,12 +3673,12 @@ impl Pothi {
 
     /// The quick switcher's choices, for what is typed in it; none while it
     /// is hidden.
-    fn switcher_choices(&self) -> Vec<Destination> {
+    fn switcher_choices(&self) -> Vec<Choice> {
         let Some(switcher) = &self.switcher else {
             return Vec::new();
         };
         let here = self.explorer.working_folder(self.session.note());
-        switcher.choices(self.scope(), here.as_ref())
+        switcher.choices(self.scope(), &self.index, here.as_ref())
     }
 
     /// The notes a lookup chooses from: the vault's listing, with the notes
@@ -3699,8 +3699,8 @@ impl Pothi {
             return Task::none();
         };
         let index = index.or_else(|| switcher.selected(choices.len()));
-        if let Some(destination) = index.and_then(|index| choices.into_iter().nth(index)) {
-            self.go_to(destination)
+        if let Some(choice) = index.and_then(|index| choices.into_iter().nth(index)) {
+            self.go_to(choice.destination)
         } else {
             self.switcher = Some(switcher);
             Task::none()
@@ -3721,8 +3721,13 @@ impl Pothi {
         } else {
             let mut list = list::list_column();
             for (index, choice) in choices.into_iter().enumerate() {
-                let lines: Vec<Element<'a, Message>> = match choice {
-                    Destination::Note(note) => {
+                let lines: Vec<Element<'a, Message>> = match (choice.destination, choice.alias) {
+                    // Found by an alias: the name looked for, then its note.
+                    (Destination::Note(note), Some(alias)) => vec![
+                        text::body(alias).into(),
+                        text::caption(without_md(note.as_str()).to_owned()).into(),
+                    ],
+                    (Destination::Note(note), None) => {
                         std::iter::once(text::body(note.stem().to_owned()).into())
                             .chain(
                                 note.parent()
@@ -3730,7 +3735,7 @@ impl Pothi {
                             )
                             .collect()
                     }
-                    Destination::NewNote { name, .. } => {
+                    (Destination::NewNote { name, .. }, _) => {
                         vec![text::body(fl!("switcher-create", name = name)).into()]
                     }
                 };

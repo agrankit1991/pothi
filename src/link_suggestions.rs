@@ -6,6 +6,7 @@
 //! Obsidian, typing brings the list up and narrows it; moving the caret
 //! into a link does not.
 
+use crate::destination::without_md;
 use crate::fuzzy_match::score;
 use crate::note_lookup::{Scope, lookup};
 use pothi_editor::{Action, Document, DocumentId, Position, Suggestion};
@@ -61,12 +62,17 @@ pub(crate) fn typed_link(document: &Document) -> Option<TypedLink<'_>> {
 
 /// The edit that makes the link being typed name `target`, as actions for
 /// [`Document::perform`] in order: select from its `[[` through the caret,
-/// and replace that with `[[target]]`. When the rest of a name and a closing
-/// `]]` follow the caret (an existing link being edited), they are replaced
-/// too; when a label or heading follows instead (`|`, `#`), it stays and
-/// only `[[target` goes in before it. `None` when no link's name is being
-/// typed.
-pub(crate) fn completion(document: &Document, target: &str) -> Option<[Action; 3]> {
+/// and replace that with `[[target]]`, or with `[[target|label]]` when the
+/// note was found by an alias, which then shows as the link's `label`
+/// (D88). When the rest of a name and a closing `]]` follow the caret (an
+/// existing link being edited), they are replaced too; when a label or
+/// heading follows instead (`|`, `#`), it stays and only `[[target` goes
+/// in before it. `None` when no link's name is being typed.
+pub(crate) fn completion(
+    document: &Document,
+    target: &str,
+    label: Option<&str>,
+) -> Option<[Action; 3]> {
     let link = typed_link(document).filter(|link| link.heading.is_none())?;
     let head = document.head();
     let after = &document.line(head.line)[head.byte..];
@@ -74,10 +80,14 @@ pub(crate) fn completion(document: &Document, target: &str) -> Option<[Action; 3
         .find(NAME_ENDS)
         .map(|at| (at, &after[at..]))
         .filter(|(_, tail)| tail.starts_with("]]") || tail.starts_with(['|', '#']));
+    let whole = label.map_or_else(
+        || format!("[[{target}]]"),
+        |label| format!("[[{target}|{label}]]"),
+    );
     let (end, text) = match ends {
-        Some((at, tail)) if tail.starts_with("]]") => (head.byte + at + 2, format!("[[{target}]]")),
+        Some((at, tail)) if tail.starts_with("]]") => (head.byte + at + 2, whole),
         Some((at, _)) => (head.byte + at, format!("[[{target}")),
-        None => (head.byte, format!("[[{target}]]")),
+        None => (head.byte, whole),
     };
     Some(replacement(link.start, Position::new(head.line, end), text))
 }
@@ -128,6 +138,9 @@ fn replacement(start: Position, end: Position, text: String) -> [Action; 3] {
 pub(crate) enum Offered {
     /// A note of the vault.
     Note(VaultPath),
+    /// A note of the vault found by this alias of it (D88), which the
+    /// link shows as its label.
+    Alias(VaultPath, String),
     /// A heading's text.
     Heading(String),
 }
@@ -223,8 +236,8 @@ impl LinkSuggestions {
     /// The edit that puts the suggestion at `index` in the link being
     /// typed in `document`, as actions for [`Document::perform`] in
     /// order: a note as the shortest link that names only it from the
-    /// open note `from` (`Index::link_target`, D38), a heading after the
-    /// link's `#`. `None` for a note while no note is open, and when the
+    /// open note `from` (`Index::link_target`, D38), with the alias it
+    /// was found by as the link's label, a heading after the link's `#`. `None` for a note while no note is open, and when the
     /// link is no longer being typed.
     pub(crate) fn pick(
         &self,
@@ -234,7 +247,10 @@ impl LinkSuggestions {
         from: Option<&VaultPath>,
     ) -> Option<[Action; 3]> {
         match self.offered(index)? {
-            Offered::Note(note) => completion(document, &notes.link_target(note, from?)),
+            Offered::Note(note) => completion(document, &notes.link_target(note, from?), None),
+            Offered::Alias(note, alias) => {
+                completion(document, &notes.link_target(note, from?), Some(alias))
+            }
             Offered::Heading(heading) => heading_completion(document, heading),
         }
     }
@@ -268,14 +284,26 @@ impl LinkSuggestions {
         }
         self.dismissed = None;
         (self.offered, self.items) = match link.heading {
-            None => lookup(link.name, scope, SHOWN)
+            None => lookup(link.name, scope, index, SHOWN)
                 .into_iter()
-                .map(|note| {
-                    let item = Suggestion {
-                        label: note.stem().to_owned(),
-                        detail: note.parent().map(|folder| folder.as_str().to_owned()),
-                    };
-                    (Offered::Note(note.clone()), item)
+                .map(|found| {
+                    let note = found.note;
+                    match found.alias {
+                        Some(alias) => (
+                            Offered::Alias(note.clone(), alias.to_owned()),
+                            Suggestion {
+                                label: alias.to_owned(),
+                                detail: Some(without_md(note.as_str()).to_owned()),
+                            },
+                        ),
+                        None => (
+                            Offered::Note(note.clone()),
+                            Suggestion {
+                                label: note.stem().to_owned(),
+                                detail: note.parent().map(|folder| folder.as_str().to_owned()),
+                            },
+                        ),
+                    }
                 })
                 .unzip(),
             Some(typed_heading) => {

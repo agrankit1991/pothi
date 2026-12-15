@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::recent_notes::RecentNotes;
+use pothi_index::Index;
 use pothi_vault::{Entry, EntryKind, Tree};
 
 fn path(text: &str) -> VaultPath {
@@ -55,9 +56,9 @@ fn offered(query: &str, tree: &Tree, recent: &RecentNotes, open: Option<&str>) -
         open: open.as_ref(),
     };
     switcher
-        .choices(scope, Some(&here))
+        .choices(scope, &Index::default(), Some(&here))
         .into_iter()
-        .map(|choice| match choice {
+        .map(|choice| match choice.destination {
             Destination::Note(note) => note.as_str().to_owned(),
             Destination::NewNote { folder, name } => format!(
                 "+{}{name}",
@@ -74,6 +75,50 @@ fn with_nothing_typed_recent_notes_come_first_then_the_rest_by_path() {
     assert_eq!(
         offered(" ", &tree, &recent, Some("a.md")),
         ["projects/d.md", "b.md", "projects/c.md"]
+    );
+}
+
+#[test]
+fn a_note_found_by_an_alias_is_offered_with_it() {
+    let tree = tree(&["plan.md", "ideas.md"]);
+    let names = Index::new([
+        (path("plan.md"), "---\naliases: [Road map]\n---\n"),
+        (path("ideas.md"), ""),
+    ]);
+    let recent = RecentNotes::default();
+    let scope = Scope {
+        tree: &tree,
+        recent: &recent,
+        open: None,
+    };
+    let mut switcher = QuickSwitcher::default();
+    switcher.set_query("road".into());
+    assert_eq!(
+        switcher.choices(scope, &names, None),
+        [Choice {
+            destination: Destination::Note(path("plan.md")),
+            alias: Some("Road map".to_owned()),
+        }]
+    );
+    switcher.set_query("plan".into());
+    assert_eq!(
+        switcher.choices(scope, &names, None),
+        [Choice {
+            destination: Destination::Note(path("plan.md")),
+            alias: None,
+        }]
+    );
+    // A name no note or alias matches is offered as a new note.
+    switcher.set_query("fresh".into());
+    assert_eq!(
+        switcher.choices(scope, &names, None),
+        [Choice {
+            destination: Destination::NewNote {
+                folder: None,
+                name: "fresh".to_owned(),
+            },
+            alias: None,
+        }]
     );
 }
 

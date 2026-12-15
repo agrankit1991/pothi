@@ -47,7 +47,7 @@ fn name(text: &str) -> Option<String> {
 /// with `@`.
 fn completed(text: &str, target: &str) -> Option<String> {
     let mut document = at_caret(text);
-    for action in completion(&document, target)? {
+    for action in completion(&document, target, None)? {
         document.perform(action);
     }
     let head = document.head();
@@ -120,10 +120,80 @@ fn a_pick_inside_an_existing_link_replaces_its_name_and_keeps_its_label() {
     );
 }
 
+/// The text `completion` leaves when `target` is picked by the alias
+/// `label`, the caret marked with `@`.
+fn completed_by_alias(text: &str, target: &str, label: &str) -> Option<String> {
+    let mut document = at_caret(text);
+    for action in completion(&document, target, Some(label))? {
+        document.perform(action);
+    }
+    let head = document.head();
+    let mut line = document.line(head.line).to_owned();
+    line.insert(head.byte, '@');
+    Some(line)
+}
+
+#[test]
+fn a_pick_by_an_alias_writes_the_alias_as_the_links_label() {
+    assert_eq!(
+        completed_by_alias("see [[roa@", "Plan", "Road map").as_deref(),
+        Some("see [[Plan|Road map]]@")
+    );
+    assert_eq!(
+        completed_by_alias("[[roa@d]] x", "Plan", "Road map").as_deref(),
+        Some("[[Plan|Road map]]@ x")
+    );
+    // A label or a heading already written stays, and the alias is left
+    // out.
+    assert_eq!(
+        completed_by_alias("[[roa@|the plan]]", "Plan", "Road map").as_deref(),
+        Some("[[Plan@|the plan]]")
+    );
+    assert_eq!(
+        completed_by_alias("[[roa@#Goals]]", "Plan", "Road map").as_deref(),
+        Some("[[Plan@#Goals]]")
+    );
+}
+
+#[test]
+fn letters_of_an_alias_offer_its_note_and_the_pick_links_it_by_that_name() {
+    let tree = tree(&["Plan.md", "notes/Ideas.md"]);
+    let recent = RecentNotes::default();
+    let index = Index::new([
+        (path("Plan.md"), "---\naliases: [Road map]\n---\n"),
+        (path("notes/Ideas.md"), ""),
+    ]);
+    let ideas = path("notes/Ideas.md");
+    let scope = Scope {
+        tree: &tree,
+        recent: &recent,
+        open: Some(&ideas),
+    };
+    let mut document = Document::new("");
+    let mut suggestions = LinkSuggestions::default();
+    for character in "[[road".chars() {
+        document.perform(Action::Insert(character.to_string()));
+        suggestions.update(&document, true, scope, &index);
+    }
+    // The alias shows, with the note it is another name of.
+    assert_eq!(labels(&suggestions, &document), ["Road map (Plan)"]);
+    assert_eq!(
+        suggestions.offered(0),
+        Some(&Offered::Alias(path("Plan.md"), "Road map".to_owned()))
+    );
+    for action in suggestions
+        .pick(0, &document, &index, Some(&ideas))
+        .expect("a link is being typed")
+    {
+        document.perform(action);
+    }
+    assert_eq!(document.text(), "[[Plan|Road map]]");
+}
+
 #[test]
 fn a_pick_is_one_undo_step() {
     let mut document = at_caret("see [[Pla@");
-    for action in completion(&document, "Plan").unwrap() {
+    for action in completion(&document, "Plan", None).unwrap() {
         document.perform(action);
     }
     document.perform(Action::Undo);

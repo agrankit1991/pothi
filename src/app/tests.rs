@@ -1467,6 +1467,43 @@ fn type_each(pothi: &mut Pothi, text: &str) {
 }
 
 #[test]
+fn a_note_is_found_by_its_alias_in_the_switcher_and_in_a_link() {
+    let folder = notes();
+    fs::write(
+        folder.path().join("plan.md"),
+        "---\naliases: [Road map]\n---\nplan",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+
+    // The switcher shows the alias, with the note it names, and opens it.
+    send(&mut pothi, Message::OpenSwitcher);
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query("road".into())),
+    );
+    assert!(dialog_shows(&pothi, "Road map"));
+    assert!(dialog_shows(&pothi, "plan"));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+
+    // A link typed by the alias names the note and shows the alias.
+    select(&mut pothi, "old");
+    type_each(&mut pothi, "See [[road");
+    assert_eq!(
+        pothi.links.offered(0),
+        Some(&Offered::Alias(
+            VaultPath::new("plan.md").unwrap(),
+            "Road map".to_owned()
+        ))
+    );
+    send(&mut pothi, Message::Suggestion(SuggestionEvent::Picked(0)));
+    assert_eq!(pothi.session.document().text(), "See [[plan|Road map]]old");
+}
+
+#[test]
 fn typing_a_link_offers_notes_and_a_pick_writes_the_shortest_link() {
     let folder = notes();
     fs::write(folder.path().join("plan.md"), "").unwrap();
