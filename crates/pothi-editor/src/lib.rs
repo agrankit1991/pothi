@@ -14,6 +14,7 @@
 //!
 //! This is spike code; `docs/editor-spike.md` holds the plan and findings.
 
+mod cell_block;
 mod display;
 mod document;
 mod embed_view;

@@ -168,44 +168,107 @@ impl NoteTables<'_> {
         selection: (Position, Position),
     ) -> Option<Replacement> {
         let (first, last) = (*cells.lines.start(), *cells.lines.end());
-        let mut ends = [selection.0, selection.1];
-        let mut rows = Vec::new();
-        let mut empties_any = false;
-        for line in first..=last {
-            let source = &self.lines[line];
-            let mut kept = String::with_capacity(source.len());
-            let mut copied = 0;
-            for cell in self.cells(line) {
-                if !cells.columns.contains(&cell.column) {
-                    continue;
-                }
-                // An empty cell's place for the caret is one space into
-                // the blank between its pipes.
-                let is_blank = |character: char| matches!(character, ' ' | '\t');
-                let before = &source[copied..cell.text.start];
-                let blank = before.len() - before.trim_end_matches(is_blank).len();
-                let after = &source[cell.text.end..];
-                let has_blank = blank > 0 || after.starts_with(is_blank);
-                kept.push_str(&before[..before.len() - blank]);
-                let place = Position::new(line, kept.len() + usize::from(has_blank));
-                for end in &mut ends {
-                    if cell.holds(*end) {
-                        *end = place;
-                    }
-                }
-                kept.push_str(&before[before.len() - blank..]);
-                empties_any |= !cell.text.is_empty();
-                copied = cell.text.end;
-            }
-            kept.push_str(&source[copied..]);
-            rows.push(kept);
+        let is_taken = |cell: &Cell| cells.columns.contains(&cell.column);
+        let empties_any = (first..=last)
+            .flat_map(|line| self.cells(line))
+            .any(|cell| is_taken(&cell) && !cell.text.is_empty());
+        if !empties_any {
+            return None;
         }
-        empties_any.then(|| Replacement {
+        let mut ends = [selection.0, selection.1];
+        let cells_of_ends = ends.map(|end| self.cell_at(end));
+        let mut rows = Vec::new();
+        for line in first..=last {
+            let (row, places) = self.row_with(line, &|column| {
+                cells.columns.contains(&column).then_some("")
+            });
+            for (end, cell) in ends.iter_mut().zip(&cells_of_ends) {
+                let place = cell
+                    .as_ref()
+                    .filter(|cell| cell.line == line && is_taken(cell))
+                    .and_then(|cell| places.get(cell.column));
+                if let Some(place) = place {
+                    *end = Position::new(line, place.start);
+                }
+            }
+            rows.push(row);
+        }
+        Some(Replacement {
             start: Position::new(first, 0),
             end: Position::new(last, self.lines[last].len()),
             text: rows.join("\n"),
             selection: (ends[0], ends[1]),
         })
+    }
+
+    /// Line `line`'s row with other text in some of its cells: `text_of`
+    /// gives the text for a column, and `None` for a cell that keeps its
+    /// own. Returns the line, and where each of its cells' text sits in
+    /// it, by column.
+    ///
+    /// A cell keeps the spaces around its text; an emptied one's text
+    /// sits one space into its blank. A row that lacks a column given
+    /// text gains the cells it lacks, as [`CellKey::Next`] adds them. A
+    /// line that holds no row comes back as it is.
+    pub(crate) fn row_with<'t>(
+        &self,
+        line: usize,
+        text_of: &dyn Fn(usize) -> Option<&'t str>,
+    ) -> (String, Vec<Range<usize>>) {
+        let source = &self.lines[line];
+        let is_blank = |character: char| matches!(character, ' ' | '\t');
+        let mut written = String::with_capacity(source.len());
+        let mut places = Vec::new();
+        let mut copied = 0;
+        for cell in self.cells(line) {
+            let before = &source[copied..cell.text.start];
+            copied = cell.text.end;
+            match text_of(cell.column) {
+                None => {
+                    written.push_str(before);
+                    places.push(written.len()..written.len() + cell.text.len());
+                    written.push_str(&source[cell.text.clone()]);
+                }
+                Some("") => {
+                    // An empty cell's place for the caret is one space
+                    // into the blank between its pipes.
+                    let blank = before.len() - before.trim_end_matches(is_blank).len();
+                    let has_blank = blank > 0 || source[cell.text.end..].starts_with(is_blank);
+                    let place = written.len() + before.len() - blank + usize::from(has_blank);
+                    written.push_str(before);
+                    places.push(place..place);
+                }
+                Some(text) => {
+                    written.push_str(before);
+                    places.push(written.len()..written.len() + text.len());
+                    written.push_str(text);
+                }
+            }
+        }
+        written.push_str(&source[copied..]);
+        let columns = self.table_of(line).map_or(0, |table| table.columns.len());
+        let lacks_one_given = (places.len()..columns)
+            .any(|column| text_of(column).is_some_and(|text| !text.is_empty()));
+        if lacks_one_given {
+            // A last cell no pipe closes is no cell once it is empty, so
+            // the cells added start with its column.
+            let is_open = !source[copied..].contains('|');
+            if is_open && places.last().is_some_and(Range::is_empty) {
+                places.pop();
+            }
+            written.truncate(written.trim_end().len());
+            if !written.ends_with('|') || written.ends_with("\\|") {
+                written.push_str(" |");
+            }
+            for column in places.len()..columns {
+                let text = text_of(column).unwrap_or_default();
+                written.push(' ');
+                places.push(written.len()..written.len() + text.len());
+                written.push_str(text);
+                written.push_str(" |");
+            }
+        }
+        (written, places)
     }
 
     /// The cell beside `cell` in its row that a selection reaches with

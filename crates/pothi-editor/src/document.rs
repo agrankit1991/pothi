@@ -3,6 +3,7 @@
 //! The editing model: the markdown text, its caret and its selection, kept
 //! together so every edit sees one consistent state.
 
+use crate::cell_block::{self, CellBlock};
 use crate::folds::{self, Folds};
 use crate::history::{Edit, EditKind, History, end_of};
 use crate::list_edits::{self, ListEdit, Replacement};
@@ -71,7 +72,10 @@ pub enum Motion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Replaces the selection, if any, with the text. `\n` and `\r\n` start
-    /// new lines.
+    /// new lines. In a table's grid (D71), text that holds a tab is a
+    /// block of cells, a line per row, and goes over the cells from the
+    /// caret's on; so does text of several lines while whole cells are
+    /// selected.
     Insert(String),
     /// Breaks the line at the caret, replacing the selection. In a list
     /// item's text it starts the next item; on an empty item it ends the
@@ -812,9 +816,36 @@ impl Document {
         }
     }
 
+    /// Writes `text` over the table's cells when the selection is in a
+    /// grid and the text is a block of cells (D71), and tells whether it
+    /// was: text that holds a tab, which is how a grid and a spreadsheet
+    /// copy the cells of a row, and with whole cells selected text of
+    /// several lines too, a column of cells. The block starts at the
+    /// caret's cell, or at the first row and column of the cells
+    /// selected.
+    fn paste_cells(&mut self, text: &str) -> bool {
+        let Some(cells) = self.cells_in_grid() else {
+            return false;
+        };
+        let block = CellBlock::read(text);
+        let fills_a_column = self.selected_cells().is_some() && block.height() > 1;
+        if block.width() < 2 && !fills_a_column {
+            return false;
+        }
+        let (line, column) = (*cells.lines.start(), *cells.columns.start());
+        if let Some(written) = cell_block::written(&self.tables(), &block, line, column) {
+            self.apply(written);
+        }
+        true
+    }
+
     /// Carries out [`Action::Insert`]: `text` takes the selection's place,
-    /// written as a cell can hold it when the selection is in one (D71).
+    /// written as a cell can hold it when the selection is in one, and
+    /// over several cells when it is a block of them (D71).
     fn insert(&mut self, text: &str) {
+        if self.paste_cells(text) {
+            return;
+        }
         let kind = if is_one_character(text) {
             EditKind::Typing
         } else {

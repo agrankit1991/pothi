@@ -702,7 +702,7 @@ fn assert_reads_as_opened(document: &Document, reread: Option<&Document>, seed: 
 }
 
 /// The pieces the seeded test types and splices in.
-const INSERTS: [&str; 14] = [
+const INSERTS: [&str; 16] = [
     "a",
     " ",
     "स्ते",
@@ -717,6 +717,8 @@ const INSERTS: [&str; 14] = [
     "|",
     " | ",
     "\n|-|-|\n",
+    "a\tb",
+    "x\ty\n\tz\n",
 ];
 
 /// What the seeded test does to tables: a few of the changes to rows and
@@ -1691,6 +1693,72 @@ fn rows_and_columns_of_selected_cells_change_together() {
     document.perform(Action::Undo);
     assert_eq!(document.text(), table);
     assert_eq!(cells(&document), Some((2..=3, 0..=1)));
+}
+
+#[test]
+fn cells_copied_from_a_grid_paste_as_cells() {
+    let table = "| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |";
+    let mut document = Document::new(table);
+    move_to(&mut document, 2, 2);
+    select_to(&mut document, 3, 6);
+    let copied = document.selected_text().unwrap();
+    assert_eq!(copied, "1\t2\n4\t5");
+
+    // With the caret in a cell the block starts there, and is one step
+    // to undo.
+    move_to(&mut document, 2, 6);
+    document.perform(Action::Insert(copied));
+    assert_eq!(
+        document.text(),
+        "| a | b | c |\n|---|---|---|\n| 1 | 1 | 2 |\n| 4 | 4 | 5 |"
+    );
+    assert_eq!(cells(&document), Some((2..=3, 1..=2)));
+    document.perform(Action::Undo);
+    assert_eq!(document.text(), table);
+
+    // Over whole cells it starts at their first row and column,
+    // whichever way they were selected.
+    move_to(&mut document, 3, 10);
+    select_to(&mut document, 2, 6);
+    document.perform(Action::Insert("x\ty".to_owned()));
+    assert_eq!(
+        document.text(),
+        "| a | b | c |\n|---|---|---|\n| 1 | x | y |\n| 4 | 5 | 6 |"
+    );
+    assert_eq!(cells(&document), Some((2..=2, 1..=2)));
+
+    // Lines without a tab are a column of cells while cells are selected.
+    move_to(&mut document, 2, 2);
+    select_to(&mut document, 3, 2);
+    document.perform(Action::Insert("p\nq\n".to_owned()));
+    assert_eq!(
+        document.text(),
+        "| a | b | c |\n|---|---|---|\n| p | x | y |\n| q | 5 | 6 |"
+    );
+    assert_eq!(cells(&document), Some((2..=3, 0..=0)));
+
+    // With the caret in one cell they are that cell's text.
+    move_to(&mut document, 2, 2);
+    document.perform(Action::Insert("m\nn".to_owned()));
+    assert!(document.text().contains("| m np | x | y |"));
+
+    // A block that reaches past the table's end gives it rows.
+    move_to(&mut document, 3, 11);
+    document.perform(Action::Insert("7\tlost\n8".to_owned()));
+    assert!(document.text().ends_with("| q | 5 | 7 |\n|  |  | 8 |"));
+    assert_eq!(cells(&document), Some((3..=4, 2..=2)));
+}
+
+#[test]
+fn text_with_tabs_is_plain_text_outside_a_grid() {
+    let mut document = Document::new("plain\n\n| a | b |\n|---|---|\n| 1 | 2 |");
+    document.perform(Action::Insert("x\ty".to_owned()));
+    assert!(document.text().starts_with("x\typlain\n"));
+    // A table shown as its markdown takes it as text too.
+    move_to(&mut document, 4, 2);
+    document.perform(Action::ShowTableSource);
+    document.perform(Action::Insert("p\tq".to_owned()));
+    assert!(document.text().ends_with("| p\tq1 | 2 |"));
 }
 
 #[test]
