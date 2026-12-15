@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-15 (a folder checked for a new encrypted vault before it is made).
+> - **Last updated:** 2026-12-15 (checking the copies of an encrypted folder, D74).
 
 ## Layout (D62)
 
@@ -75,6 +75,14 @@ paths:
 - **A link is followed only when the user chose it** (resolved once, and it comes in under the link's name). Every file is opened as itself (`O_NOFOLLOW`, `O_NONBLOCK`) and read within the size bound.
 - **One entry per `step`,** so the driver can show progress and stop between two steps; the import holds no thread and no timer.
 - **No log record.** A source's name is its name in the vault, which an encrypted vault keeps secret; reasons go to the report, for the user alone.
+- **What an import takes is decided in one place** (`import::is_hidden`, `import::kind_of`, `import::contents_of`); the copy check walks a folder by the same functions, so the two never disagree about which files count.
+
+## Checking copies and the old folder's trash (D74)
+
+- **`Import::contents` brings a folder's contents to the vault's top level** under the same paths, for a vault made from that folder.
+- **A `CopyCheck` reads every note and image under the folder again** and compares it with the vault's file of its path (`Vault::file_holds`), one per `step`. A file missing from the vault, different there, or unreadable in either place differs; so does a folder that can't be read. What an import leaves out is passed over. The report lists the first 100 that differ and counts all.
+- **Only a `CheckedFolder` moves a folder outside a vault to the trash,** and only a report with no differing file gives one. It moves the folder itself, never through a link put in its place. No other code removes anything outside a vault.
+- Its trash test runs in a child process with `XDG_DATA_HOME` in a temporary folder, as the vault's own does.
 
 ## Watching
 

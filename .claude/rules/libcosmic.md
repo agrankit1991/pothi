@@ -9,7 +9,7 @@ paths:
 > - **What this is:** facts about libcosmic (`b713738b`) and System76's iced fork that were checked in their source and that cost time when guessed. Loads when a `.rs` file is read or edited.
 > - **How to use it:** trust these for the pinned revision. After bumping libcosmic in `Cargo.lock`, re-check any fact that the change touches, and add new ones here the moment they cost time.
 > - **Source checked:** `~/.cargo/git/checkouts/libcosmic-*/b713738/` (the fork lives in its `iced/` submodule).
-> - **Last updated:** 2026-12-15 (the menu bar: where it sits, how it folds, and menus that keep their shape).
+> - **Last updated:** 2026-12-15 (the menu bar, and the settings widgets and the drawer's footer).
 
 ## Dependency
 
@@ -72,6 +72,8 @@ paths:
 - **Handing a widget the keyboard:** `cosmic::iced::widget::operation::focus(id)` is a task for any widget whose `operate` calls `operation.focusable(id, bounds, state)` with a state implementing `operation::Focusable`; it unfocuses every other focusable. The editor takes `.id(..)` for it.
 - `on_escape` is called when Escape reaches the app; dialogs close through it.
 - **Context drawer** (a side panel on the right): `Application::context_drawer` returns `cosmic::widget::context_drawer(content, on_close).title(..)` (the `cosmic::app` forms are deprecated); libcosmic calls it only while the drawer shows or animates. Show and hide with `core.set_show_context(bool)`, read with `core.show_context()` (the field itself is private). It overlays the content by default; `core.window.context_is_overlay = false` (set in `init`) docks it beside the content, and on narrow windows libcosmic then collapses the navigation bar. `ContextDrawer::is_enabled()` tells a test the app provides one.
+- **The drawer's footer stays in view** under its scrolling content: `context_drawer(..).footer(element)` (`header` and `actions` exist too), which is where the settings screen shows its notice (D73). Seen in a real window, 2026-12-15.
+- **Settings widgets** (D73): `widget::settings::section().title(..).add(..)` holds rows; `widget::settings::item(title, control)` is one row, and `settings::item::builder(title).description(..).control(..)` one with a second line under the title; `widget::settings::view_column(vec)` stacks sections. `widget::spin_button(label, a11y_name, value, step, min, max, on_press)` is the minus, number, plus control. `widget::warning(text).on_close(message)` is a coloured notice with a close button. A row whose control is several text buttons wraps them under the title and grows to about 100 px; icon buttons with tooltips keep it to one line. The simulator's text search does not see a dropdown's labels, and `text_at` finds only text within the view, so a tall screen is searched in a tall simulator (`settings_show` in `src/app/tests.rs`).
 - A list that scrolls only once it is tall: `widget::container(widget::scrollable(column)).max_height(px)`; the scrollable shrinks to its content below that height. The simulator's text search finds text inside a scrollable and inside a `tooltip`'s content. Checked by rendering, 2026-12-14.
 - Lists in COSMIC style: `widget::list::list_column().add(..)` takes elements or `list::button(content).on_press(..)` rows.
 - **Password fields:** `text_input::secure_input(placeholder, value, on_visible_toggle: Option<Message>, hidden: bool)` draws dots while `hidden` and an eye button that publishes the toggle; the app keeps the flag. The field keeps its own copy of the text, which Pothi cannot wipe. Checked 2026-12-14.

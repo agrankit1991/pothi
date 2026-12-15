@@ -12,6 +12,7 @@
 "vault.open" = []
 "vault.new-encrypted" = []
 "vault.lock" = ["Ctrl+Shift+L"]
+"vault.encrypt-folder" = []
 "vault.import-files" = []
 "vault.import-folder" = []
 "switcher.open" = ["Ctrl+O"]

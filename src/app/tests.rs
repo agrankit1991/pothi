@@ -1753,6 +1753,7 @@ fn every_app_command_has_its_message() {
             "ChooseFolder",
             "EncryptedVault(New)",
             "EncryptedVault(Lock)",
+            "EncryptedVault(EncryptFolder)",
             "Import(ChooseFiles)",
             "Import(ChooseFolder)",
             "OpenSwitcher",
@@ -4733,4 +4734,258 @@ fn a_saved_change_that_leaves_something_unusable_says_so() {
     let notice = pothi.settings.as_ref().unwrap().notice().unwrap();
     assert!(matches!(notice, SettingsNotice::SetAside(_)), "{notice:?}");
     assert!(notice.text().contains("Ctrl+N"), "{}", notice.text());
+}
+
+/// A temporary folder holding a folder `notes` of readable notes, an
+/// image and a file no vault takes; the folder's real path comes with it.
+fn readable_notes() -> (TempDir, PathBuf) {
+    let home = TempDir::new().unwrap();
+    let old = fs::canonicalize(home.path()).unwrap().join("notes");
+    fs::create_dir_all(old.join("sub")).unwrap();
+    fs::write(old.join("plan.md"), "plan").unwrap();
+    fs::write(old.join("sub/idea.md"), "idea").unwrap();
+    fs::write(old.join("dot.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    fs::write(old.join("tickets.pdf"), "%PDF").unwrap();
+    (home, old)
+}
+
+/// Chooses `old` as the folder to encrypt and gives the new vault its
+/// password, so the vault is made, filled and checked.
+fn encrypt(pothi: &mut Pothi, old: &Path) {
+    pothi.stretching = Stretching::Minimal;
+    send(
+        pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderToEncrypt(Some(
+            old.to_path_buf(),
+        ))),
+    );
+    type_secret(pothi, Field::Password, "correct horse");
+    type_secret(pothi, Field::Confirmation, "correct horse");
+    submit_password(pothi);
+    send(
+        pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::RecoveryKeyKept),
+    );
+}
+
+/// How far the move of the encrypted folder's original to the trash is.
+fn original_trash(pothi: &Pothi) -> OriginalTrash {
+    match pothi.import.stage() {
+        Some(Stage::Finished {
+            original: Some(original),
+            ..
+        }) => original.trash.clone(),
+        stage => panic!("no original in {stage:?}"),
+    }
+}
+
+#[test]
+fn a_folder_is_encrypted_into_a_new_vault_beside_it_checked_and_offered_the_trash() {
+    let (_home, old) = readable_notes();
+    let vault = old.parent().unwrap().join("notes-encrypted");
+    let mut pothi = start(None);
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::EncryptFolder),
+        Some(Message::EncryptedVault(EncryptedVaultEvent::EncryptFolder))
+    ));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderToEncrypt(None)),
+    );
+    assert!(pothi.password_form.is_none() && pothi.encrypting.is_none());
+
+    pothi.stretching = Stretching::Minimal;
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderToEncrypt(Some(old.clone()))),
+    );
+    let form = pothi.password_form.as_ref().expect("a password is asked");
+    assert_eq!(form.folder(), vault);
+    let note = fl!("encrypt-password-note", folder = old.display().to_string());
+    assert!(dialog_shows(&pothi, &note));
+    assert!(!vault.exists(), "nothing is made before the password");
+
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    type_secret(&mut pothi, Field::Confirmation, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.has_encrypted_vault());
+    assert_eq!(
+        pothi.vault.as_ref().map(Vault::folder),
+        Some(vault.as_path())
+    );
+    assert!(pothi.encrypting.is_none());
+    // The recovery key shows first, over the report.
+    assert!(pothi.recovery_key.is_some());
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::RecoveryKeyKept),
+    );
+
+    // The vault holds the folder's notes and image under the same paths.
+    let listed: Vec<String> = pothi
+        .explorer
+        .tree()
+        .entries()
+        .iter()
+        .map(|entry| entry.path.to_string())
+        .collect();
+    assert_eq!(listed, ["sub", "sub/idea.md", "dot.png", "plan.md"]);
+    let count: usize = 3;
+    assert!(dialog_shows(&pothi, &fl!("encrypt-finished")));
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("encrypt-check-passed", count = count)
+    ));
+    assert!(dialog_shows(&pothi, &fl!("encrypt-trash-offer")));
+    let left_out: usize = 1;
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("encrypt-trash-left-out", count = left_out)
+    ));
+    // Nothing of the old folder changed, and nothing readable is in the vault.
+    assert_eq!(fs::read_to_string(old.join("plan.md")).unwrap(), "plan");
+    assert!(!vault.join("plan.md").exists());
+
+    let pressed = click_in_dialog(&pothi, &fl!("encrypt-move-to-trash"));
+    assert!(matches!(
+        pressed[..],
+        [Message::Import(ImportEvent::TrashOriginal)]
+    ));
+    // The folder is gone before the trash is asked, so the real trash is
+    // never reached: the move fails and is offered again.
+    let aside = old.with_file_name("aside");
+    fs::rename(&old, &aside).unwrap();
+    send(&mut pothi, Message::Import(ImportEvent::TrashOriginal));
+    let OriginalTrash::Failed(reason) = original_trash(&pothi) else {
+        panic!("the move failed");
+    };
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("encrypt-trash-failed", reason = reason.as_str())
+    ));
+    assert!(dialog_shows(&pothi, &fl!("encrypt-move-to-trash")));
+
+    // A move under way waits; once done, the report says where the notes are.
+    assert!(pothi.import.trash_original().is_some());
+    assert!(dialog_shows(&pothi, &fl!("encrypt-trash-moving")));
+    assert!(!dialog_shows(&pothi, &fl!("encrypt-move-to-trash")));
+    send(
+        &mut pothi,
+        Message::Import(ImportEvent::OriginalTrashed(Ok(()))),
+    );
+    assert_eq!(original_trash(&pothi), OriginalTrash::Moved);
+    assert!(dialog_shows(&pothi, &fl!("encrypt-trash-moved")));
+    send(&mut pothi, Message::Import(ImportEvent::Close));
+    assert!(pothi.dialog().is_none());
+    assert_eq!(fs::read_to_string(aside.join("plan.md")).unwrap(), "plan");
+}
+
+#[test]
+fn a_copy_that_is_not_the_same_keeps_the_old_folder_from_the_trash() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_home, old) = readable_notes();
+    // A note that can't be read is not in the vault, so the check fails.
+    let closed = old.join("closed.md");
+    fs::write(&closed, "closed").unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut pothi = start(None);
+    encrypt(&mut pothi, &old);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let count: usize = 1;
+    assert!(dialog_shows(
+        &pothi,
+        &fl!("encrypt-check-failed", count = count)
+    ));
+    assert!(dialog_shows(&pothi, "closed.md"));
+    assert!(!dialog_shows(&pothi, &fl!("encrypt-move-to-trash")));
+    send(&mut pothi, Message::Import(ImportEvent::TrashOriginal));
+    assert_eq!(original_trash(&pothi), OriginalTrash::NotAsked);
+    assert_eq!(fs::read_to_string(old.join("plan.md")).unwrap(), "plan");
+}
+
+#[test]
+fn a_folder_that_cannot_be_encrypted_is_refused_before_a_password_is_asked() {
+    let (home, old) = readable_notes();
+    let mut pothi = start(None);
+    let choose = |folder: PathBuf| {
+        Message::EncryptedVault(EncryptedVaultEvent::FolderToEncrypt(Some(folder)))
+    };
+    send(&mut pothi, choose(old.join("missing")));
+    assert!(pothi.password_form.is_none() && pothi.encrypting.is_none());
+    assert!(pothi.session.error().is_some());
+    send(&mut pothi, Message::DismissError);
+
+    // An encrypted vault is not encrypted again.
+    encrypt(&mut pothi, &old);
+    send(&mut pothi, Message::Import(ImportEvent::Close));
+    let vault = old.with_file_name("notes-encrypted");
+    send(&mut pothi, choose(vault.clone()));
+    assert!(pothi.password_form.is_none());
+    let refused = fl!(
+        "encrypt-already-encrypted",
+        folder = vault.display().to_string()
+    );
+    assert_eq!(pothi.session.error(), Some(refused.as_str()));
+    send(&mut pothi, Message::DismissError);
+
+    // A second run takes the next free name, and cancelling it forgets it.
+    send(&mut pothi, choose(old.clone()));
+    let asked = pothi
+        .password_form
+        .as_ref()
+        .map(|form| form.folder().to_path_buf());
+    assert_eq!(asked, Some(old.with_file_name("notes-encrypted-2")));
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::Password(PasswordEvent::Cancel)),
+    );
+    assert!(pothi.encrypting.is_none());
+
+    // A new, empty vault made the usual way takes nothing from the folder.
+    send(&mut pothi, choose(old.clone()));
+    let fresh = fs::canonicalize(home.path())
+        .unwrap()
+        .join("notes-encrypted-2");
+    send(
+        &mut pothi,
+        Message::EncryptedVault(EncryptedVaultEvent::FolderChosen(Some(fresh))),
+    );
+    assert!(pothi.encrypting.is_none());
+    type_secret(&mut pothi, Field::Password, "correct horse");
+    type_secret(&mut pothi, Field::Confirmation, "correct horse");
+    submit_password(&mut pothi);
+    assert!(pothi.import.stage().is_none());
+    assert_eq!(pothi.explorer.tree().entries(), []);
+}
+
+#[test]
+fn a_check_of_copies_shows_how_far_it_is_and_stops_when_asked() {
+    let mut pothi = start(None);
+    let run = pothi
+        .import
+        .copy_whole(PathBuf::from("/outside/Old"))
+        .unwrap();
+    assert!(pothi.import.finish(run.ticket, ImportReport::default()));
+    let (check, _) = pothi.import.checking().unwrap();
+    let progress = |count: usize| fl!("encrypt-checking-progress", count = count);
+    assert!(dialog_shows(&pothi, &fl!("encrypt-checking")));
+    assert!(dialog_shows(&pothi, &progress(0)));
+    send(
+        &mut pothi,
+        Message::Import(ImportEvent::CheckProgress(check.ticket, 64)),
+    );
+    assert!(dialog_shows(&pothi, &progress(64)));
+
+    let pressed = click_in_dialog(&pothi, &fl!("import-stop"));
+    assert!(matches!(pressed[..], [Message::Import(ImportEvent::Stop)]));
+    send(&mut pothi, Message::Import(ImportEvent::Stop));
+    assert!(dialog_shows(&pothi, &fl!("import-stopping")));
+    send(
+        &mut pothi,
+        Message::Import(ImportEvent::Checked(check.ticket, None)),
+    );
+    assert!(dialog_shows(&pothi, &fl!("import-stopped")));
+    assert!(dialog_shows(&pothi, &fl!("encrypt-not-checked")));
+    assert!(!dialog_shows(&pothi, &fl!("encrypt-move-to-trash")));
 }

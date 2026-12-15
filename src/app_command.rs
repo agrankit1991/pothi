@@ -22,6 +22,9 @@ pub(crate) enum AppCommand {
     NewEncryptedVault,
     /// Locks the encrypted vault that is open (D56).
     LockVault,
+    /// Asks for a folder of readable notes to encrypt into a new vault
+    /// beside it (D74).
+    EncryptFolder,
     /// Asks for notes and images to bring into the vault (D66).
     ImportFiles,
     /// Asks for a folder to bring into the vault (D66).
@@ -47,13 +50,14 @@ pub(crate) enum AppCommand {
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
         Self::OpenVault,
         Self::NewEncryptedVault,
         Self::LockVault,
+        Self::EncryptFolder,
         Self::ImportFiles,
         Self::ImportFolder,
         Self::OpenSwitcher,
@@ -75,6 +79,7 @@ impl AppCommand {
             Self::OpenVault => "vault.open",
             Self::NewEncryptedVault => "vault.new-encrypted",
             Self::LockVault => "vault.lock",
+            Self::EncryptFolder => "vault.encrypt-folder",
             Self::ImportFiles => "vault.import-files",
             Self::ImportFolder => "vault.import-folder",
             Self::OpenSwitcher => "switcher.open",

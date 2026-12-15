@@ -21,8 +21,11 @@ use crate::explorer::Explorer;
 use crate::file_drag::{DropFolder, FileDrag, TreeDrop, link_drop};
 use crate::file_form::{self, FileForm, Problem, Purpose};
 use crate::fl;
+use crate::folder_encryption::{FolderEncryption, Refusal};
 use crate::idle_lock::IdleLock;
-use crate::import_flow::{self, ClashChoice, ImportFlow, Run, RunTicket, Stage};
+use crate::import_flow::{
+    self, ClashChoice, ImportFlow, Original, OriginalTrash, Run, RunTicket, Stage,
+};
 use crate::link_suggestions::{LinkSuggestions, completion};
 use crate::main_menu::{self, MenuState};
 use crate::menu_entry::{EntryState, MenuEntry};
@@ -67,8 +70,8 @@ use pothi_editor::{
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_vault::{
-    Clash, Entry, EntryKind, Import, ImportReport, LeftOutReason, Stretching, Tree, Vault,
-    VaultError, VaultPath,
+    Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Import, ImportReport, LeftOutReason,
+    Stretching, Tree, Vault, VaultError, VaultPath,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -175,6 +178,16 @@ pub(crate) enum ImportEvent {
     /// Close the question where an import goes, importing nothing, or
     /// the report.
     Close,
+    /// How many copies a check has read back and compared so far (D74).
+    CheckProgress(RunTicket, usize),
+    /// A check of the copies ended, with what it found; nothing when it
+    /// was stopped.
+    Checked(RunTicket, Option<CopyCheckReport>),
+    /// Move the folder whose copies were checked to the trash.
+    TrashOriginal,
+    /// How that move went, with the reason when the trash did not take
+    /// the folder.
+    OriginalTrashed(Result<(), String>),
 }
 
 /// What happens around encrypted vaults (D56): making one, giving its
@@ -186,6 +199,11 @@ pub(crate) enum EncryptedVaultEvent {
     /// The folder chosen for a new encrypted vault, or `None` when the
     /// user cancelled.
     FolderChosen(Option<PathBuf>),
+    /// Ask the user for a folder of readable notes to encrypt into a new
+    /// vault beside it (D74).
+    EncryptFolder,
+    /// The folder chosen to encrypt, or `None` when the user cancelled.
+    FolderToEncrypt(Option<PathBuf>),
     /// Something the user did in the password dialog.
     Password(PasswordEvent),
     /// The user has written the new vault's recovery key down.
@@ -296,6 +314,9 @@ pub(crate) struct Pothi {
     /// The import under way or just over, with its questions and report
     /// (D66).
     import: ImportFlow,
+    /// The folder being encrypted into a new vault, from the moment it is
+    /// chosen until that vault opens and takes its contents (D74).
+    encrypting: Option<FolderEncryption>,
     /// When an encrypted vault left alone locks (D56).
     idle_lock: IdleLock,
     /// How hard a new password is made to guess. Tests lower it, since the
@@ -624,6 +645,7 @@ impl cosmic::Application for Pothi {
             recovery_key_is_copied: false,
             copied_secret: CopiedSecret::default(),
             import: ImportFlow::default(),
+            encrypting: None,
             idle_lock: IdleLock::default(),
             stretching: Stretching::Full,
         };
@@ -823,7 +845,8 @@ impl cosmic::Application for Pothi {
                 return Some(recovery_key_dialog(key, self.recovery_key_is_copied));
             }
             if let Some(form) = &self.password_form {
-                return Some(password_dialog(form));
+                let encrypts = self.encrypting.as_ref().map(|plan| plan.source.as_path());
+                return Some(password_dialog(form, encrypts));
             }
             if let Some(stage) = self.import.stage() {
                 return Some(import_dialog(
@@ -1110,11 +1133,21 @@ impl Pothi {
                     self.session.fail(shown_failure(&error));
                     return Task::none();
                 }
+                self.encrypting = None;
                 return self
                     .ask_password(PasswordForm::new(folder, password_form::Purpose::Create));
             }
+            EncryptedVaultEvent::EncryptFolder => {
+                return choose_folder(fl!("choose-folder-to-encrypt"), |folder| {
+                    Message::EncryptedVault(EncryptedVaultEvent::FolderToEncrypt(folder))
+                });
+            }
+            EncryptedVaultEvent::FolderToEncrypt(Some(folder)) => {
+                return self.encrypt_folder(&folder);
+            }
             EncryptedVaultEvent::Password(event) => return self.password_event(event),
-            EncryptedVaultEvent::FolderChosen(None) => false,
+            EncryptedVaultEvent::FolderChosen(None)
+            | EncryptedVaultEvent::FolderToEncrypt(None) => false,
             EncryptedVaultEvent::RecoveryKeyKept => {
                 self.recovery_key = None;
                 self.recovery_key_is_copied = false;
@@ -1157,6 +1190,33 @@ impl Pothi {
             .then(|| self.session.request(Intent::Lock))
             .flatten();
         self.finish(effect)
+    }
+
+    /// Settles where the folder `folder` is encrypted to and asks for the
+    /// new vault's password (D74); a folder that can't be encrypted is
+    /// reported and nothing is asked. The copying starts once the vault
+    /// opens ([`Self::vault_opened`]).
+    fn encrypt_folder(&mut self, folder: &Path) -> Task<Message> {
+        match FolderEncryption::of(folder) {
+            Ok(plan) => {
+                let form = PasswordForm::new(plan.vault.clone(), password_form::Purpose::Create);
+                self.encrypting = Some(plan);
+                self.ask_password(form)
+            }
+            Err(refusal) => {
+                self.session.fail(match refusal {
+                    Refusal::Unreadable(error) => shown_failure(&error),
+                    Refusal::AlreadyEncrypted(folder) => fl!(
+                        "encrypt-already-encrypted",
+                        folder = folder.display().to_string()
+                    ),
+                    Refusal::NoPlaceBeside(folder) => {
+                        fl!("encrypt-no-place", folder = folder.display().to_string())
+                    }
+                });
+                Task::none()
+            }
+        }
     }
 
     /// Lists the vault again and lets the session check the open note,
@@ -1303,6 +1363,7 @@ impl Pothi {
                     self.session.abandon_opening(ticket);
                 }
                 self.password_form = None;
+                self.encrypting = None;
                 return self.finish(None);
             }
         }
@@ -1345,9 +1406,32 @@ impl Pothi {
             ImportEvent::Finished(ticket, report) => {
                 if self.import.finish(ticket, report) {
                     self.idle_lock.active(Instant::now());
-                    return self.rescan();
+                    let check = self.import.checking().zip(self.vault.clone());
+                    let check = check.map_or_else(Task::none, |((run, folder), vault)| {
+                        check_in_background(CopyCheck::of(vault, &folder), run)
+                    });
+                    return Task::batch([self.rescan(), check]);
                 }
             }
+            ImportEvent::CheckProgress(ticket, so_far) => {
+                if self.import.check_progress(ticket, so_far) {
+                    self.idle_lock.active(Instant::now());
+                }
+            }
+            ImportEvent::Checked(ticket, found) => {
+                if self.import.checked(ticket, found) {
+                    self.idle_lock.active(Instant::now());
+                }
+            }
+            ImportEvent::TrashOriginal => {
+                if let Some(folder) = self.import.trash_original() {
+                    return in_background(move || {
+                        let outcome = folder.move_to_trash().map_err(|error| error.to_string());
+                        Message::Import(ImportEvent::OriginalTrashed(outcome))
+                    });
+                }
+            }
+            ImportEvent::OriginalTrashed(outcome) => self.import.original_trashed(outcome),
             ImportEvent::Stop => self.import.stop(),
             ImportEvent::ForAll(for_all) => self.import.set_for_all(for_all),
             ImportEvent::Choice(choice) => {
@@ -1473,6 +1557,7 @@ impl Pothi {
                 let waited = |form: &PasswordForm| form.working() == Some(ticket);
                 if self.password_form.as_ref().is_some_and(waited) {
                     self.password_form = None;
+                    self.encrypting = None;
                 }
                 self.session.vault_opened(ticket, Err(error));
                 return self.finish(None);
@@ -1491,11 +1576,22 @@ impl Pothi {
         self.password_form = None;
         self.session.keep_names_secret(vault.is_encrypted());
         self.idle_lock.active(Instant::now());
+        // A vault made for a folder takes that folder's contents (D74).
+        let copying = self
+            .encrypting
+            .take()
+            .filter(|plan| plan.vault == vault.folder() && vault.is_encrypted())
+            .and_then(|plan| {
+                let import = Import::contents(vault.clone(), &plan.source);
+                let run = self.import.copy_whole(plan.source)?;
+                Some(import_in_background(import, run))
+            })
+            .unwrap_or_else(Task::none);
         self.vault = Some(vault);
         self.explorer.reset(tree);
         self.recovery_key = recovery_key;
         let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
-        Task::batch([self.rescan(), self.finish(effect)])
+        Task::batch([self.rescan(), self.finish(effect), copying])
     }
 
     /// The question about the open note's text, with its answers.
@@ -2201,6 +2297,9 @@ impl Pothi {
             AppCommand::OpenVault => Message::ChooseFolder,
             AppCommand::NewEncryptedVault => Message::EncryptedVault(EncryptedVaultEvent::New),
             AppCommand::LockVault => Message::EncryptedVault(EncryptedVaultEvent::Lock),
+            AppCommand::EncryptFolder => {
+                Message::EncryptedVault(EncryptedVaultEvent::EncryptFolder)
+            }
             AppCommand::ImportFiles => Message::Import(ImportEvent::ChooseFiles),
             AppCommand::ImportFolder => Message::Import(ImportEvent::ChooseFolder),
             AppCommand::OpenSwitcher => Message::OpenSwitcher,
@@ -2722,6 +2821,22 @@ fn import_in_background(import: Import, run: Run) -> Task<Message> {
     .map(cosmic::Action::App)
 }
 
+/// Reads the copies `check` holds back off the UI thread, as the run `run`
+/// names (D74): how far it is arrives as [`ImportEvent::CheckProgress`]
+/// and its end as [`ImportEvent::Checked`].
+fn check_in_background(check: CopyCheck, run: Run) -> Task<Message> {
+    cosmic::iced::runtime::task::blocking(move |mut sender| {
+        let found = import_flow::check(check, &run.stop, |so_far| {
+            let progress = ImportEvent::CheckProgress(run.ticket, so_far);
+            sender.try_send(Message::Import(progress)).ok();
+        });
+        // The end must arrive, so it waits for room in the channel.
+        let end = Message::Import(ImportEvent::Checked(run.ticket, found));
+        cosmic::iced::futures::executor::block_on(sender.send(end)).ok();
+    })
+    .map(cosmic::Action::App)
+}
+
 /// Asks the desktop to show `path` selected in its folder, in the file
 /// manager (the `OpenURI` portal's `OpenDirectory`, which reveals and never
 /// runs it); the answer arrives as [`Message::ShownInFolder`]. Only a
@@ -3150,8 +3265,10 @@ fn password_field(field: Field) -> widget::Id {
 }
 
 /// The dialog that asks for an encrypted vault's password: to unlock the
-/// vault, to recover it with its recovery key, or to make it (D56).
-fn password_dialog(form: &PasswordForm) -> Element<'_, Message> {
+/// vault, to recover it with its recovery key, or to make it (D56). A
+/// vault made for the folder `encrypts` says what happens to that folder
+/// (D74).
+fn password_dialog<'a>(form: &'a PasswordForm, encrypts: Option<&Path>) -> Element<'a, Message> {
     use password_form::{Problem, Purpose};
     let event = |event| Message::EncryptedVault(EncryptedVaultEvent::Password(event));
     let folder = form.folder().file_name().map_or_else(
@@ -3179,6 +3296,10 @@ fn password_dialog(form: &PasswordForm) -> Element<'_, Message> {
         ),
     };
     let mut fields = cosmic::iced::widget::Column::new().spacing(8);
+    if let Some(folder) = encrypts {
+        let folder = folder.display().to_string();
+        fields = fields.push(text::body(fl!("encrypt-password-note", folder = folder)));
+    }
     for field in form.fields() {
         let field = *field;
         let placeholder = match (field, form.purpose()) {
@@ -3254,6 +3375,10 @@ fn recovery_key_dialog(key: &SecretText, is_copied: bool) -> Element<'_, Message
         .into()
 }
 
+/// How many files that differ a failed check of copies names in its
+/// report (D74).
+const DIFFERING_SHOWN: usize = 10;
+
 /// How many left-out files an import's report names; the rest are counted,
 /// so a report of thousands stays quick to lay out.
 const LEFT_OUT_SHOWN: usize = 100;
@@ -3278,12 +3403,33 @@ fn import_dialog<'a>(stage: &Stage<'_>, tree: &Tree, is_encrypted: bool) -> Elem
             others,
             is_for_all,
         } => import_clash_dialog(clash, *others, *is_for_all),
+        Stage::Checking {
+            compared,
+            is_stopping,
+        } => import_checking_dialog(*compared, *is_stopping),
         Stage::Finished {
             report,
             was_stopped,
             into,
-        } => import_report_dialog(report, *was_stopped, *into, is_encrypted),
+            original,
+        } => import_report_dialog(report, *was_stopped, *into, is_encrypted, original.as_ref()),
     }
+}
+
+/// Tells how many copies of an encrypted folder have been read back and
+/// compared with their originals so far (D74), with a button that stops
+/// the check; the button waits once the check `is_stopping`.
+fn import_checking_dialog<'a>(compared: usize, is_stopping: bool) -> Element<'a, Message> {
+    let stop = if is_stopping {
+        button::standard(fl!("import-stopping"))
+    } else {
+        button::standard(fl!("import-stop")).on_press(Message::Import(ImportEvent::Stop))
+    };
+    widget::dialog()
+        .title(fl!("encrypt-checking"))
+        .body(fl!("encrypt-checking-progress", count = compared))
+        .primary_action(stop)
+        .into()
 }
 
 /// Asks which folder of the vault `sources` go into, before anything is
@@ -3388,11 +3534,19 @@ fn import_report_dialog<'a>(
     was_stopped: bool,
     into: Option<&VaultPath>,
     is_encrypted: bool,
+    original: Option<&Original<'_>>,
 ) -> Element<'a, Message> {
-    let title = if was_stopped {
-        fl!("import-stopped")
-    } else {
-        fl!("import-finished")
+    let title = match (was_stopped, original) {
+        (true, _) => fl!("import-stopped"),
+        (false, Some(_)) => fl!("encrypt-finished"),
+        (false, None) => fl!("import-finished"),
+    };
+    let place = match original {
+        Some(original) => fl!(
+            "encrypt-from",
+            folder = original.folder.display().to_string()
+        ),
+        None => fl!("import-into", folder = folder_label(into)),
     };
     let originals = if is_encrypted {
         fl!("import-originals-readable")
@@ -3401,14 +3555,19 @@ fn import_report_dialog<'a>(
     };
     let mut lines = cosmic::iced::widget::Column::new()
         .spacing(4)
-        .push(text::body(fl!("import-into", folder = folder_label(into))))
+        .push(text::body(place))
         .push(text::body(originals));
     let left_out = report.clashes.len() + report.left_out_count;
     if left_out > 0 {
         lines = lines.push(text::body(fl!("import-left-out", count = left_out)));
         lines = lines.push(left_out_list(report, left_out));
     }
-    widget::dialog()
+    if let Some(original) = original {
+        for line in original_lines(original, left_out) {
+            lines = lines.push(text::body(line));
+        }
+    }
+    let dialog = widget::dialog()
         .title(title)
         .body(fl!(
             "import-summary",
@@ -3419,8 +3578,52 @@ fn import_report_dialog<'a>(
         .control(lines)
         .primary_action(
             button::suggested(fl!("close")).on_press(Message::Import(ImportEvent::Close)),
-        )
-        .into()
+        );
+    // Keeping the folder is the suggested answer; the trash is the other.
+    if original.is_some_and(Original::can_be_trashed) {
+        return dialog
+            .secondary_action(
+                button::destructive(fl!("encrypt-move-to-trash"))
+                    .on_press(Message::Import(ImportEvent::TrashOriginal)),
+            )
+            .into();
+    }
+    dialog.into()
+}
+
+/// What the report of a folder encrypted into a new vault says about the
+/// folder (D74): what the check of its copies found, and how far its move
+/// to the trash is. `left_out` counts the entries of the folder that are
+/// not in the vault, which would go to the trash with it.
+fn original_lines(original: &Original<'_>, left_out: usize) -> Vec<String> {
+    let Some(check) = original.check else {
+        return vec![fl!("encrypt-not-checked")];
+    };
+    if check.differing_count > 0 {
+        let mut lines = vec![fl!("encrypt-check-failed", count = check.differing_count)];
+        let listed = check.differing.iter().take(DIFFERING_SHOWN);
+        lines.extend(listed.map(|file| file.display().to_string()));
+        if check.differing_count > DIFFERING_SHOWN {
+            let more = check.differing_count - DIFFERING_SHOWN;
+            lines.push(fl!("import-and-more", count = more));
+        }
+        return lines;
+    }
+    let mut lines = vec![fl!("encrypt-check-passed", count = check.same)];
+    match original.trash {
+        OriginalTrash::Moving => lines.push(fl!("encrypt-trash-moving")),
+        OriginalTrash::Moved => lines.push(fl!("encrypt-trash-moved")),
+        OriginalTrash::NotAsked | OriginalTrash::Failed(_) => {
+            if let OriginalTrash::Failed(reason) = original.trash {
+                lines.push(fl!("encrypt-trash-failed", reason = reason.as_str()));
+            }
+            lines.push(fl!("encrypt-trash-offer"));
+            if left_out > 0 {
+                lines.push(fl!("encrypt-trash-left-out", count = left_out));
+            }
+        }
+    }
+    lines
 }
 
 /// The list of what an import left out, `left_out` entries in all: each

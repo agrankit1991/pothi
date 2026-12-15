@@ -168,6 +168,7 @@ fn vault(state: MenuState) -> Vec<MenuEntry<Command>> {
             AppCommand::LockVault,
             state.has_encrypted_vault,
         ),
+        app(fl!("encrypt-folder-menu"), AppCommand::EncryptFolder, true),
     ]
 }
 

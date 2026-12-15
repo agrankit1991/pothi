@@ -193,6 +193,28 @@ impl Import {
         import
     }
 
+    /// An import of everything the folder `folder` holds into the top
+    /// level of `vault`, so the vault comes to hold what the folder holds,
+    /// under the same paths (D74). A file whose name is taken is a
+    /// [`Clash`]. A folder that can't be read is the one entry left out.
+    #[must_use]
+    pub fn contents(vault: Vault, folder: &Path) -> Self {
+        let mut import = Self {
+            vault,
+            on_clash: OnClash::Report,
+            pending: Vec::new(),
+            report: ImportReport::default(),
+        };
+        if let Err(reason) = import.queue_entries(folder, Path::new(""), None) {
+            import.report.leave_out(LeftOut {
+                source: folder.to_path_buf(),
+                from_chosen: folder.to_path_buf(),
+                reason,
+            });
+        }
+        import
+    }
+
     /// An import of the files of `clashes` beside the entries that have
     /// their names: each comes in under the first free numbered name, such
     /// as `Plan 1.md` beside `Plan.md`, or under its own name when that
@@ -247,7 +269,7 @@ impl Import {
 
     /// Brings in the file or folder of `next`, or says why not.
     fn bring(&mut self, next: &Pending) -> Result<(), LeftOutReason> {
-        if next.to.name().starts_with('.') {
+        if is_hidden(&next.to) {
             return Err(LeftOutReason::Hidden);
         }
         let source = if next.is_chosen {
@@ -255,21 +277,15 @@ impl Import {
         } else {
             next.source.clone()
         };
-        let metadata = fs::symlink_metadata(&source).map_err(|error| failed(&error))?;
-        if metadata.is_symlink() {
-            return Err(LeftOutReason::Link);
-        }
+        let taken = kind_of(&source, &next.to)?;
         // A vault copied into itself would never end.
         let vault = self.vault.folder();
         if source.starts_with(vault) || vault.starts_with(&source) {
             return Err(LeftOutReason::InsideVault);
         }
-        if metadata.is_dir() {
-            self.bring_folder(&source, next)
-        } else if metadata.is_file() {
-            self.bring_file(source, next)
-        } else {
-            Err(LeftOutReason::Unsupported)
+        match taken {
+            Taken::Folder => self.bring_folder(&source, next),
+            Taken::File => self.bring_file(source, next),
         }
     }
 
@@ -284,6 +300,18 @@ impl Import {
             Err(VaultError::Exists(_)) => return Err(LeftOutReason::NameTaken),
             Err(error) => return Err(failed(&error)),
         }
+        self.queue_entries(source, &folder.from_chosen, Some(to))
+    }
+
+    /// Queues the entries of the folder at `source` on disk, which is
+    /// `from_chosen` from what its user chose, to go into the vault folder
+    /// `into`, or the vault's top level for `None`.
+    fn queue_entries(
+        &mut self,
+        source: &Path,
+        from_chosen: &Path,
+        into: Option<&VaultPath>,
+    ) -> Result<(), LeftOutReason> {
         let mut names: Vec<_> = fs::read_dir(source)
             .map_err(|error| failed(&error))?
             .flatten()
@@ -293,8 +321,8 @@ impl Import {
         names.sort();
         for name in names.into_iter().rev() {
             let entry = source.join(&name);
-            let from_chosen = folder.from_chosen.join(&name);
-            match child(Some(to), &name) {
+            let from_chosen = from_chosen.join(&name);
+            match child(into, &name) {
                 Some(to) => self.pending.push(Pending {
                     source: entry,
                     from_chosen,
@@ -316,9 +344,6 @@ impl Import {
     /// clash.
     fn bring_file(&mut self, source: PathBuf, file: &Pending) -> Result<(), LeftOutReason> {
         let to = &file.to;
-        if !to.is_note() && !to.is_image() {
-            return Err(LeftOutReason::Unsupported);
-        }
         // The name is settled before the file is read, so an import run
         // again over the same files reads none of them.
         let path = match self.on_clash {
@@ -373,6 +398,37 @@ impl Import {
     }
 }
 
+/// How an import takes an entry it does not leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// As a folder, whose entries are taken one by one.
+    Folder,
+    /// As a note or an image, copied.
+    File,
+}
+
+/// Whether `path` names an entry no vault lists, by the dot its name
+/// starts with.
+pub(crate) fn is_hidden(path: &VaultPath) -> bool {
+    path.name().starts_with('.')
+}
+
+/// How an import takes the entry at `source` on disk that goes to `to` in
+/// the vault, or why it leaves it out: a link is never followed, and of
+/// files only notes and images come in.
+pub(crate) fn kind_of(source: &Path, to: &VaultPath) -> Result<Taken, LeftOutReason> {
+    let metadata = fs::symlink_metadata(source).map_err(|error| failed(&error))?;
+    if metadata.is_symlink() {
+        Err(LeftOutReason::Link)
+    } else if metadata.is_dir() {
+        Ok(Taken::Folder)
+    } else if metadata.is_file() && (to.is_note() || to.is_image()) {
+        Ok(Taken::File)
+    } else {
+        Err(LeftOutReason::Unsupported)
+    }
+}
+
 /// The path of the entry called `name` in the vault folder `into`, or at
 /// the top level for `None`; `None` when the name is not text a vault
 /// path can hold.
@@ -396,7 +452,7 @@ fn numbered(path: &VaultPath, number: u32) -> Option<VaultPath> {
 /// What the file at `source` holds, when it is within the size of any file
 /// a vault reads. It is opened as itself, never through a link put in its
 /// place, and without waiting should it have become a pipe.
-fn contents_of(source: &Path) -> Result<Vec<u8>, LeftOutReason> {
+pub(crate) fn contents_of(source: &Path) -> Result<Vec<u8>, LeftOutReason> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = rustix::fs::open(source, flags, Mode::empty())
         .map(File::from)

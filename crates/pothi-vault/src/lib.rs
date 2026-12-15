@@ -24,6 +24,7 @@
 //! what Pothi shows can follow them. An [`Import`] copies notes, images and
 //! folders in from outside.
 
+mod copy_check;
 mod encrypted_folder;
 mod error;
 mod import;
@@ -35,6 +36,7 @@ mod version_name;
 mod version_schedule;
 mod watch;
 
+pub use copy_check::{CheckedFolder, CopyCheck, CopyCheckReport};
 pub use error::{PathError, VaultError};
 pub use import::{Clash, Import, ImportReport, LeftOut, LeftOutReason};
 pub use pothi_encryption::{EncryptionError, Password, RecoveryKey, Stretching};

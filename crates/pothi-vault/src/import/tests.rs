@@ -556,3 +556,52 @@ fn a_report_lists_a_bounded_number_of_left_out_entries_and_counts_them_all() {
     assert_eq!(report.left_out.len(), LISTED_LEFT_OUT);
     assert_eq!(report.left_out_count, 2 * LISTED_LEFT_OUT + 11);
 }
+
+#[test]
+fn a_folders_contents_come_in_at_the_top_level_under_the_same_paths() {
+    let (_home, vault, outside) = encrypted();
+    put(&outside, "plan.md", b"plan");
+    put(&outside, "projects/idea.md", b"idea");
+    put(&outside, "pics/dot.png", &[1, 2, 3]);
+    put(&outside, ".hidden/config", b"x");
+    put(&outside, "tickets.pdf", b"%PDF");
+
+    let report = run(Import::contents(vault.clone(), &outside));
+    assert_eq!((report.notes, report.images, report.folders), (2, 1, 2));
+    assert_eq!(
+        listed(&vault),
+        [
+            "pics",
+            "pics/dot.png",
+            "projects",
+            "projects/idea.md",
+            "plan.md"
+        ]
+    );
+    assert_eq!(
+        left_out(&report),
+        [
+            (".hidden".to_owned(), LeftOutReason::Hidden),
+            ("tickets.pdf".to_owned(), LeftOutReason::Unsupported),
+        ]
+    );
+    assert!(vault.file_holds(&path("projects/idea.md"), b"idea"));
+    assert!(!vault.file_holds(&path("projects/idea.md"), b"other"));
+    assert!(!vault.file_holds(&path("missing.md"), b""));
+    // The originals stay.
+    assert_eq!(fs::read(outside.join("plan.md")).unwrap(), b"plan");
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_the_one_entry_left_out_of_its_contents() {
+    let (_home, vault, outside) = plain();
+    let missing = outside.join("missing");
+    let report = run(Import::contents(vault, &missing));
+    assert_eq!(report.brought_in(), 0);
+    assert_eq!(report.left_out_count, 1);
+    assert_eq!(report.left_out[0].source, missing);
+    assert!(matches!(
+        report.left_out[0].reason,
+        LeftOutReason::Failed(_)
+    ));
+}

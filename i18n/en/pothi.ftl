@@ -153,7 +153,7 @@ embed-over-memory = Not shown, to keep memory free: { $target }
 ## Encrypted vaults (D56). $folder is the vault folder's name.
 new-encrypted-vault = New encrypted vault
 choose-new-vault-folder = Choose a new or empty folder for the encrypted vault
-new-vault-folder-taken = { $folder } already holds files, and an encrypted vault needs a new or empty folder. Make a new folder for the vault, then bring the notes in with "Import a folder".
+new-vault-folder-taken = { $folder } already holds files, and an encrypted vault needs a new or empty folder. To encrypt the notes of a folder, use "Encrypt a folder" in the Vault menu.
 lock-vault = Lock the vault
 password = Password
 new-password = New password
@@ -229,6 +229,38 @@ import-reason-bad-name = its name can't be used in a vault
 import-reason-inside-vault = part of this vault's own folder
 import-reason-name-taken = its name is taken
 import-reason-failed = { $error }
+
+## Encrypting a folder into a new vault (D74)
+encrypt-folder = Encrypt a folder
+choose-folder-to-encrypt = Choose the folder of notes to encrypt
+encrypt-already-encrypted = { $folder } is an encrypted vault already.
+encrypt-no-place = No free name for a new vault beside { $folder }.
+encrypt-password-note = Everything in { $folder } is copied into this new vault beside it. The folder itself stays as it is until you choose to move it to the trash.
+encrypt-checking = Checking the copies
+encrypt-checking-progress = { $count ->
+    [one] 1 file read back and compared
+   *[other] { $count } files read back and compared
+}
+encrypt-finished = Encrypted copy made
+encrypt-from = From: { $folder }
+encrypt-check-passed = { $count ->
+    [one] The 1 note or image was read back from the vault and is the same as its original.
+   *[other] All { $count } notes and images were read back from the vault and are the same as their originals.
+}
+encrypt-check-failed = { $count ->
+    [one] 1 file is not the same in the vault as in the old folder, so the old folder stays as it is:
+   *[other] { $count } files are not the same in the vault as in the old folder, so the old folder stays as it is:
+}
+encrypt-not-checked = The copies were not checked, so the old folder stays as it is.
+encrypt-trash-offer = You can now move the old folder to the trash. Its notes stay readable there until you empty the trash.
+encrypt-trash-left-out = { $count ->
+    [one] 1 entry of the old folder is not in the vault (listed above). It would go to the trash with the folder.
+   *[other] { $count } entries of the old folder are not in the vault (listed above). They would go to the trash with the folder.
+}
+encrypt-move-to-trash = Move old folder to trash
+encrypt-trash-moving = Moving the old folder to the trash...
+encrypt-trash-moved = The old folder is in the trash. Its notes stay readable there until you empty the trash.
+encrypt-trash-failed = The old folder could not be moved to the trash: { $reason }
 close = Close
 table-row = Table row
 table-insert-row-above = Insert row above
@@ -258,6 +290,7 @@ menu-vault = Vault
 menu-help = Help
 open-folder-menu = Open folder...
 import-files-menu = Import files...
+encrypt-folder-menu = Encrypt a folder...
 import-folder-menu = Import a folder...
 find-note-menu = Find a note...
 new-encrypted-vault-menu = New encrypted vault...

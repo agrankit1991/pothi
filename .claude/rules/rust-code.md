@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** how Pothi's Rust code is written, documented, named and tested. Loads when a `.rs` file is read or edited.
 > - **Origin:** the doc-comment, inline-comment and naming rules are copied from the user's global working agreement (`~/.claude/CLAUDE.md`) so the repo stands on its own (D10). When either copy changes, update the other. The "lead with why" and "only what it is now" doc rules came from the user on 2026-12-12 and joined the global agreement on 2026-12-13.
-> - **Last updated:** 2026-12-13.
+> - **Last updated:** 2026-12-15 (the second trash test, D74).
 
 ## Doc comments (rustdoc, Rust's Javadoc)
 
@@ -65,7 +65,7 @@ pub fn line(&self, index: usize) -> &str
 
 - **Unit tests live in a sibling file** (D25): `vault.rs` ends with `#[cfg(test)] mod tests;`, and the tests, helpers included, are in `vault/tests.rs`. As a child module they reach `vault.rs`'s private items. The coverage gate leaves every `tests.rs` out of the measure and fails on a test module written inline, whose lines would count as code. Tests that need only a crate's public API go in its `tests/` folder (integration tests, each its own crate). Test names read as sentences about behaviour: `enter_splits_and_backspace_joins`.
 - Every logic change comes with tests; every bug fix starts with a failing test that reproduces it.
-- **Tests never reach the desktop's real trash.** Only `pothi-vault`'s trash test moves real entries, in a child process with `XDG_DATA_HOME` in a temporary folder. Elsewhere a trash is only asked for on an entry already gone from disk (the vault refuses before the trash), or finished with a made-up outcome: a background task starts its work as soon as it is created (`.claude/rules/libcosmic.md`).
+- **Tests never reach the desktop's real trash.** Only `pothi-vault`'s two trash tests (a vault's entry, and a checked folder, D74) move real entries, each in a child process with `XDG_DATA_HOME` in a temporary folder. Elsewhere a trash is only asked for on an entry already gone from disk (the vault refuses before the trash), or finished with a made-up outcome: a background task starts its work as soon as it is created (`.claude/rules/libcosmic.md`).
 - **Tests never open the real file manager.** Open containing folder (D39) reaches the desktop portal only for a plain note or folder that exists, so tests ask it only for an entry already gone from disk or replaced by a link, which fail before the portal. `cosmic::task::future` runs nothing until polled, so a test may build such a task and drop it unrun.
 - Models are tested without UI. UI is tested headless with `iced_test` (simulated input in, published messages out); see `.claude/rules/libcosmic.md`. Only what the simulator cannot reach is listed for manual checks in the relevant `docs/` file.
 - Coverage (D14): core code stays near 98% line coverage; a change's new lines reach at least 80%. `just coverage` enforces both and names the uncovered core lines.

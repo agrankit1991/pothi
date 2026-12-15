@@ -256,6 +256,14 @@ impl Vault {
         Ok(bytes)
     }
 
+    /// Whether the file at `path` holds exactly `contents`: how a copy
+    /// brought into the vault is checked against its original (D74).
+    /// `false` too when nothing readable is there.
+    #[must_use]
+    pub fn file_holds(&self, path: &VaultPath, contents: &[u8]) -> bool {
+        self.read_image(path).is_ok_and(|stored| stored == contents)
+    }
+
     /// Saves `text` as the note at `path`, provided the note on disk is still
     /// the `expected` fingerprint that was read. Returns the new fingerprint.
     /// The text it replaces is kept as a version when one is due (D53).

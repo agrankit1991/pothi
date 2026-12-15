@@ -25,6 +25,7 @@ fn app(command: AppCommand) -> String {
         AppCommand::OpenVault => fl!("open-folder"),
         AppCommand::NewEncryptedVault => fl!("new-encrypted-vault"),
         AppCommand::LockVault => fl!("lock-vault"),
+        AppCommand::EncryptFolder => fl!("encrypt-folder"),
         AppCommand::ImportFiles => fl!("import-files"),
         AppCommand::ImportFolder => fl!("import-folder"),
         AppCommand::OpenSwitcher => fl!("find-note"),

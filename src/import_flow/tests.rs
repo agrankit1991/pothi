@@ -79,7 +79,7 @@ fn an_import_with_no_clash_copies_reports_and_closes() {
         Some(Stage::Copying {
             brought_in: 0,
             is_stopping: false,
-            into: None
+            into: None,
         })
     );
     assert!(flow.progress(run.ticket, 40));
@@ -88,7 +88,7 @@ fn an_import_with_no_clash_copies_reports_and_closes() {
         Some(Stage::Copying {
             brought_in: 40,
             is_stopping: false,
-            into: None
+            into: None,
         })
     );
 
@@ -99,7 +99,8 @@ fn an_import_with_no_clash_copies_reports_and_closes() {
         Some(Stage::Finished {
             report: &done,
             was_stopped: false,
-            into: None
+            into: None,
+            original: None,
         })
     );
     // Nothing more is taken from the run, and the report stays until closed.
@@ -140,7 +141,7 @@ fn clashes_are_asked_about_one_by_one_and_the_kept_ones_copied_in_a_second_run()
         Some(Stage::Copying {
             brought_in: 5,
             is_stopping: false,
-            into: None
+            into: None,
         })
     );
     // The first run is over: only the second is listened to.
@@ -151,7 +152,7 @@ fn clashes_are_asked_about_one_by_one_and_the_kept_ones_copied_in_a_second_run()
         Some(Stage::Copying {
             brought_in: 6,
             is_stopping: false,
-            into: None
+            into: None,
         })
     );
 
@@ -216,7 +217,7 @@ fn a_stopped_run_ends_the_import_and_asks_nothing() {
         Some(Stage::Copying {
             brought_in: 0,
             is_stopping: true,
-            into: None
+            into: None,
         })
     );
 
@@ -228,7 +229,8 @@ fn a_stopped_run_ends_the_import_and_asks_nothing() {
         Some(Stage::Finished {
             report: &done,
             was_stopped: true,
-            into: None
+            into: None,
+            original: None,
         })
     );
 }
@@ -318,7 +320,7 @@ fn what_was_chosen_is_copied_only_once_its_folder_is_confirmed() {
         Some(Stage::Copying {
             brought_in: 0,
             is_stopping: false,
-            into: Some(&work)
+            into: Some(&work),
         })
     );
     // The question is answered: nothing more starts, and no pick moves it.
@@ -332,7 +334,8 @@ fn what_was_chosen_is_copied_only_once_its_folder_is_confirmed() {
         Some(Stage::Finished {
             report: &done,
             was_stopped: false,
-            into: Some(&work)
+            into: Some(&work),
+            original: None,
         })
     );
 }
@@ -376,4 +379,241 @@ fn an_import_waits_while_its_folder_is_not_in_the_vault() {
     flow.choose_folder(&tree, 1);
     let (_, _, into) = flow.confirm(&tree).expect("a run to start");
     assert_eq!(into, Some(path("ideas")));
+}
+
+/// A flow copying the folder `/outside/Old` whole, with its first run.
+fn whole(flow: &mut ImportFlow) -> Run {
+    flow.copy_whole(PathBuf::from("/outside/Old")).unwrap()
+}
+
+/// What a check of `folder` against `vault` finds.
+fn found(vault: &Vault, folder: &Path) -> CopyCheckReport {
+    check(
+        CopyCheck::of(vault.clone(), folder),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap()
+}
+
+/// A temporary folder holding a plain vault and a folder `old` with one
+/// note, brought into the vault or not.
+fn vault_and_old(brought_in: bool) -> (TempDir, Vault, PathBuf) {
+    let home = TempDir::new().unwrap();
+    let (vault, old) = (home.path().join("vault"), home.path().join("old"));
+    std::fs::create_dir(&vault).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("plan.md"), "plan").unwrap();
+    let vault = Vault::open(&vault).unwrap();
+    if brought_in {
+        copy(
+            Import::contents(vault.clone(), &old),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+    }
+    (home, vault, old)
+}
+
+/// The original a finished import shows.
+fn original(flow: &ImportFlow) -> (Option<CopyCheckReport>, OriginalTrash, bool) {
+    match flow.stage() {
+        Some(Stage::Finished {
+            original: Some(original),
+            ..
+        }) => (
+            original.check.cloned(),
+            original.trash.clone(),
+            original.can_be_trashed(),
+        ),
+        stage => panic!("no original in {stage:?}"),
+    }
+}
+
+#[test]
+fn a_whole_folder_is_copied_then_checked_and_only_then_offered_the_trash() {
+    let (_home, vault, old) = vault_and_old(true);
+    let mut flow = ImportFlow::default();
+    let run = whole(&mut flow);
+    // No question where it goes, and one import at a time.
+    assert!(matches!(
+        flow.stage(),
+        Some(Stage::Copying { into: None, .. })
+    ));
+    assert_eq!(
+        flow.copy_whole(PathBuf::from("/other"))
+            .map(|run| run.ticket),
+        None
+    );
+    assert!(flow.checking().is_none());
+    assert_eq!(flow.trash_original(), None);
+
+    assert!(flow.finish(run.ticket, report(1, &[])));
+    let (checking, folder) = flow.checking().unwrap();
+    assert_eq!(folder, PathBuf::from("/outside/Old"));
+    assert_ne!(checking.ticket, run.ticket);
+    assert_eq!(
+        flow.stage(),
+        Some(Stage::Checking {
+            compared: 0,
+            is_stopping: false
+        })
+    );
+    // Progress of another run is not this check's.
+    assert!(!flow.check_progress(run.ticket, 9));
+    assert!(flow.check_progress(checking.ticket, 1));
+    assert_eq!(
+        flow.stage(),
+        Some(Stage::Checking {
+            compared: 1,
+            is_stopping: false
+        })
+    );
+    assert_eq!(flow.trash_original(), None);
+
+    let passed = found(&vault, &old);
+    assert!(!flow.checked(run.ticket, Some(passed.clone())));
+    assert!(flow.checked(checking.ticket, Some(passed.clone())));
+    assert!(!flow.checked(checking.ticket, None));
+    assert!(flow.checking().is_none());
+    assert_eq!(
+        original(&flow),
+        (Some(passed.clone()), OriginalTrash::NotAsked, true)
+    );
+
+    // The trash is asked once; a failure offers it again.
+    let folder = flow.trash_original().unwrap();
+    assert_eq!(folder.folder(), old);
+    assert_eq!(original(&flow).1, OriginalTrash::Moving);
+    assert!(!original(&flow).2);
+    assert_eq!(flow.trash_original(), None);
+    flow.original_trashed(Err("no trash".to_owned()));
+    assert_eq!(
+        original(&flow),
+        (
+            Some(passed),
+            OriginalTrash::Failed("no trash".to_owned()),
+            true
+        )
+    );
+    assert!(flow.trash_original().is_some());
+    flow.original_trashed(Ok(()));
+    assert_eq!(original(&flow).1, OriginalTrash::Moved);
+    assert_eq!(flow.trash_original(), None);
+    // An outcome nobody waits for changes nothing.
+    flow.original_trashed(Err("late".to_owned()));
+    assert_eq!(original(&flow).1, OriginalTrash::Moved);
+
+    flow.close();
+    assert!(!flow.is_active());
+    flow.original_trashed(Ok(()));
+    assert_eq!(flow.stage(), None);
+}
+
+#[test]
+fn a_check_that_finds_a_difference_or_is_stopped_never_offers_the_trash() {
+    let (_home, vault, old) = vault_and_old(false);
+    let mut flow = ImportFlow::default();
+    let run = whole(&mut flow);
+    assert!(flow.finish(run.ticket, report(0, &[])));
+    let (checking, _) = flow.checking().unwrap();
+    let failed = found(&vault, &old);
+    assert_eq!(failed.differing_count, 1);
+    assert!(flow.checked(checking.ticket, Some(failed.clone())));
+    assert_eq!(
+        original(&flow),
+        (Some(failed), OriginalTrash::NotAsked, false)
+    );
+    assert_eq!(flow.trash_original(), None);
+    flow.close();
+
+    // A check stopped before its end found nothing to rely on.
+    let run = whole(&mut flow);
+    assert!(flow.finish(run.ticket, report(1, &[])));
+    let (checking, _) = flow.checking().unwrap();
+    flow.stop();
+    assert_eq!(
+        flow.stage(),
+        Some(Stage::Checking {
+            compared: 0,
+            is_stopping: true
+        })
+    );
+    assert_eq!(
+        check(CopyCheck::of(vault, &old), &checking.stop, |_| {}),
+        None
+    );
+    assert!(flow.checked(checking.ticket, None));
+    assert!(matches!(
+        flow.stage(),
+        Some(Stage::Finished {
+            was_stopped: true,
+            ..
+        })
+    ));
+    assert_eq!(original(&flow), (None, OriginalTrash::NotAsked, false));
+    assert_eq!(flow.trash_original(), None);
+}
+
+#[test]
+fn a_whole_folder_whose_copying_stopped_or_met_taken_names_is_not_checked() {
+    let mut flow = ImportFlow::default();
+    let run = whole(&mut flow);
+    flow.stop();
+    assert!(flow.finish(run.ticket, report(1, &[])));
+    assert!(flow.checking().is_none());
+    assert_eq!(original(&flow), (None, OriginalTrash::NotAsked, false));
+    flow.close();
+
+    let run = whole(&mut flow);
+    assert!(flow.finish(run.ticket, report(1, &["A.md"])));
+    assert!(flow.checking().is_none());
+    assert_eq!(
+        flow.choose(ClashChoice::LeaveOut)
+            .map(|(run, _)| run.ticket),
+        None
+    );
+    assert_eq!(original(&flow), (None, OriginalTrash::NotAsked, false));
+    flow.close();
+
+    // An import the user chose files for has no original.
+    let run = started(&mut flow).unwrap();
+    assert!(flow.finish(run.ticket, report(1, &[])));
+    assert!(matches!(
+        flow.stage(),
+        Some(Stage::Finished { original: None, .. })
+    ));
+    assert_eq!(flow.trash_original(), None);
+    flow.original_trashed(Ok(()));
+}
+
+#[test]
+fn a_check_reports_how_far_it_is_every_few_files() {
+    let home = TempDir::new().unwrap();
+    let (vault, old) = (home.path().join("vault"), home.path().join("old"));
+    std::fs::create_dir(&vault).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    for number in 0..=(PROGRESS_EVERY * 2) {
+        std::fs::write(old.join(format!("note-{number}.md")), "text").unwrap();
+    }
+    let vault = Vault::open(&vault).unwrap();
+    copy(
+        Import::contents(vault.clone(), &old),
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    let mut heard = Vec::new();
+    let report = check(
+        CopyCheck::of(vault, &old),
+        &AtomicBool::new(false),
+        |so_far| {
+            heard.push(so_far);
+        },
+    )
+    .unwrap();
+    assert_eq!(heard, [PROGRESS_EVERY, PROGRESS_EVERY * 2]);
+    assert_eq!(
+        (report.same, report.differing_count),
+        (PROGRESS_EVERY * 2 + 1, 0)
+    );
 }

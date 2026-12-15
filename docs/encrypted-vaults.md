@@ -117,7 +117,7 @@ Checked 2026-12-13 with `cargo deny check` (advisories, bans, licenses and sourc
 
 ## Not built yet
 
-1. **Storage on the tree layout (D62):** built, see above. Existing notes, images and folders come in through an import (D66): built on 2026-12-14 in the vault crate and the app. A folder import, its report and the question about taken names were tried in a real window on 2026-12-14; "Leave it out" and "Keep both" for all the rest and Stop worked there, as did several files picked in the desktop's chooser. Its report says that the originals stay where they were, not encrypted and readable by other programs.
+1. **Storage on the tree layout (D62):** built, see above. A whole folder of readable notes is encrypted into a new vault beside it, its copies read back and compared, and the old folder then offered the trash (D74, built 2026-12-15, tested headless, not tried in a real window). Existing notes, images and folders come in through an import (D66): built on 2026-12-14 in the vault crate and the app. A folder import, its report and the question about taken names were tried in a real window on 2026-12-14; "Leave it out" and "Keep both" for all the rest and Stop worked there, as did several files picked in the desktop's chooser. Its report says that the originals stay where they were, not encrypted and readable by other programs.
 2. **The app, locking, memory, and the privacy of Pothi's own files:** built, D65, see above.
 3. **Changing a vault's password** while it is open (today a new password is set only through the recovery key).
 4. **Wiping freed memory** (note text, the toolkit's copy of typed text): needs an allocator that zeroes on free, not chosen.
