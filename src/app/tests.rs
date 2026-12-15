@@ -3008,6 +3008,71 @@ fn panel_shows(pothi: &Pothi, wanted: &str) -> bool {
 }
 
 #[test]
+fn the_context_panel_lists_the_vaults_tags_and_opens_a_tags_notes() {
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::ShowContext(true));
+    assert!(panel_shows(&pothi, "Tags"));
+    assert!(panel_shows(&pothi, "No note of this vault carries a tag."));
+
+    fs::write(folder.path().join("plan.md"), "#work on the plan").unwrap();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "---\ntags: [Work/urgent, idea]\n---\nold",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::ShowContext(true));
+    // A tag is named as the first note that carries it writes it, and
+    // counts the notes of the tags nested in it.
+    for shown in ["#idea", "#work", "#Work/urgent"] {
+        assert!(panel_shows(&pothi, shown), "{shown} is shown");
+    }
+    let mut ui = simulator(pothi.context_panel());
+    let (tag, count) = (
+        text_at(&mut ui, "#work").unwrap(),
+        text_at(&mut ui, "2").unwrap(),
+    );
+    assert!(count.x > tag.x && count.y < tag.y + tag.height);
+    drop(ui);
+
+    // Its notes show under a tag once it is pressed.
+    assert!(!panel_shows(&pothi, "projects"));
+    click_in_panel(&mut pothi, "#idea");
+    assert!(panel_shows(&pothi, "old"));
+    assert!(panel_shows(&pothi, "projects"));
+    click_in_panel(&mut pothi, "old");
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    // A second press puts them away.
+    click_in_panel(&mut pothi, "#idea");
+    assert!(!panel_shows(&pothi, "projects"));
+
+    // The section folds like the others, and a closed vault's tags go.
+    click_in_panel(&mut pothi, "#work");
+    click_in_panel(&mut pothi, "Tags");
+    assert!(!panel_shows(&pothi, "#work"));
+    click_in_panel(&mut pothi, "Tags");
+    assert!(panel_shows(&pothi, "plan"));
+    let index = Arc::clone(&pothi.index);
+    assert!(
+        pothi
+            .tags
+            .rows(&index)
+            .iter()
+            .any(|row| row.opened.is_some())
+    );
+    pothi.forget_vault();
+    assert!(
+        pothi
+            .tags
+            .rows(&index)
+            .iter()
+            .all(|row| row.opened.is_none())
+    );
+}
+
+#[test]
 fn the_context_panel_lists_the_open_notes_headings() {
     let (_folder, pothi) = with_outline_shown();
     for shown in ["Outline", "Guide", "Setup", "Details", "Use", "Backlinks"] {

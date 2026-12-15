@@ -49,6 +49,7 @@ use crate::settings_screen::{
 };
 use crate::single_flight::{FlightTicket, SingleFlight};
 use crate::state_file::{self, LastPlace};
+use crate::tag_list::TagList;
 use crate::text_query::{MatchSwitch, Matching};
 use crate::vault_replace::{ReplaceStage, Replaced, VaultReplace};
 use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
@@ -338,6 +339,8 @@ pub(crate) struct Pothi {
     outline: NoteOutline,
     /// Which of the Context panel's sections are folded away.
     sections: ContextSections,
+    /// Which of the vault's tags shows its notes in the Context panel (D87).
+    tags: TagList,
     /// The line the editor was last asked to show: the heading picked in
     /// the outline.
     reveal: Option<Reveal>,
@@ -532,12 +535,15 @@ pub(crate) enum SwitcherEvent {
 }
 
 /// What the user did in the Context panel's sections (D59).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextEvent {
     /// Picked a heading in the outline: go to the line it starts on.
     GoToLine(usize),
     /// Asked to fold a section away, or to open it again.
     ToggleSection(ContextSection),
+    /// Pressed a tag in the list of the vault's tags, by its name: show
+    /// its notes, or put them away (D87).
+    ToggleTag(String),
 }
 
 /// What happens to the version history in the Context panel (D53).
@@ -804,6 +810,7 @@ impl cosmic::Application for Pothi {
             history: VersionHistory::default(),
             outline: NoteOutline::default(),
             sections: ContextSections::default(),
+            tags: TagList::default(),
             reveal: None,
             time_zone: TimeZone::system(),
             password_form: None,
@@ -1772,6 +1779,8 @@ impl Pothi {
         self.vault_search.hide();
         self.vault_search.forget();
         self.vault_replace.forget();
+        // A tag's name is note text too.
+        self.tags.forget();
         self.awaited_spot = None;
         // The address asked about is note text too.
         self.link_question = None;
@@ -2174,7 +2183,52 @@ impl Pothi {
                     self.versions_section()
                 }));
         }
-        sections.into()
+        sections
+            .push(self.section(ContextSection::Tags, fl!("tags"), || self.tags_section()))
+            .into()
+    }
+
+    /// The tags section: every tag the vault's notes carry, with how many
+    /// carry it, each a button that shows its notes under it or puts them
+    /// away; a note there is a button that opens it (D87). The index is
+    /// read in the background, so a tag typed shows once the note is
+    /// saved and read.
+    fn tags_section(&self) -> Element<'_, Message> {
+        let rows = self.tags.rows(&self.index);
+        if rows.is_empty() {
+            return text::body(fl!("tags-none")).into();
+        }
+        let mut list = list::list_column();
+        for row in rows {
+            let title = cosmic::iced::widget::row![
+                text::body(format!("#{}", row.name)).width(Length::Fill),
+                text::caption(row.notes.to_string()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            list = list.add(list::button(title).on_press(Message::Context(
+                ContextEvent::ToggleTag(row.name.to_owned()),
+            )));
+            let Some(opened) = row.opened else {
+                continue;
+            };
+            for note in opened.shown {
+                let mut lines: Vec<Element<'_, Message>> = vec![text::heading(note.stem()).into()];
+                if let Some(folder) = note.parent() {
+                    lines.push(text::caption(folder.as_str().to_owned()).into());
+                }
+                let lines = cosmic::iced::widget::Column::with_children(lines).spacing(4);
+                list = list.add(
+                    list::button(widget::container(lines).padding([0, 0, 0, TAGGED_NOTE_INDENT]))
+                        .on_press(Message::OpenNote(note.clone())),
+                );
+            }
+            if opened.more > 0 {
+                let count: usize = opened.more;
+                list = list.add(text::caption(fl!("tags-more", count = count)));
+            }
+        }
+        list.into()
     }
 
     /// One section of the Context panel: its title as a button that folds
@@ -2244,6 +2298,7 @@ impl Pothi {
     fn context_event(&mut self, event: ContextEvent) {
         match event {
             ContextEvent::ToggleSection(section) => self.sections.toggle(section),
+            ContextEvent::ToggleTag(tag) => self.tags.toggle(&tag),
             ContextEvent::GoToLine(line) => {
                 self.edit(Action::MoveTo {
                     position: Position::new(line, 0),
@@ -4951,6 +5006,9 @@ fn name_field() -> widget::Id {
 fn switcher_field() -> widget::Id {
     widget::Id::new("switcher-query")
 }
+
+/// How far a note listed under its tag in the Context panel is set in.
+const TAGGED_NOTE_INDENT: u16 = 16;
 
 /// How wide the dialog that searches the vault gets, in pixels: room
 /// for a line of a note beside its name.

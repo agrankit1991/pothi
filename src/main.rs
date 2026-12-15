@@ -57,6 +57,7 @@ mod settings_screen;
 mod single_flight;
 mod state_file;
 mod table_menu;
+mod tag_list;
 mod text_query;
 mod vault_replace;
 mod vault_search;

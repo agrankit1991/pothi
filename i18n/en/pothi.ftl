@@ -104,6 +104,12 @@ outline-none = This note has no headings.
 outline-untitled = Untitled heading
 
 ## Note versions (D53)
+tags = Tags
+tags-none = No note of this vault carries a tag.
+tags-more = { $count ->
+    [one] and { $count } more note
+   *[other] and { $count } more notes
+}. Find in vault lists them all by its tag filter.
 versions = Versions
 versions-reading = Reading versions
 versions-none = No earlier versions yet. Pothi keeps one when you start editing after a pause.

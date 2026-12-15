@@ -13,6 +13,8 @@ pub(crate) enum ContextSection {
     Backlinks,
     /// The open note's earlier versions.
     Versions,
+    /// The tags the vault's notes carry.
+    Tags,
 }
 
 /// The sections the user folded away; every section starts open.
