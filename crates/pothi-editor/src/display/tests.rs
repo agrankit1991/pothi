@@ -96,6 +96,11 @@ fn pathological_notes() -> Vec<String> {
         "- ".repeat(5_000) + "deep\n" + &"lazy\n".repeat(5_000),
         "- ".repeat(5_000) + "deep" + &"\n".repeat(5_000),
         "- [ ] a\n".to_owned() + &"    - \n".repeat(5_000),
+        // Frontmatter (D83): thousands of properties, and a block of list
+        // items that never closes.
+        "---\n".to_owned() + &"tags: [a, #b, \"c\"]\n".repeat(5_000) + "---\n# after",
+        "---\n".to_owned() + &"- a\n".repeat(20_000),
+        "---\ntags:\n".to_owned() + &"  - a\n".repeat(20_000) + "---",
         // Images: thousands on one line, and nested inside each other's alt
         // text (D55).
         "![[a.png|1]]".repeat(5_000),
@@ -228,8 +233,12 @@ fn random_notes_keep_every_display_invariant() {
         state ^= state << 17;
         usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
     };
-    for _ in 0..300 {
-        let note: String = (0..next(120)).map(|_| TOKENS[next(TOKENS.len())]).collect();
+    for round in 0..300 {
+        let mut note: String = (0..next(120)).map(|_| TOKENS[next(TOKENS.len())]).collect();
+        // Every fourth note opens with frontmatter (D83).
+        if round % 4 == 0 {
+            note.insert_str(0, "---\ntags: [a, b]\nmore:\n  - c\n---\n");
+        }
         let lines: Vec<String> = note
             .split('\n')
             .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())

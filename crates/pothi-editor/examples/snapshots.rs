@@ -5,7 +5,8 @@
 //! `target/snapshots/`, replacing the previous run's: the welcome note with
 //! the caret on its title, its formatting paragraph, its links, its Hindi
 //! line and its code block, so each kind of markup shows once rendered and
-//! once as source.
+//! once as source; a note of tables; and a note that opens with
+//! frontmatter.
 
 use cosmic::Element;
 use cosmic::iced::{Settings, Size};
@@ -36,6 +37,19 @@ Text between the tables.
 | a | b | c | d | e | f | g | h | i | j | k | l | m | n | o | p | q | r | s | t | u | v | w | x | y | z |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | one | two | three | four | five | six | seven | eight | nine | ten | eleven | twelve | thirteen | fourteen | fifteen | sixteen | seventeen | eighteen | nineteen | twenty | twenty-one | twenty-two | twenty-three | twenty-four | twenty-five | twenty-six |
+";
+
+/// A note that opens with frontmatter (D83).
+const FRONTMATTER: &str = "\
+---
+tags: [work, idea/new]
+aliases:
+  - The plan
+created: 2026-12-16
+---
+# Plan
+
+The note itself, with a #tag of its own.
 ";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -84,6 +98,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let element: Element<'_, Action> = live_preview(&document).into();
         let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 700.0), element);
+        ui.snapshot(&cosmic::Theme::dark())?
+            .matches_image(directory.join(name))?;
+    }
+    // Frontmatter away from the caret and with the caret in it (D83).
+    for (name, line) in [("frontmatter", 6), ("frontmatter-with-the-caret", 1)] {
+        let mut document = Document::new(FRONTMATTER);
+        document.perform(Action::MoveTo {
+            position: Position::new(line, 0),
+            select: false,
+        });
+        let element: Element<'_, Action> = live_preview(&document).into();
+        let mut ui = Simulator::with_size(Settings::default(), Size::new(900.0, 400.0), element);
         ui.snapshot(&cosmic::Theme::dark())?
             .matches_image(directory.join(name))?;
     }

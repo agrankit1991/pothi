@@ -123,10 +123,16 @@ enum Role {
     Other,
 }
 
-/// The two kinds of code block markdown has.
+/// The language a note's frontmatter is highlighted as.
+const FRONTMATTER_LANGUAGE: &str = "yaml";
+
+/// The kinds of block shown as code: markdown's two code blocks, and a
+/// note's frontmatter (D83).
 enum CodeKind {
     /// Indented by four spaces; no fences, no language.
     Indented,
+    /// The properties at the note's top, between two `---` lines.
+    Frontmatter,
     /// Between fences, with the opening fence's info string.
     Fenced(String),
 }
@@ -379,6 +385,7 @@ fn role_of(
             Role::CodeBlock(CodeKind::Fenced(info.to_string()))
         }
         Tag::CodeBlock(CodeBlockKind::Indented) => Role::CodeBlock(CodeKind::Indented),
+        Tag::MetadataBlock(_) => Role::CodeBlock(CodeKind::Frontmatter),
         Tag::Item => {
             // The list around the item holds every item that ended before
             // this one.
@@ -451,6 +458,15 @@ fn mark_code_blocks(
                 is_last: index == last,
             });
         }
+        if matches!(block.code, CodeKind::Frontmatter) {
+            // The two `---` lines stay shown, dimmed as a fence's
+            // language is.
+            for line in [first, last] {
+                for style in &mut styles[starts[line]..line_end(text, starts[line])] {
+                    style.fence_info = true;
+                }
+            }
+        }
         if !matches!(block.code, CodeKind::Fenced(_)) {
             continue;
         }
@@ -498,8 +514,9 @@ fn mark_fence(text: &str, range: Range<usize>, styles: &mut [TextStyle]) -> usiz
     fence.end
 }
 
-/// Highlights the code of every fenced block through `highlights` and
-/// marks each highlighted piece's kind on its bytes.
+/// Highlights the code of every fenced block, and the note's frontmatter
+/// as YAML, through `highlights` and marks each highlighted piece's kind
+/// on its bytes.
 fn highlight_code(
     text: &str,
     starts: &[usize],
@@ -511,6 +528,9 @@ fn highlight_code(
         .iter()
         .filter_map(|block| match &block.code {
             CodeKind::Fenced(info) => Some((info.as_str(), code_lines_of(text, starts, block))),
+            CodeKind::Frontmatter => {
+                Some((FRONTMATTER_LANGUAGE, code_lines_of(text, starts, block)))
+            }
             CodeKind::Indented => None,
         })
         .collect();
@@ -586,7 +606,7 @@ fn apply_tag(
             }
             return true;
         }
-        Tag::CodeBlock(_) => {
+        Tag::CodeBlock(_) | Tag::MetadataBlock(_) => {
             for style in &mut styles[range.clone()] {
                 style.code_block = true;
             }

@@ -232,6 +232,52 @@ fn a_fenced_block_hides_its_fences_and_labels_its_language() {
 }
 
 #[test]
+fn frontmatter_is_one_block_of_yaml_with_its_fences_shown() {
+    let styled =
+        styling_of("---\ntags: [work]\ntitle: \"Plan\"\n---\n# Plan\n\n---\nlater: x\n---");
+    assert_eq!(
+        styled.1.code_lines[..5],
+        [
+            Some(code_line(true, false)),
+            Some(code_line(false, false)),
+            Some(code_line(false, false)),
+            Some(code_line(false, true)),
+            None
+        ]
+    );
+    for line in [0, 3] {
+        assert_eq!(bytes_where(&styled, line, |style| style.fence_info), "---");
+        assert_eq!(bytes_where(&styled, line, |style| style.markup), "");
+    }
+    for styles in &styled.1.bytes[..4] {
+        assert!(styles.iter().all(|style| style.code_block));
+        assert!(styles.iter().all(|style| style.heading == 0));
+    }
+    assert_eq!(bytes_where(&styled, 1, |style| style.fence_info), "");
+    assert_eq!(pieces_of(&styled, 2, TokenKind::String), "\"Plan\"");
+    // The note under it reads as it did, and a block further down is no
+    // frontmatter: its text is a heading underlined by a rule.
+    assert!(styled.1.bytes[4].iter().all(|style| style.heading == 1));
+    assert!(styled.1.headings[4].is_some());
+    assert_eq!(styled.1.code_lines[6..], [None, None, None]);
+    assert!(styled.1.bytes[7].iter().all(|style| style.heading == 2));
+}
+
+#[test]
+fn empty_frontmatter_is_two_fence_lines() {
+    let styled = styling_of("---\n---\ntext");
+    assert_eq!(
+        styled.1.code_lines,
+        [
+            Some(code_line(true, false)),
+            Some(code_line(false, true)),
+            None
+        ]
+    );
+    assert_eq!(bytes_where(&styled, 1, |style| style.fence_info), "---");
+}
+
+#[test]
 fn an_unclosed_block_runs_to_the_end_with_its_last_line_as_code() {
     let styled = styling_of("```py\nx = 'a'\nreturn x");
     assert_eq!(
