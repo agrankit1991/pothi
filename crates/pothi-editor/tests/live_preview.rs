@@ -2069,6 +2069,148 @@ fn whole_cells_selected_stay_a_grid_and_are_shaded() {
     );
 }
 
+/// A table of 24 columns under a line of text, far wider than the test
+/// window: the header on line 2, one row on line 4.
+fn wide_table() -> Document {
+    let row = |name: &str| {
+        let cells: Vec<String> = (0..24).map(|column| format!("{name}{column}")).collect();
+        format!("| {} |", cells.join(" | "))
+    };
+    let rule = format!("|{}", "---|".repeat(24));
+    Document::new(&format!(
+        "intro\n\n{}\n{rule}\n{}\n\nafter",
+        row("h"),
+        row("c")
+    ))
+}
+
+/// A turn of the wheel with the pointer at `point`: `x` lines sideways
+/// and `y` lines up or down.
+fn wheel_at(window: &mut Window, point: Point, x: f32, y: f32) {
+    window.events(
+        point,
+        [Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x, y },
+        })],
+    );
+}
+
+#[test]
+fn a_wide_table_scrolls_sideways_under_the_pointer() {
+    let mut window = Window::new(wide_table());
+    let [_, body, _] = grid_rows(2);
+    let over_table = Point::new(400.0, body);
+    let at_start = clicked_in(&mut window, over_table);
+    assert_eq!(at_start.line, 4);
+
+    // A sideways turn brings cells further along under the same point.
+    wheel_at(&mut window, over_table, -2.0, 0.0);
+    let scrolled = clicked_in(&mut window, over_table);
+    assert_eq!(scrolled.line, 4);
+    assert!(
+        scrolled.byte > at_start.byte,
+        "{at_start:?} then {scrolled:?}"
+    );
+    wheel_at(&mut window, over_table, 2.0, 0.0);
+    assert_eq!(clicked_in(&mut window, over_table), at_start);
+
+    // Away from the table a sideways turn does nothing.
+    wheel_at(&mut window, Point::new(400.0, row(0)), -2.0, 0.0);
+    assert_eq!(clicked_in(&mut window, over_table), at_start);
+
+    // With Shift held, the wheel's own direction goes sideways over the
+    // table, and the note stays where it is.
+    let shift = |modifiers| Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+    window.events(over_table, [shift(Modifiers::SHIFT)]);
+    wheel_at(&mut window, over_table, 0.0, -2.0);
+    window.events(over_table, [shift(Modifiers::empty())]);
+    assert_eq!(clicked_in(&mut window, over_table), scrolled);
+    assert_eq!(window.first_shown(), Position::new(0, 0));
+
+    // It stops at the table's last column, and comes back to its first.
+    wheel_at(&mut window, over_table, -1000.0, 0.0);
+    let at_end = clicked_in(&mut window, Point::new(770.0, body));
+    let last_cell = window.document.line(4).rfind("c23").expect("the last cell");
+    assert!(at_end.byte >= last_cell, "{at_end:?}");
+    wheel_at(&mut window, over_table, 1000.0, 0.0);
+    assert_eq!(clicked_in(&mut window, over_table), at_start);
+}
+
+#[test]
+fn a_table_that_fits_does_not_scroll_sideways() {
+    let mut window = Window::new(Document::new(TABLE));
+    let [_, body, _] = grid_rows(2);
+    let over_table = Point::new(60.0, body);
+    let before = clicked_in(&mut window, over_table);
+    wheel_at(&mut window, over_table, -5.0, 0.0);
+    assert_eq!(clicked_in(&mut window, over_table), before);
+}
+
+#[test]
+fn a_caret_in_a_cell_out_of_view_scrolls_its_table_to_show_it() {
+    let mut window = Window::new(with_caret(wide_table(), 4, 2));
+    window.events(Point::ORIGIN, []);
+    let at_first = window.caret();
+    let in_view = |caret: cosmic::iced::Rectangle| caret.x >= 16.0 && caret.x <= SIZE.width - 16.0;
+    assert!(in_view(at_first), "{at_first:?}");
+
+    // The last cell is far right of the view.
+    let last_cell = window.document.line(4).rfind("c23").expect("the last cell");
+    window.document.perform(moved_to(4, last_cell + 3, false));
+    let at_last = window.caret();
+    assert!(in_view(at_last), "{at_last:?}");
+    assert!(at_last.x > at_first.x);
+    // The header scrolled with its row: a click on it at the same place
+    // lands in the same column.
+    let [header, _, _] = grid_rows(2);
+    let clicked = clicked_in(&mut window, Point::new(at_last.x - 4.0, header));
+    assert_eq!(clicked.line, 2);
+    let last_header = window
+        .document
+        .line(2)
+        .rfind("h23")
+        .expect("the last header");
+    assert!(clicked.byte >= last_header, "{clicked:?}");
+
+    // Back in the first cell, the table is back where it started.
+    window.document.perform(moved_to(4, 2, false));
+    let back = window.caret();
+    assert!(
+        (back.x - at_first.x).abs() < 0.5,
+        "{at_first:?} then {back:?}"
+    );
+}
+
+#[test]
+fn a_wide_table_scrolled_sideways_draws_other_cells() {
+    let wide = wide_table();
+    let start_image = render(&wide, "wide-table");
+    let [_, body, _] = grid_rows(2);
+    let element: Element<'_, Action> = live_preview(&wide).into();
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, element);
+    ui.point_at(Point::new(400.0, body));
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: -8.0, y: 0.0 },
+    })]);
+    let scrolled = ui
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders");
+    let scrolled_image = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("live_preview")
+        .join("wide-table-scrolled");
+    assert!(
+        !scrolled
+            .matches_image(&start_image)
+            .expect("the snapshot is compared"),
+        "a table scrolled sideways shows other cells"
+    );
+    // Kept for looking at: the scrolled table, cut off at both sides.
+    let _ = std::fs::remove_file(scrolled_image.with_file_name("wide-table-scrolled-wgpu.png"));
+    scrolled
+        .matches_image(&scrolled_image)
+        .expect("the snapshot is written");
+}
+
 #[test]
 fn up_and_down_step_through_a_grid_row_by_row() {
     let above = with_caret(Document::new(TABLE), 1, 0);

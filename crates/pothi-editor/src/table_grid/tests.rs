@@ -79,3 +79,48 @@ fn a_cell_spans_from_one_rule_to_the_next() {
     assert_eq!(grid.cell_span(first), (1.0, 38.0));
     assert_eq!(grid.cell_span(second), (40.0, 58.0));
 }
+
+#[test]
+fn a_grid_scrolls_sideways_by_what_the_view_has_no_room_for() {
+    // Eight columns of 19 pixels and the last rule: 153 pixels.
+    let grid = Grid::new(&[50.0; 8], 60.0, SPACING);
+    assert_eq!(grid.width(), 153.0);
+    assert_eq!(grid.reach(60.0), 93.0);
+    assert_eq!(grid.reach(153.0), 0.0);
+    assert_eq!(grid.reach(400.0), 0.0);
+}
+
+#[test]
+fn a_grid_scrolls_as_little_as_shows_the_carets_cell() {
+    let grid = Grid::new(&[50.0; 8], 60.0, SPACING);
+    let text_of = |column: usize| grid.columns()[column].left;
+    // A cell in view leaves the grid where it is.
+    assert_eq!(grid.scrolled_to_show(text_of(0), 0.0, 60.0), 0.0);
+    assert_eq!(grid.scrolled_to_show(text_of(4), 55.0, 60.0), 55.0);
+    // A cell right of the view comes in at its right edge, with the rule
+    // after it: column 5 ends at 115.
+    assert_eq!(grid.scrolled_to_show(text_of(5), 0.0, 60.0), 55.0);
+    // A cell left of the view comes in at its left edge, with the rule
+    // before it: column 2 starts at 38.
+    assert_eq!(grid.scrolled_to_show(text_of(2), 93.0, 60.0), 38.0);
+    // The last cell takes the grid as far as it goes.
+    assert_eq!(grid.scrolled_to_show(text_of(7), 0.0, 60.0), 93.0);
+    // A grid that fits its view is never scrolled.
+    let fits = Grid::new(&[30.0, 50.0], 400.0, SPACING);
+    assert_eq!(fits.scrolled_to_show(50.0, 30.0, 400.0), 0.0);
+    assert_eq!(
+        Grid::new(&[], 100.0, SPACING).scrolled_to_show(5.0, 9.0, 100.0),
+        0.0
+    );
+}
+
+#[test]
+fn a_cell_wider_than_the_view_shows_the_part_around_the_caret() {
+    // The second column's text is 300 pixels from 24 on.
+    let grid = Grid::new(&[10.0, 300.0], 1000.0, SPACING);
+    assert_eq!(grid.reach(100.0), 229.0);
+    // The caret at 200 comes in with the cell's pad after it.
+    assert_eq!(grid.scrolled_to_show(200.0, 0.0, 100.0), 104.0);
+    assert_eq!(grid.scrolled_to_show(200.0, 229.0, 100.0), 196.0);
+    assert_eq!(grid.scrolled_to_show(200.0, 150.0, 100.0), 150.0);
+}

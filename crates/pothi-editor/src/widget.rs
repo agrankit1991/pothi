@@ -60,6 +60,10 @@ const KEEP_BEYOND_VIEW: usize = 200;
 /// How many lines to measure downwards when bringing the caret into view;
 /// past this, measuring runs upwards from the caret.
 const MAX_WALK: usize = 400;
+/// How tall the mark is that shows how far a wide table is scrolled
+/// sideways, in pixels (D71).
+const SCROLL_MARK_HEIGHT: f32 = 3.0;
+
 /// Rows scrolled per wheel step.
 const WHEEL_ROWS: f32 = 3.0;
 
@@ -274,7 +278,8 @@ impl<'a, Message> LivePreview<'a, Message> {
             for (column, placed) in row.grid.columns().iter().enumerate() {
                 if cells.holds(index, column) {
                     let (left, width) = row.grid.cell_span(*placed);
-                    let cell = Rectangle::new(Point::new(left, 0.0), Size::new(width, row.height));
+                    let corner = Point::new(left - row.scroll, 0.0);
+                    let cell = Rectangle::new(corner, Size::new(width, row.height));
                     fill(renderer, at(cell), look.selection);
                 }
             }
@@ -314,6 +319,59 @@ impl<'a, Message> LivePreview<'a, Message> {
         }
     }
 
+    /// Draws line `index`, laid out as `laid`, with its top-left corner at
+    /// `origin`: what shows behind its text, the selection, the text and
+    /// its lines, the caret, its embeds, and the marks of a fold and of a
+    /// link dragged over it.
+    fn draw_line(
+        &self,
+        renderer: &mut cosmic::Renderer,
+        frame: &Frame,
+        laid: &LaidOutLine,
+        index: usize,
+        origin: Point,
+    ) {
+        let look = &frame.look;
+        let at = |rect: Rectangle| {
+            Rectangle::new(
+                Point::new(origin.x + rect.x, origin.y + rect.y),
+                rect.size(),
+            )
+        };
+        self.draw_code_backgrounds(renderer, look, laid, index, frame.text_area, origin);
+        self.draw_selection(renderer, look, laid, index, origin);
+        for piece in &laid.pieces {
+            renderer.fill_paragraph(
+                &piece.paragraph,
+                origin + (piece.corner - Point::ORIGIN),
+                frame.text_color,
+                frame.text_area,
+            );
+        }
+        draw_text_lines(renderer, laid, origin, look, frame.text_color);
+        if let Some(head) = frame.caret.filter(|head| head.line == index) {
+            let (corner, height) = caret_in_line(laid, head.byte, look);
+            fill(
+                renderer,
+                at(Rectangle::new(corner, Size::new(CARET_WIDTH, height))),
+                look.caret,
+            );
+        }
+        draw_embeds(renderer, &laid.embeds, origin, look.syntax, frame.text_area);
+        if let Some(fold) = self.document.fold_at(index) {
+            let line_end = self.document.line(index).len();
+            draw_fold(renderer, fold, laid, line_end, origin, frame);
+        }
+        if let Some(target) = frame.drop_target.filter(|target| target.line == index) {
+            let (corner, height) = caret_in_line(laid, target.byte, look);
+            fill(
+                renderer,
+                at(Rectangle::new(corner, Size::new(DROP_MARK_WIDTH, height))),
+                look.link,
+            );
+        }
+    }
+
     /// Draws what line `index`, laid out as `laid` with its top-left corner
     /// at `origin`, shows behind its text: the box of the code block it
     /// belongs to, the grid of its table (D71), a task's checkbox (D51),
@@ -336,7 +394,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             );
         }
         if let Some(row) = &laid.row {
-            draw_grid_row(renderer, row, origin, look);
+            draw_grid_row(renderer, row, origin, text_area.width, look);
         }
         let at = |rect: Rectangle| {
             Rectangle::new(
@@ -513,20 +571,35 @@ impl<'a, Message> LivePreview<'a, Message> {
         look: &Look,
     ) {
         let grid = self.grid_of(state, row.table, table, look);
+        let scroll = state.table_scrolls.get(&row.table).copied();
+        let scroll = scroll
+            .unwrap_or_default()
+            .clamp(0.0, grid.reach(state.text_width));
+        let ends_table = index == table.last_line;
         let displays = self.cell_displays(index, row);
         let views = self.embed_views(index);
         let embed_keys: Vec<EmbedKey> = views
             .iter()
             .map(|(view, asked)| EmbedKey::of(view, *asked))
             .collect();
-        if matches!(&state.lines[index], Some(laid)
-        if laid.embed_keys == embed_keys
-            && laid.row.as_ref().is_some_and(|laid| laid.kind == row.kind && laid.grid == grid)
+        let is_same_row = |laid: &GridRow| {
+            laid.kind == row.kind && laid.grid == grid && laid.ends_table == ends_table
+        };
+        if let Some(laid) = &mut state.lines[index]
+            && laid.embed_keys == embed_keys
+            && laid.row.as_ref().is_some_and(is_same_row)
             && laid.pieces.len() == displays.len()
-            && laid.pieces.iter().zip(&displays).all(
-                |(piece, (shown, display))| piece.display == *display && piece.source == *shown
-            ))
+            && laid
+                .pieces
+                .iter()
+                .zip(&displays)
+                .all(|(piece, (shown, display))| {
+                    piece.display == *display && piece.source == *shown
+                })
         {
+            // Scrolling sideways moves the row's text without shaping it
+            // again.
+            laid.scroll_to(scroll);
             return;
         }
         let spacing = look.table_spacing();
@@ -549,7 +622,7 @@ impl<'a, Message> LivePreview<'a, Message> {
                     source: shown,
                     display,
                     paragraph,
-                    corner: Point::new(column.left + shift, top),
+                    corner: Point::new(column.left + shift - scroll, top),
                 }
             })
             .collect();
@@ -570,6 +643,9 @@ impl<'a, Message> LivePreview<'a, Message> {
                 grid,
                 kind: row.kind,
                 height: text_height,
+                table: row.table,
+                scroll,
+                ends_table,
             }),
             text_height,
             embed_keys,
@@ -659,6 +735,7 @@ impl<'a, Message> LivePreview<'a, Message> {
         let Some(look) = state.look else { return };
         let head = self.document.head();
         self.lay_out(state, head.line);
+        bring_cell_into_view(state, head, &look);
         let (row_top, row_bottom) =
             state.lines[head.line]
                 .as_ref()
@@ -734,6 +811,36 @@ impl<'a, Message> LivePreview<'a, Message> {
             top.offset = top.offset.min(limit);
         }
         state.top = top;
+    }
+
+    /// Scrolls for a turn of the wheel with the pointer at `pointer`,
+    /// given relative to the text area's corner: the note up or down, and
+    /// a table too wide for the view sideways while the pointer is over
+    /// it (D71), by a sideways turn or by any turn with Shift held.
+    fn on_wheel(&self, state: &mut State, delta: mouse::ScrollDelta, pointer: Option<Point>) {
+        let row = state
+            .look
+            .map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
+        let (across, down) = match delta {
+            mouse::ScrollDelta::Lines { x, y } => (-x * WHEEL_ROWS * row, -y * WHEEL_ROWS * row),
+            mouse::ScrollDelta::Pixels { x, y } => (-x, -y),
+        };
+        let wide_table = pointer
+            .and_then(|point| laid_line_at(state, self.document, point))
+            .and_then(|(index, _)| state.lines[index].as_ref()?.row.as_ref())
+            .map(|row| (row.table, row.scroll, row.grid.reach(state.text_width)))
+            .filter(|(_, _, reach)| *reach > 0.0);
+        let (across, down) = match wide_table {
+            Some(_) if state.modifiers.shift() => (across + down, 0.0),
+            _ => (across, down),
+        };
+        if let Some((table, scroll, reach)) = wide_table {
+            state
+                .table_scrolls
+                .insert(table, (scroll + across).clamp(0.0, reach));
+        }
+        self.scroll_by(state, down);
+        self.lay_out_visible(state);
     }
 
     /// Finds the document position under `point`, given relative to the text
@@ -1366,15 +1473,10 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 state.is_dragging = false;
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                let row = state
-                    .look
-                    .map_or(self.text_size * LINE_HEIGHT, |look| look.row_height());
-                let pixels = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_ROWS * row,
-                    mouse::ScrollDelta::Pixels { y, .. } => -y,
-                };
-                self.scroll_by(state, pixels);
-                self.lay_out_visible(state);
+                let pointer = cursor
+                    .position()
+                    .map(|point| point - (origin - Point::ORIGIN));
+                self.on_wheel(state, *delta, pointer);
                 shell.request_redraw();
                 shell.capture_event();
             }
@@ -1456,6 +1558,14 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
         // event reaches the editor, so only a drag under way draws it.
         let drop_target = self.on_link_drop.as_ref().and(state.drop_target);
 
+        let frame = Frame {
+            look,
+            text_area,
+            bounds,
+            text_color: defaults.text_color,
+            caret: (state.is_focused && !is_composing && !selects_cells).then_some(head),
+            drop_target,
+        };
         renderer.with_layer(bounds, |renderer| {
             let mut top = text_area.y - state.top.offset;
             let mut index = state.top.line;
@@ -1464,55 +1574,22 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                     break;
                 };
                 let origin = Point::new(text_area.x, top);
-                let at = |rect: Rectangle| {
-                    Rectangle::new(
-                        Point::new(origin.x + rect.x, origin.y + rect.y),
-                        rect.size(),
-                    )
-                };
-                self.draw_code_backgrounds(renderer, &look, laid, index, text_area, origin);
-
-                self.draw_selection(renderer, &look, laid, index, origin);
-
-                for piece in &laid.pieces {
-                    renderer.fill_paragraph(
-                        &piece.paragraph,
-                        origin + (piece.corner - Point::ORIGIN),
-                        defaults.text_color,
-                        text_area,
-                    );
+                // A grid wider than the view is cut off at the view's
+                // sides, wherever it is scrolled to.
+                let is_wide = laid
+                    .row
+                    .as_ref()
+                    .is_some_and(|row| row.grid.reach(text_area.width) > 0.0);
+                if is_wide {
+                    let row = Rectangle::new(origin, Size::new(text_area.width, laid.height));
+                    if let Some(clip) = row.intersection(&bounds) {
+                        renderer.with_layer(clip, |renderer| {
+                            self.draw_line(renderer, &frame, laid, index, origin);
+                        });
+                    }
+                } else {
+                    self.draw_line(renderer, &frame, laid, index, origin);
                 }
-
-                draw_text_lines(renderer, laid, origin, &look, defaults.text_color);
-
-                let shows_caret = state.is_focused && !is_composing && !selects_cells;
-                if shows_caret && index == head.line {
-                    let (corner, height) = caret_in_line(laid, head.byte, &look);
-                    fill(
-                        renderer,
-                        at(Rectangle::new(corner, Size::new(CARET_WIDTH, height))),
-                        look.caret,
-                    );
-                }
-
-                draw_embeds(renderer, &laid.embeds, origin, look.syntax, text_area);
-
-                if let Some(fold) = self.document.fold_at(index) {
-                    let line_end = self.document.line(index).len();
-                    draw_fold(
-                        renderer, fold, laid, line_end, origin, &look, defaults, bounds,
-                    );
-                }
-
-                if let Some(target) = drop_target.filter(|target| target.line == index) {
-                    let (corner, height) = caret_in_line(laid, target.byte, &look);
-                    fill(
-                        renderer,
-                        at(Rectangle::new(corner, Size::new(DROP_MARK_WIDTH, height))),
-                        look.link,
-                    );
-                }
-
                 top += laid.height;
                 let Some(next) = self.document.next_shown_line(index) else {
                     break;
@@ -1613,6 +1690,9 @@ struct State {
     /// The grids of the tables laid out, by each table's number among the
     /// note's tables (D71).
     grids: HashMap<usize, KeptGrid>,
+    /// How far each table wider than the view is scrolled sideways, in
+    /// pixels, by the table's number among the note's tables (D71).
+    table_scrolls: HashMap<usize, f32>,
     /// Width the lines were laid out for.
     text_width: f32,
     /// Height of the text area.
@@ -1724,12 +1804,35 @@ impl TextPiece {
     }
 }
 
+/// What one drawing of the editor holds for every line it draws.
+struct Frame {
+    look: Look,
+    /// Where the text goes: the editor's bounds within its padding.
+    text_area: Rectangle,
+    /// The editor's bounds.
+    bounds: Rectangle,
+    text_color: Color,
+    /// Where the caret draws, when it does.
+    caret: Option<Position>,
+    /// Where a link dragged over the editor would land (D45), while one
+    /// is.
+    drop_target: Option<Position>,
+}
+
 /// The grid a line is a row of, when it draws as one (D71).
 struct GridRow {
     grid: Grid,
     kind: RowKind,
     /// The row's height in the grid, without what shows under it.
     height: f32,
+    /// The table's number among the note's tables.
+    table: usize,
+    /// How far the grid is scrolled sideways: the row's pieces sit that
+    /// far left of where the grid places them.
+    scroll: f32,
+    /// Whether the row is the table's last, which draws the mark of how
+    /// far a wide grid is scrolled.
+    ends_table: bool,
 }
 
 /// A line shaped for drawing.
@@ -1751,6 +1854,18 @@ struct LaidOutLine {
 }
 
 impl LaidOutLine {
+    /// Moves a grid's row to where its grid scrolled `scroll` pixels
+    /// sideways shows it; a line that is no row stays.
+    fn scroll_to(&mut self, scroll: f32) {
+        if let Some(row) = &mut self.row {
+            let moved = row.scroll - scroll;
+            for piece in &mut self.pieces {
+                piece.corner.x += moved;
+            }
+            row.scroll = scroll;
+        }
+    }
+
     /// The line's one piece, when it is laid out whole.
     fn whole(&self) -> Option<&TextPiece> {
         match self.row {
@@ -1779,7 +1894,7 @@ impl LaidOutLine {
     /// the cell of the column it is in, or the whole line.
     fn piece_at(&self, x: f32) -> Option<&TextPiece> {
         match &self.row {
-            Some(row) => self.pieces.get(row.grid.column_at(x)?),
+            Some(row) => self.pieces.get(row.grid.column_at(x + row.scroll)?),
             None => self.pieces.first(),
         }
     }
@@ -2005,6 +2120,24 @@ fn position_in_line(state: &State, index: usize, local: Point) -> Position {
             .map_or(end, text::Hit::cursor)
     };
     Position::new(index, piece.source_at(shown))
+}
+
+/// Scrolls the grid that the laid-out line of the caret `head` is a row
+/// of sideways (D71), as little as brings the caret's cell into view.
+/// Its other rows follow when they are next laid out.
+fn bring_cell_into_view(state: &mut State, head: Position, look: &Look) {
+    let Some(laid) = state.lines.get_mut(head.line).and_then(Option::as_mut) else {
+        return;
+    };
+    let Some(row) = laid.row.as_ref().filter(|_| !laid.pieces.is_empty()) else {
+        return;
+    };
+    let (corner, _) = caret_in_line(laid, head.byte, look);
+    let scroll = row
+        .grid
+        .scrolled_to_show(corner.x + row.scroll, row.scroll, state.text_width);
+    state.table_scrolls.insert(row.table, scroll);
+    laid.scroll_to(scroll);
 }
 
 /// The laid-out line of `document` under `point` (relative to the text
@@ -2255,57 +2388,74 @@ fn draw_text_lines(
 }
 
 /// Draws the part of a table's grid that the row `row` holds, the row's
-/// top-left corner at `origin` (D71): the rules beside each cell and under
-/// the row, and for the header its shade and the rule over it. The `|---|`
-/// row draws nothing.
-fn draw_grid_row(renderer: &mut cosmic::Renderer, row: &GridRow, origin: Point, look: &Look) {
+/// top-left corner at `origin` in a view `view` pixels wide (D71): the
+/// rules beside each cell and under the row, and for the header its shade
+/// and the rule over it. Under the last row of a grid wider than the view
+/// a mark shows which part of it is in view. The `|---|` row draws
+/// nothing.
+fn draw_grid_row(
+    renderer: &mut cosmic::Renderer,
+    row: &GridRow,
+    origin: Point,
+    view: f32,
+    look: &Look,
+) {
     if row.kind == RowKind::Rule {
         return;
     }
     let rule = look.table_spacing().rule;
     let width = row.grid.width();
     let height = row.height;
+    let corner = Point::new(origin.x - row.scroll, origin.y);
     if row.kind == RowKind::Header {
-        let shade = Rectangle::new(origin, Size::new(width, height));
+        let shade = Rectangle::new(corner, Size::new(width, height));
         fill(renderer, shade, look.code_background);
         fill(
             renderer,
-            Rectangle::new(origin, Size::new(width, rule)),
+            Rectangle::new(corner, Size::new(width, rule)),
             look.table_rule,
         );
     }
     for left in row.grid.rules() {
         let beside = Rectangle::new(
-            Point::new(origin.x + left, origin.y),
+            Point::new(corner.x + left, corner.y),
             Size::new(rule, height),
         );
         fill(renderer, beside, look.table_rule);
     }
     let under = Rectangle::new(
-        Point::new(origin.x, origin.y + height - rule),
+        Point::new(corner.x, corner.y + height - rule),
         Size::new(width, rule),
     );
     fill(renderer, under, look.table_rule);
+    if row.ends_table && row.grid.reach(view) > 0.0 {
+        // As a scroll bar's thumb: as much of the view's width as the
+        // view shows of the grid, as far along as the grid is scrolled.
+        let share = view / width;
+        let mark = Rectangle::new(
+            Point::new(
+                origin.x + row.scroll * share,
+                origin.y + height - rule - SCROLL_MARK_HEIGHT,
+            ),
+            Size::new(view * share, SCROLL_MARK_HEIGHT),
+        );
+        fill(renderer, mark, look.syntax);
+    }
 }
 
 /// Draws what folding adds to a heading's line `laid`, whose corner is at
 /// `origin` and whose text ends at byte `line_end` (D58): the arrow, dim
 /// while the section shows, and the mark after the text while it is
 /// folded.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a drawing step takes the renderer, the line, its place and the look"
-)]
 fn draw_fold(
     renderer: &mut cosmic::Renderer,
     fold: Fold,
     laid: &LaidOutLine,
     line_end: usize,
     origin: Point,
-    look: &Look,
-    defaults: &renderer::Style,
-    clip: Rectangle,
+    frame: &Frame,
 ) {
+    let look = &frame.look;
     let row_at = |byte: usize| {
         let (corner, height) = caret_in_line(laid, byte, look);
         Rectangle::new(
@@ -2315,11 +2465,11 @@ fn draw_fold(
     };
     let colour = match fold {
         Fold::Open => look.syntax,
-        Fold::Folded => defaults.text_color,
+        Fold::Folded => frame.text_color,
     };
-    draw_fold_arrow(renderer, fold, row_at(0), colour, clip);
+    draw_fold_arrow(renderer, fold, row_at(0), colour, frame.bounds);
     if fold == Fold::Folded {
-        draw_fold_mark(renderer, look, row_at(line_end), clip);
+        draw_fold_mark(renderer, look, row_at(line_end), frame.bounds);
     }
 }
 

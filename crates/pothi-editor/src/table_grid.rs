@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The geometry of a table drawn as a grid (D71): how wide each column is
 //! and where its text and the rules between columns sit, in pixels from
-//! the table's left edge. Every row of a table shares one grid, so its
-//! columns line up.
+//! the table's left edge, and how far a grid wider than its view scrolls
+//! sideways. Every row of a table shares one grid, so its columns line
+//! up.
 
 /// The fixed sizes of a grid, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,6 +86,36 @@ impl Grid {
         self.columns.last().map_or(self.spacing.rule, |last| {
             last.left + last.width + self.spacing.pad + self.spacing.rule
         })
+    }
+
+    /// How far the grid scrolls sideways in a view `view` pixels wide:
+    /// what of its width the view has no room for.
+    pub(crate) fn reach(&self, view: f32) -> f32 {
+        (self.width() - view).max(0.0)
+    }
+
+    /// How far the grid is scrolled sideways once the cell of a caret is
+    /// in view, moving as little as possible from `scroll`: the caret is
+    /// `x` pixels from the grid's left edge and the view `view` pixels
+    /// wide. The whole cell comes into view with the rules beside it; of
+    /// a cell wider than the view, the part around the caret.
+    pub(crate) fn scrolled_to_show(&self, x: f32, scroll: f32, view: f32) -> f32 {
+        let Spacing { pad, rule, .. } = self.spacing;
+        let cell = self
+            .column_at(x)
+            .and_then(|column| self.columns.get(column));
+        let (start, end) = match cell.map(|column| self.cell_span(*column)) {
+            Some((left, width)) if width + 2.0 * rule <= view => (left - rule, left + width + rule),
+            _ => (x - pad, x + pad),
+        };
+        let shown = if start < scroll {
+            start
+        } else if end > scroll + view {
+            end - view
+        } else {
+            scroll
+        };
+        shown.clamp(0.0, self.reach(view))
     }
 
     /// The left edge of every rule: one before each column and one after
