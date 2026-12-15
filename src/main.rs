@@ -58,6 +58,7 @@ mod secret_text;
 mod session;
 mod settings_screen;
 mod single_flight;
+mod split_view;
 mod state_file;
 mod table_menu;
 mod tag_list;

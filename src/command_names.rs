@@ -62,6 +62,8 @@ fn app(command: AppCommand) -> String {
         AppCommand::OpenCommands => fl!("command-palette"),
         AppCommand::OpenDailyNote => fl!("open-daily-note"),
         AppCommand::InsertTemplate => fl!("insert-template"),
+        AppCommand::ToggleSplit => fl!("toggle-split"),
+        AppCommand::FocusOtherPane => fl!("focus-other-pane"),
     }
 }
 

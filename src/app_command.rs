@@ -78,11 +78,16 @@ pub(crate) enum AppCommand {
     /// Offers the templates, to put one's text into the open note
     /// (D94).
     InsertTemplate,
+    /// Splits the window to show another tab's note beside the open
+    /// one, or ends the split (D96).
+    ToggleSplit,
+    /// Goes to the note shown beside the open one in a split (D96).
+    FocusOtherPane,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 30] = [
+    pub(crate) const ALL: [Self; 32] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -113,6 +118,8 @@ impl AppCommand {
         Self::OpenCommands,
         Self::OpenDailyNote,
         Self::InsertTemplate,
+        Self::ToggleSplit,
+        Self::FocusOtherPane,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -148,6 +155,8 @@ impl AppCommand {
             Self::OpenCommands => "commands.open",
             Self::OpenDailyNote => "daily.open",
             Self::InsertTemplate => "template.insert",
+            Self::ToggleSplit => "split.toggle",
+            Self::FocusOtherPane => "split.focus-other",
         }
     }
 

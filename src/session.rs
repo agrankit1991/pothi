@@ -546,6 +546,14 @@ impl Session {
         self.tabs.notes()
     }
 
+    /// The document kept for the tab of `note`, which is not showing, as
+    /// it was left: what the split view shows beside the open note
+    /// (D96). `None` for the open note, for a note without a tab, and for
+    /// a tab whose note was not read yet.
+    pub(crate) fn kept_document(&self, note: &VaultPath) -> Option<&Document> {
+        self.tabs.kept(note)
+    }
+
     /// Gives each of `notes` a tab, in that order, after the tabs there
     /// are: the tabs remembered from the last run (D91), before the note
     /// that was showing opens. A tab's note is read when it first shows.

@@ -52,6 +52,7 @@ use crate::settings_screen::{
     self, SettingsEvent, SettingsNotice, SettingsScreen, ShortcutRow, shortcut_groups,
 };
 use crate::single_flight::{FlightTicket, SingleFlight};
+use crate::split_view::{Beside, SplitView};
 use crate::state_file::{self, LastPlace};
 use crate::tag_list::TagList;
 use crate::text_query::{MatchSwitch, Matching};
@@ -352,6 +353,9 @@ pub(crate) struct Pothi {
     sections: ContextSections,
     /// Which of the vault's tags shows its notes in the Context panel (D87).
     tags: TagList,
+    /// The note shown beside the open one, while the window is split
+    /// (D96).
+    split: SplitView,
     /// The line the editor was last asked to show: the heading picked in
     /// the outline.
     reveal: Option<Reveal>,
@@ -573,6 +577,11 @@ pub(crate) enum TabEvent {
     CloseShown,
     /// Go to the tab after the one showing (`true`) or before it.
     Step(bool),
+    /// Split the window to show another tab's note beside the open one,
+    /// or end the split (D96).
+    ToggleSplit,
+    /// Go to the note shown beside the open one in a split (D96).
+    FocusOther,
 }
 
 /// What happens with daily notes and templates (D94).
@@ -862,6 +871,7 @@ impl cosmic::Application for Pothi {
             outline: NoteOutline::default(),
             sections: ContextSections::default(),
             tags: TagList::default(),
+            split: SplitView::default(),
             reveal: None,
             time_zone: TimeZone::system(),
             clock: SystemTime::now,
@@ -1244,13 +1254,24 @@ impl cosmic::Application for Pothi {
             .map(|entry| entry.map(Command::Editor))
             .collect();
         let editor_menu = menu::items(&self.key_binds, menu_items(entries));
-        let mut editor =
-            widget::context_menu(editor, Some(editor_menu)).on_surface_action(Message::Surface);
-        editor.item_width = menu::ItemWidth::Uniform(MENU_WIDTH);
-        if let Some(window) = self.core.main_window_id() {
-            editor = editor.window_id(window);
-        }
-        view.push(editor).into()
+        let editor = self.pane(editor.into(), Some(editor_menu));
+        let Some(beside) = self.split.beside() else {
+            return view.push(editor).into();
+        };
+        // The split view (D96): each note keeps its side.
+        let other = self.pane_beside(beside);
+        let (left, right) = if beside.is_left {
+            (other, editor)
+        } else {
+            (editor, other)
+        };
+        let half = |pane| widget::container(pane).width(Length::FillPortion(1));
+        view.push(cosmic::iced::widget::row![
+            half(left),
+            widget::divider::vertical::default(),
+            half(right)
+        ])
+        .into()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -1271,6 +1292,9 @@ impl cosmic::Application for Pothi {
         // leads into (D79, D80), or change which note the search's dialog
         // previews.
         self.arrive_at_spot();
+        // Any message may open another note or close a tab, which the
+        // split view follows (D96).
+        self.split.follow(self.session.note(), self.session.tabs());
         let preview = self.read_preview();
         // Any message may add, resolve or drop an embed (an edit, another
         // note, a new index), so the open note's images are checked after
@@ -1877,6 +1901,7 @@ impl Pothi {
         self.vault_replace.forget();
         // A tag's name is note text too.
         self.tags.forget();
+        self.split.close();
         self.awaited_spot = None;
         // The address asked about is note text too.
         self.link_question = None;
@@ -2155,6 +2180,7 @@ impl Pothi {
         let effect = self.session.finish(outcome);
         if let Some(change) = self.session.take_made_change() {
             self.explorer.follow(&change);
+            self.split.follow_change(&change);
         }
         let scan = if changed_files {
             self.rescan()
@@ -2175,8 +2201,46 @@ impl Pothi {
                 shown.and_then(|note| self.session.close_tab(&note))
             }
             TabEvent::Step(forward) => self.session.step_tab(forward),
+            TabEvent::ToggleSplit => {
+                self.toggle_split();
+                None
+            }
+            TabEvent::FocusOther => {
+                let Some(beside) = self.split.beside().map(|beside| beside.note.clone()) else {
+                    return Task::none();
+                };
+                // The note beside becomes the open one, and typing goes
+                // on in it.
+                let effect = self.session.request(Intent::Open(beside));
+                return Task::batch([
+                    self.finish(effect),
+                    cosmic::iced::widget::operation::focus(EDITOR.clone()),
+                ]);
+            }
         };
         Task::batch([self.list_versions(), self.finish(effect)])
+    }
+
+    /// Splits the window, showing beside the open note the tab shown
+    /// last before it, or ends the split (D96). With no other tab there
+    /// is nothing to show beside.
+    fn toggle_split(&mut self) {
+        if self.split.beside().is_some() {
+            self.split.close();
+            return;
+        }
+        let Some(open) = self.session.note() else {
+            return;
+        };
+        let tabs = self.session.tabs();
+        let last_shown = self
+            .session
+            .recent_notes()
+            .iter()
+            .find(|note| *note != open && tabs.contains(note));
+        if let Some(note) = last_shown.cloned() {
+            self.split.show(note);
+        }
     }
 
     /// Carries out what happens with daily notes and templates (D94).
@@ -2247,6 +2311,44 @@ impl Pothi {
             let text = vault.read(&note).ok().map(|read| read.text);
             Message::Template(TemplateEvent::Read(text))
         })
+    }
+
+    /// One side of the note's area: `content` under a context menu, or
+    /// under none. Both sides of a split are built alike, so each keeps
+    /// its widget's state (where it is scrolled to) when the note in it
+    /// stops or starts being the open one.
+    fn pane<'a>(
+        &self,
+        content: Element<'a, Message>,
+        items: Option<Vec<menu::Tree<Message>>>,
+    ) -> Element<'a, Message> {
+        let mut pane = widget::context_menu(content, items).on_surface_action(Message::Surface);
+        pane.item_width = menu::ItemWidth::Uniform(MENU_WIDTH);
+        if let Some(window) = self.core.main_window_id() {
+            pane = pane.window_id(window);
+        }
+        pane.into()
+    }
+
+    /// The side of a split that shows the note beside the open one (D96):
+    /// its document as its tab keeps it, to read. Anything done in it (a
+    /// click, a key) goes to that note, making it the open one, where it
+    /// is then edited. A note whose tab was not read yet says so.
+    fn pane_beside<'a>(&'a self, beside: &'a Beside) -> Element<'a, Message> {
+        let content: Element<'a, Message> = match self.session.kept_document(&beside.note) {
+            Some(document) => live_preview(document)
+                .on_action(|_| Message::Tab(TabEvent::FocusOther))
+                .text_size(f32::from(self.config.editor.text_size().0))
+                .covered(self.dialog().is_some() || self.records_a_shortcut())
+                .into(),
+            None => widget::container(
+                button::standard(fl!("split-show", note = beside.note.stem()))
+                    .on_press(Message::Tab(TabEvent::FocusOther)),
+            )
+            .center(Length::Fill)
+            .into(),
+        };
+        self.pane(content, None)
     }
 
     /// The strip of tabs over the note (D91): one per open note, in the
@@ -2963,6 +3065,8 @@ impl Pothi {
             AppCommand::NextTab => Message::Tab(TabEvent::Step(true)),
             AppCommand::PreviousTab => Message::Tab(TabEvent::Step(false)),
             AppCommand::OpenCommands => Message::Switcher(SwitcherEvent::ShowCommands),
+            AppCommand::ToggleSplit => Message::Tab(TabEvent::ToggleSplit),
+            AppCommand::FocusOtherPane => Message::Tab(TabEvent::FocusOther),
             AppCommand::OpenDailyNote => Message::Template(TemplateEvent::OpenToday),
             AppCommand::InsertTemplate => Message::Template(TemplateEvent::Choose),
         }
@@ -3029,6 +3133,7 @@ impl Pothi {
             shows_file_tree: self.core.nav_bar_active(),
             shows_context_panel: self.shows_context_panel(),
             open_tabs: self.session.tabs().len(),
+            is_split: self.split.beside().is_some(),
         }
     }
 

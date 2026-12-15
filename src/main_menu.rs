@@ -43,6 +43,9 @@ pub(crate) struct MenuState {
     pub(crate) can_go_forward: bool,
     /// How many notes are open in tabs (D91).
     pub(crate) open_tabs: usize,
+    /// The window is split, a second note showing beside the open one
+    /// (D96).
+    pub(crate) is_split: bool,
     /// The file tree shows.
     pub(crate) shows_file_tree: bool,
     /// The Context panel shows.
@@ -189,6 +192,16 @@ fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
             state.open_tabs > 1,
         ),
         app(fl!("close-tab"), AppCommand::CloseTab, state.open_tabs > 0),
+        MenuEntry::setting(
+            fl!("toggle-split"),
+            Command::App(AppCommand::ToggleSplit),
+            state.is_split,
+        ),
+        app(
+            fl!("focus-other-pane"),
+            AppCommand::FocusOtherPane,
+            state.is_split,
+        ),
         MenuEntry::Divider,
         editor(fl!("toggle-fold"), EditorCommand::ToggleFold, true),
     ]

@@ -78,6 +78,15 @@ impl NoteTabs {
         Some((kept.document, kept.fingerprint))
     }
 
+    /// The document kept for the tab of `note`, as it was left: what the
+    /// split view shows beside the open note (D96).
+    pub(crate) fn kept(&self, note: &VaultPath) -> Option<&Document> {
+        self.kept
+            .iter()
+            .find(|kept| &kept.note == note)
+            .map(|kept| &kept.document)
+    }
+
     /// Closes the tab of `note` and drops the document kept for it.
     pub(crate) fn close(&mut self, note: &VaultPath) {
         self.notes.retain(|open| open != note);

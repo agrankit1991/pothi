@@ -51,6 +51,12 @@ fn a_document_is_kept_for_a_tab_and_taken_once() {
     tabs.keep(&path("c.md"), Document::new("three"), fingerprint("three"));
     assert!(tabs.take(&path("c.md")).is_none());
     assert!(tabs.take(&path("b.md")).is_none());
+    // What is kept can be looked at without taking it.
+    assert_eq!(
+        tabs.kept(&path("a.md")).map(Document::text),
+        Some("two".to_owned())
+    );
+    assert!(tabs.kept(&path("b.md")).is_none());
     let (document, kept_at) = tabs.take(&path("a.md")).expect("a document is kept");
     assert_eq!(document.text(), "two");
     assert_eq!(kept_at, fingerprint("two"));

@@ -38,6 +38,10 @@
 # The command palette: every command, found by its name (D93).
 "commands.open" = ["Ctrl+Shift+P"]
 
+# The split view: a second note beside the open one (D96).
+"split.toggle" = ["Ctrl+Alt+B"]
+"split.focus-other" = ["F6"]
+
 # Today's note, and a template put into the open note (D94).
 "daily.open" = ["Ctrl+Shift+D"]
 "template.insert" = []

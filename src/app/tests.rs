@@ -1818,6 +1818,8 @@ fn every_app_command_has_its_message() {
             "Switcher(ShowCommands)",
             "Template(OpenToday)",
             "Template(Choose)",
+            "Tab(ToggleSplit)",
+            "Tab(FocusOther)",
         ]
     );
 }
@@ -6558,6 +6560,110 @@ fn a_note_embedded_in_the_open_note_shows_its_text_and_follows_its_file() {
     // A closed vault forgets what it read.
     pothi.forget_vault();
     assert!(shown(&pothi).iter().all(|view| view == "None"));
+}
+
+/// What the split shows beside the open note: the note and whether it
+/// is on the left.
+fn beside(pothi: &Pothi) -> Option<(&str, bool)> {
+    pothi
+        .split
+        .beside()
+        .map(|beside| (beside.note.as_str(), beside.is_left))
+}
+
+#[test]
+fn the_split_view_shows_the_tab_last_left_beside_the_open_note() {
+    let (_folder, mut pothi) = searchable();
+    // With one tab there is nothing to show beside it.
+    send(&mut pothi, Message::Tab(TabEvent::ToggleSplit));
+    assert_eq!(beside(&pothi), None);
+    send(&mut pothi, Message::Tab(TabEvent::FocusOther));
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+
+    select(&mut pothi, "top");
+    assert!(matches!(
+        from_menu_bar(&pothi, AppCommand::ToggleSplit),
+        Some(Message::Tab(TabEvent::ToggleSplit))
+    ));
+    send(
+        &mut pothi,
+        chord_press("b", key::Code::KeyB, Modifiers::CTRL | Modifiers::ALT),
+    );
+    // plan.md, shown before top.md, is beside it on the right, as its
+    // tab keeps it.
+    assert_eq!(beside(&pothi), Some(("plan.md", false)));
+    assert_eq!(
+        pothi
+            .session
+            .kept_document(&VaultPath::new("plan.md").unwrap())
+            .map(pothi_editor::Document::text)
+            .as_deref(),
+        Some("the plan\n\nsecond Plan line")
+    );
+
+    // F6 goes to the note beside: it is the open one now, and the note
+    // left stays on its side.
+    send(
+        &mut pothi,
+        chord(
+            Key::Named(key::Named::F6),
+            key::Code::F6,
+            Modifiers::empty(),
+        ),
+    );
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert_eq!(beside(&pothi), Some(("top.md", true)));
+    // What is typed there is saved when the other side is gone to.
+    type_text(&mut pothi, "x");
+    send(&mut pothi, Message::Tab(TabEvent::FocusOther));
+    assert_eq!(open_note(&pothi), Some("top.md"));
+    assert_eq!(beside(&pothi), Some(("plan.md", false)));
+    assert_eq!(
+        pothi
+            .session
+            .kept_document(&VaultPath::new("plan.md").unwrap())
+            .map(pothi_editor::Document::text)
+            .as_deref(),
+        Some("xthe plan\n\nsecond Plan line")
+    );
+
+    // Another note opened takes the open note's side.
+    select(&mut pothi, "projects");
+    select(&mut pothi, "old");
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(beside(&pothi), Some(("plan.md", false)));
+    // The tab beside closed ends the split.
+    send(
+        &mut pothi,
+        Message::Tab(TabEvent::Close(VaultPath::new("plan.md").unwrap())),
+    );
+    assert_eq!(beside(&pothi), None);
+    // The command ends a split too.
+    send(&mut pothi, Message::Tab(TabEvent::ToggleSplit));
+    assert_eq!(beside(&pothi), Some(("top.md", false)));
+    send(&mut pothi, Message::Tab(TabEvent::ToggleSplit));
+    assert_eq!(beside(&pothi), None);
+}
+
+#[test]
+fn a_press_in_the_note_beside_goes_to_it() {
+    let (_folder, mut pothi) = searchable();
+    select(&mut pothi, "top");
+    send(&mut pothi, Message::Tab(TabEvent::ToggleSplit));
+    // top.md is on the left half and plan.md on the right: a press in
+    // the right half is a press in the note beside.
+    let mut ui = simulator(pothi.view());
+    press_at(&mut ui, Point::new(600.0, 300.0));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(&messages[..], [Message::Tab(TabEvent::FocusOther)]),
+        "{messages:?}"
+    );
+    // A press in the open note edits it as ever.
+    let mut ui = simulator(pothi.view());
+    press_at(&mut ui, Point::new(200.0, 300.0));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(matches!(&messages[..], [Message::Edit(_)]), "{messages:?}");
 }
 
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {

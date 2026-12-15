@@ -18,6 +18,7 @@ const BARE: MenuState = MenuState {
     shows_file_tree: false,
     shows_context_panel: false,
     open_tabs: 0,
+    is_split: false,
 };
 
 /// The app with an encrypted vault open and everything on offer.
@@ -32,6 +33,7 @@ const FULL: MenuState = MenuState {
     shows_file_tree: true,
     shows_context_panel: true,
     open_tabs: 2,
+    is_split: true,
 };
 
 /// Every command an entry of `entries` runs, with the entry's state,
