@@ -56,6 +56,7 @@ use crate::split_view::{Beside, SplitView};
 use crate::state_file::{self, LastPlace};
 use crate::tag_list::TagList;
 use crate::text_query::{MatchSwitch, Matching};
+use crate::todo_list;
 use crate::vault_replace::{ReplaceStage, Replaced, VaultReplace};
 use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
@@ -565,6 +566,27 @@ pub(crate) enum ContextEvent {
     /// Pressed a tag in the list of the vault's tags, by its name: show
     /// its notes, or put them away (D87).
     ToggleTag(String),
+    /// Show the panel with the vault's tasks in view (D97).
+    ShowTasks,
+    /// Pressed a task in the todo list: go to its line in its note.
+    OpenTask {
+        /// The task's note.
+        note: VaultPath,
+        /// Its line, from 0.
+        line: usize,
+    },
+    /// Ticked a task in the todo list: mark it done in its note.
+    TickTask {
+        /// The task's note.
+        note: VaultPath,
+        /// Its line, from 0, when the list was drawn.
+        line: usize,
+        /// Its text when the list was drawn, which the line must still
+        /// hold.
+        text: String,
+    },
+    /// A task was ticked in a note that is not open, or why it was not.
+    Ticked(Result<(), String>),
 }
 
 /// What the user did with the tabs over the note (D91). A press on a tab
@@ -1373,10 +1395,7 @@ impl Pothi {
             Message::Tab(event) => return self.tab_event(event),
             Message::Template(event) => return self.template_event(event),
             Message::ShowContext(show) => return self.show_context_panel(show),
-            Message::Context(event) => {
-                self.context_event(event);
-                None
-            }
+            Message::Context(event) => return self.context_event(event),
             Message::Settings(event) => {
                 self.settings_event(event);
                 None
@@ -2222,8 +2241,9 @@ impl Pothi {
     }
 
     /// Splits the window, showing beside the open note the tab shown
-    /// last before it, or ends the split (D96). With no other tab there
-    /// is nothing to show beside.
+    /// last before it, or the first other tab when none was shown yet,
+    /// or ends the split (D96). With no other tab there is nothing to
+    /// show beside.
     fn toggle_split(&mut self) {
         if self.split.beside().is_some() {
             self.split.close();
@@ -2233,12 +2253,14 @@ impl Pothi {
             return;
         };
         let tabs = self.session.tabs();
-        let last_shown = self
+        // After a start no other tab was shown yet: any other tab then.
+        let beside = self
             .session
             .recent_notes()
             .iter()
+            .chain(tabs)
             .find(|note| *note != open && tabs.contains(note));
-        if let Some(note) = last_shown.cloned() {
+        if let Some(note) = beside.cloned() {
             self.split.show(note);
         }
     }
@@ -2522,6 +2544,7 @@ impl Pothi {
                 }));
         }
         sections
+            .push(self.section(ContextSection::Tasks, fl!("tasks"), || self.tasks_section()))
             .push(self.section(ContextSection::Tags, fl!("tags"), || self.tags_section()))
             .into()
     }
@@ -2633,7 +2656,7 @@ impl Pothi {
     /// line, which shows the line when it was folded away, and asks the
     /// editor to bring the line to the top of its view and take the
     /// keyboard.
-    fn context_event(&mut self, event: ContextEvent) {
+    fn context_event(&mut self, event: ContextEvent) -> Task<Message> {
         match event {
             ContextEvent::ToggleSection(section) => self.sections.toggle(section),
             ContextEvent::ToggleTag(tag) => self.tags.toggle(&tag),
@@ -2644,7 +2667,112 @@ impl Pothi {
                 });
                 self.reveal = Some(Reveal::new(self.session.document(), line));
             }
+            ContextEvent::ShowTasks => {
+                if !self.sections.is_open(ContextSection::Tasks) {
+                    self.sections.toggle(ContextSection::Tasks);
+                }
+                return self.show_context_panel(true);
+            }
+            ContextEvent::OpenTask { note, line } => {
+                return self.show_spot(SpotInNote {
+                    note,
+                    spot: NoteSpot::Run { line, bytes: 0..0 },
+                });
+            }
+            ContextEvent::TickTask { note, line, text } => {
+                return self.tick_task(note, line, &text);
+            }
+            // The note changed on disk: the tree's marks, the index and
+            // with it the list follow.
+            ContextEvent::Ticked(Ok(())) => return self.files_changed(),
+            ContextEvent::Ticked(Err(reason)) => self.session.fail(reason),
         }
+        Task::none()
+    }
+
+    /// Marks done the task of `note` that the todo list showed on `line`
+    /// reading `text` (D97). In the open note it is ticked in the editor,
+    /// as a click on its checkbox is, one step to undo. Any other note is
+    /// rewritten off the UI thread, only if it is still as read and only
+    /// once its text from before is kept as a version; how that went
+    /// arrives as [`ContextEvent::Ticked`]. A line that no longer holds
+    /// the task is left alone.
+    fn tick_task(&mut self, note: VaultPath, line: usize, text: &str) -> Task<Message> {
+        if self.session.note() == Some(&note) {
+            let still_there = todo_list::ticked(&self.session.document().text(), line, text);
+            if still_there.is_some() {
+                self.edit(Action::ToggleTask { line });
+            }
+            return self.finish(None);
+        }
+        let Some(vault) = self.vault.clone() else {
+            return Task::none();
+        };
+        let text = text.to_owned();
+        in_background(move || {
+            let ticked = vault
+                .read(&note)
+                .map_err(|error| error.to_string())
+                .and_then(|read| {
+                    let ticked = todo_list::ticked(&read.text, line, &text)
+                        .ok_or_else(|| fl!("task-changed", note = note.stem()))?;
+                    vault
+                        .rewrite_once_kept(&note, &ticked, read.fingerprint)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            Message::Context(ContextEvent::Ticked(ticked))
+        })
+    }
+
+    /// The tasks section (D97): every task of the vault not yet done,
+    /// under its note. A press on a task's text goes to its line; its
+    /// checkbox marks it done in its note. The index is read in the
+    /// background, so a task typed or ticked shows once the note is
+    /// saved and read.
+    fn tasks_section(&self) -> Element<'_, Message> {
+        let list = todo_list::todo_list(&self.index);
+        if list.notes.is_empty() {
+            return text::body(fl!("tasks-none")).into();
+        }
+        let mut rows = list::list_column();
+        for group in list.notes {
+            let mut lines: Vec<Element<'_, Message>> =
+                vec![text::heading(group.note.stem()).into()];
+            if let Some(folder) = group.note.parent() {
+                lines.push(text::caption(folder.as_str().to_owned()).into());
+            }
+            rows = rows.add(cosmic::iced::widget::Column::with_children(lines).spacing(4));
+            for (line, task) in group.tasks {
+                let note = group.note.clone();
+                let tick = ContextEvent::TickTask {
+                    note: note.clone(),
+                    line,
+                    text: task.to_owned(),
+                };
+                let shown = if task.is_empty() {
+                    fl!("tasks-untitled")
+                } else {
+                    task.to_owned()
+                };
+                rows = rows.add(
+                    cosmic::iced::widget::row![
+                        widget::checkbox(false).on_toggle(move |_| Message::Context(tick.clone())),
+                        button::custom(text::body(shown))
+                            .class(cosmic::theme::Button::Text)
+                            .padding(0)
+                            .on_press(Message::Context(ContextEvent::OpenTask { note, line })),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        if list.more > 0 {
+            let count: usize = list.more;
+            rows = rows.add(text::caption(fl!("tasks-more", count = count)));
+        }
+        rows.into()
     }
 
     /// The versions section: the open note's earlier versions, newest
@@ -3065,6 +3193,7 @@ impl Pothi {
             AppCommand::NextTab => Message::Tab(TabEvent::Step(true)),
             AppCommand::PreviousTab => Message::Tab(TabEvent::Step(false)),
             AppCommand::OpenCommands => Message::Switcher(SwitcherEvent::ShowCommands),
+            AppCommand::ShowTasks => Message::Context(ContextEvent::ShowTasks),
             AppCommand::ToggleSplit => Message::Tab(TabEvent::ToggleSplit),
             AppCommand::FocusOtherPane => Message::Tab(TabEvent::FocusOther),
             AppCommand::OpenDailyNote => Message::Template(TemplateEvent::OpenToday),

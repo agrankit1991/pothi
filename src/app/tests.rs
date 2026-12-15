@@ -1820,6 +1820,7 @@ fn every_app_command_has_its_message() {
             "Template(Choose)",
             "Tab(ToggleSplit)",
             "Tab(FocusOther)",
+            "Context(ShowTasks)",
         ]
     );
 }
@@ -6664,6 +6665,184 @@ fn a_press_in_the_note_beside_goes_to_it() {
     press_at(&mut ui, Point::new(200.0, 300.0));
     let messages: Vec<_> = ui.into_messages().collect();
     assert!(matches!(&messages[..], [Message::Edit(_)]), "{messages:?}");
+}
+
+/// `notes()` with tasks, opened with `plan.md` open and the Context
+/// panel showing: `plan.md` holds two open tasks and one done,
+/// `projects/old.md` one open task.
+fn with_tasks() -> (TempDir, Pothi) {
+    let folder = notes();
+    fs::write(
+        folder.path().join("plan.md"),
+        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "old\n\n- [ ] tidy up\n",
+    )
+    .unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::ShowContext(true));
+    (folder, pothi)
+}
+
+/// The todo list as the panel has it: each note with its tasks' lines
+/// and texts.
+fn todo(pothi: &Pothi) -> Vec<(String, Vec<(usize, String)>)> {
+    todo_list::todo_list(&pothi.index)
+        .notes
+        .into_iter()
+        .map(|group| {
+            let tasks = group
+                .tasks
+                .into_iter()
+                .map(|(line, text)| (line, text.to_owned()))
+                .collect();
+            (group.note.as_str().to_owned(), tasks)
+        })
+        .collect()
+}
+
+#[test]
+fn the_context_panel_lists_the_vaults_open_tasks_and_goes_to_one() {
+    let (_folder, mut pothi) = with_tasks();
+    for shown in ["Tasks", "write it", "ship it", "tidy up"] {
+        assert!(panel_shows(&pothi, shown), "{shown} is shown");
+    }
+    assert!(!panel_shows(&pothi, "start"), "a task done is not listed");
+    // A press on a task of another note opens the note at its line.
+    click_in_panel(&mut pothi, "tidy up");
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(2, 0));
+    // And on one of the open note, goes to its line there.
+    select(&mut pothi, "plan");
+    click_in_panel(&mut pothi, "ship it");
+    assert_eq!(pothi.session.document().head(), Position::new(3, 0));
+
+    // A vault without tasks says so; the command shows the section.
+    let (_folder, mut bare) = searchable();
+    assert!(matches!(
+        from_menu_bar(&bare, AppCommand::ShowTasks),
+        Some(Message::Context(ContextEvent::ShowTasks))
+    ));
+    send(
+        &mut bare,
+        Message::Context(ContextEvent::ToggleSection(ContextSection::Tasks)),
+    );
+    send(&mut bare, Message::Context(ContextEvent::ShowTasks));
+    assert!(bare.core.show_context());
+    assert!(panel_shows(&bare, "No open tasks in this vault."));
+}
+
+#[test]
+fn a_task_ticked_in_the_list_is_marked_done_in_its_note() {
+    let (folder, mut pothi) = with_tasks();
+    let tick = |note: &str, line: usize, text: &str| {
+        Message::Context(ContextEvent::TickTask {
+            note: VaultPath::new(note).unwrap(),
+            line,
+            text: text.to_owned(),
+        })
+    };
+    // In a note that is not open, on disk, with its text from before kept.
+    send(&mut pothi, tick("projects/old.md", 2, "tidy up"));
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\n\n- [x] tidy up\n"
+    );
+    let vault = pothi.vault.clone().expect("a vault is open");
+    let old = VaultPath::new("projects/old.md").unwrap();
+    let versions = vault.versions(&old).unwrap();
+    assert_eq!(
+        vault.read_version(&old, &versions[0]).unwrap(),
+        "old\n\n- [ ] tidy up\n"
+    );
+    // The list follows: only the open note's tasks are left.
+    assert_eq!(
+        todo(&pothi),
+        [(
+            "plan.md".to_owned(),
+            vec![(1, "write it".to_owned()), (3, "ship it".to_owned())]
+        )]
+    );
+
+    // In the open note, in the editor, as one step to undo.
+    send(&mut pothi, tick("plan.md", 1, "write it"));
+    assert_eq!(
+        pothi.session.document().text(),
+        "# Plan\n- [x] write it\n- [x] start\n- [ ] ship it\n"
+    );
+    send(&mut pothi, Message::Edit(Action::Undo));
+    assert_eq!(
+        pothi.session.document().text(),
+        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n"
+    );
+
+    // A list drawn before a note changed ticks nothing there.
+    send(&mut pothi, tick("plan.md", 2, "write it"));
+    assert_eq!(
+        pothi.session.document().text(),
+        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n"
+    );
+    send(&mut pothi, tick("projects/old.md", 2, "tidy up"));
+    assert_eq!(
+        pothi.session.error(),
+        Some("The task is no longer in \u{2068}old\u{2069} as listed.")
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\n\n- [x] tidy up\n"
+    );
+    // A note that is gone says why nothing was ticked.
+    send(&mut pothi, Message::Dismiss(Notice::Error));
+    send(&mut pothi, tick("gone.md", 0, "anything"));
+    assert!(pothi.session.error().is_some());
+}
+
+#[test]
+fn a_tab_not_read_yet_shows_a_button_beside_the_open_note() {
+    let folder = notes();
+    let tab = |note: &str| VaultPath::new(note).unwrap();
+    let place = LastPlace {
+        tabs: vec![tab("projects/old.md"), tab("plan.md")],
+        ..place_in(folder.path(), Some("plan.md"))
+    };
+    // The tabs came back with the start; only plan.md was read.
+    let mut pothi = start_remembering(None, Some(place), None);
+    send(&mut pothi, Message::Tab(TabEvent::ToggleSplit));
+    assert_eq!(beside(&pothi), Some(("projects/old.md", false)));
+    let mut ui = simulator(pothi.view());
+    let button = text_at(&mut ui, "Show \u{2068}old\u{2069}").expect("the button shows");
+    press_at(&mut ui, button.center());
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(&messages[..], [Message::Tab(TabEvent::FocusOther)]),
+        "{messages:?}"
+    );
+    send(&mut pothi, Message::Tab(TabEvent::FocusOther));
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    // plan.md is beside now, on its side, as its tab keeps it.
+    assert_eq!(beside(&pothi), Some(("plan.md", true)));
+    assert!(text_at(&mut simulator(pothi.view()), "Show \u{2068}plan\u{2069}").is_none());
+}
+
+#[test]
+fn the_todo_list_names_a_task_without_text_and_counts_what_it_does_not_show() {
+    let folder = notes();
+    let many = "- [ ] task\n".repeat(todo_list::SHOWN_TASKS);
+    fs::write(folder.path().join("plan.md"), format!("- [ ]\n{many}")).unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::ShowContext(true));
+    // The list is long: it is searched in a simulator as tall as it is.
+    let mut ui = Simulator::with_size(
+        cosmic::iced::Settings::default(),
+        Size::new(400.0, 12_000.0),
+        pothi.context_panel(),
+    );
+    assert!(text_at(&mut ui, "(no text)").is_some());
+    assert!(text_at(&mut ui, "and \u{2068}1\u{2069} more task").is_some());
 }
 
 fn vault_replace(pothi: &mut Pothi, event: VaultReplaceEvent) {

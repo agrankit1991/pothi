@@ -15,6 +15,8 @@ pub(crate) enum ContextSection {
     Versions,
     /// The tags the vault's notes carry.
     Tags,
+    /// The vault's tasks not yet done (D97).
+    Tasks,
 }
 
 /// The sections the user folded away; every section starts open.

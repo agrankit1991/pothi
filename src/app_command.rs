@@ -83,11 +83,13 @@ pub(crate) enum AppCommand {
     ToggleSplit,
     /// Goes to the note shown beside the open one in a split (D96).
     FocusOtherPane,
+    /// Shows the Context panel with the vault's tasks in view (D97).
+    ShowTasks,
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 32] = [
+    pub(crate) const ALL: [Self; 33] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -120,6 +122,7 @@ impl AppCommand {
         Self::InsertTemplate,
         Self::ToggleSplit,
         Self::FocusOtherPane,
+        Self::ShowTasks,
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -157,6 +160,7 @@ impl AppCommand {
             Self::InsertTemplate => "template.insert",
             Self::ToggleSplit => "split.toggle",
             Self::FocusOtherPane => "split.focus-other",
+            Self::ShowTasks => "tasks.show",
         }
     }
 

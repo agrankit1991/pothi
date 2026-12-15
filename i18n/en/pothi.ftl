@@ -118,6 +118,15 @@ outline-none = This note has no headings.
 outline-untitled = Untitled heading
 
 ## Note versions (D53)
+tasks = Tasks
+tasks-none = No open tasks in this vault.
+tasks-untitled = (no text)
+tasks-more = { $count ->
+    [one] and { $count } more task
+   *[other] and { $count } more tasks
+}
+task-changed = The task is no longer in { $note } as listed.
+show-tasks = Show the vault's tasks
 tags = Tags
 tags-none = No note of this vault carries a tag.
 tags-more = { $count ->

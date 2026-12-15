@@ -171,6 +171,7 @@ fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
             Command::App(AppCommand::ToggleContextPanel),
             state.shows_context_panel,
         ),
+        app(fl!("show-tasks"), AppCommand::ShowTasks, state.has_vault),
         MenuEntry::Divider,
         app(fl!("go-back"), AppCommand::GoBack, state.can_go_back),
         app(
