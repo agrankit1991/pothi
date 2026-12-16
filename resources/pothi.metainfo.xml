@@ -13,6 +13,16 @@
       you are editing.
     </p>
     <p>
+      Notes link to each other with wikilinks, and Pothi shows backlinks,
+      tags and each note's outline, finds notes by a few letters of their
+      names, and searches and replaces across the vault. Tables, task
+      lists, code blocks, images and embedded notes are drawn in place.
+    </p>
+    <p>
+      A vault can be encrypted, and plugins run as sandboxed WebAssembly
+      components.
+    </p>
+    <p>
       Pothi is a native app for the COSMIC desktop, written in Rust.
     </p>
   </description>
@@ -43,9 +53,9 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.1.0" date="2026-12-13" type="development">
+    <release version="0.1.0" date="2026-12-16" type="development">
       <description>
-        <p>The live-preview editor, opening one note at a time.</p>
+        <p>Pothi is in development. No release has been made yet.</p>
       </description>
     </release>
   </releases>
