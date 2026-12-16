@@ -24,9 +24,9 @@ pub struct Place {
     pub line: u32,
 }
 
-/// One row of a plugin's panel.
+/// A row of a plugin's panel that the user presses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
+pub struct Item {
     /// What the plugin is called with when the row or its checkbox is
     /// pressed. Opaque to Pothi and never shown.
     pub id: String,
@@ -38,6 +38,28 @@ pub struct Row {
     pub checked: Option<bool>,
 }
 
+/// A heading over the rows after it, such as a note's name over its
+/// tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// The heading's text: one line, of bounded length.
+    pub text: String,
+    /// A smaller line under the text, bounded alike.
+    pub caption: Option<String>,
+}
+
+/// One row of a plugin's panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    /// A row the user presses; the plugin is told of the press.
+    Item(Item),
+    /// A heading over the rows after it. A press on it tells nobody.
+    Heading(Heading),
+    /// A line of text, one line of bounded length. A press on it tells
+    /// nobody.
+    Text(String),
+}
+
 /// What a plugin's section of the Context panel shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Panel {
@@ -46,6 +68,6 @@ pub struct Panel {
     /// The rows, top to bottom, at most [`crate::ROWS_SHOWN`].
     pub rows: Vec<Row>,
     /// How many rows the plugin gave that are not among `rows`: those
-    /// past the bound, and those whose id Pothi could not hand back.
+    /// past the bound, and the items whose id Pothi could not hand back.
     pub rows_left_out: usize,
 }

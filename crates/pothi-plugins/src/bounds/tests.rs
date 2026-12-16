@@ -2,8 +2,8 @@
 
 use super::*;
 
-fn row(id: &str) -> wire::Row {
-    wire::Row {
+fn item(id: &str) -> wire::Item {
+    wire::Item {
         id: id.to_owned(),
         text: format!("row {id}"),
         caption: None,
@@ -57,10 +57,13 @@ fn commands_past_the_bound_are_left_out() {
 
 #[test]
 fn a_panel_keeps_its_rows_within_bounds_and_counts_the_rest() {
-    let mut rows = vec![row(""), row("kept")];
-    rows[1].caption = Some("in\nwork".to_owned());
-    rows[1].checked = Some(true);
-    rows.extend((0..ROWS_SHOWN).map(|number| row(&number.to_string())));
+    let kept = wire::Item {
+        caption: Some("in\nwork".to_owned()),
+        checked: Some(true),
+        ..item("kept")
+    };
+    let mut rows = vec![wire::Row::Item(item("")), wire::Row::Item(kept)];
+    rows.extend((0..ROWS_SHOWN).map(|number| wire::Row::Item(item(&number.to_string()))));
     let panel = panel(wire::Panel {
         title: "Tasks\n".to_owned(),
         rows,
@@ -70,12 +73,39 @@ fn a_panel_keeps_its_rows_within_bounds_and_counts_the_rest() {
     assert_eq!(panel.rows_left_out, 2);
     assert_eq!(
         panel.rows[0],
-        Row {
+        Row::Item(Item {
             id: "kept".to_owned(),
             text: "row kept".to_owned(),
             caption: Some("in work".to_owned()),
             checked: Some(true),
-        }
+        })
+    );
+}
+
+#[test]
+fn headings_and_lines_of_text_need_no_id_and_are_one_line_each() {
+    let heading = wire::Heading {
+        text: "plan\n".to_owned(),
+        caption: Some("work\tdone".to_owned()),
+    };
+    let rows = vec![
+        wire::Row::Heading(heading),
+        wire::Row::Text("nothing\nto show".to_owned()),
+    ];
+    let panel = panel(wire::Panel {
+        title: String::new(),
+        rows,
+    });
+    assert_eq!(panel.rows_left_out, 0);
+    assert_eq!(
+        panel.rows,
+        [
+            Row::Heading(Heading {
+                text: "plan ".to_owned(),
+                caption: Some("work done".to_owned()),
+            }),
+            Row::Text("nothing to show".to_owned()),
+        ]
     );
 }
 

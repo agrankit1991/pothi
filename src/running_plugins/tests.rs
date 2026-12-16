@@ -6,6 +6,7 @@
 
 use super::*;
 use pothi_index::Index;
+use pothi_plugins::Row;
 use pothi_vault::VaultPath;
 use std::fs;
 use tempfile::TempDir;
@@ -99,11 +100,12 @@ fn call(plugins: &mut RunningPlugins, gesture: &Gesture, view: VaultView) -> Out
 
 fn rows(plugins: &RunningPlugins) -> Vec<(&str, &str)> {
     let (_, panel) = plugins.panels().next().expect("a panel");
-    panel
-        .rows
-        .iter()
-        .map(|row| (row.text.as_str(), row.id.as_str()))
-        .collect()
+    let rows = panel.rows.iter();
+    rows.filter_map(|row| match row {
+        Row::Item(item) => Some((item.text.as_str(), item.id.as_str())),
+        Row::Heading(_) | Row::Text(_) => None,
+    })
+    .collect()
 }
 
 #[test]
@@ -288,12 +290,7 @@ fn answers_and_starts_from_a_vault_since_closed_are_passed_over() {
 
 #[test]
 fn a_section_is_titled_by_its_panel_or_its_plugin_and_counts_rows_not_drawn() {
-    let row = |number: usize| pothi_plugins::Row {
-        id: number.to_string(),
-        text: String::new(),
-        caption: None,
-        checked: None,
-    };
+    let row = |number: usize| Row::Text(number.to_string());
     let mut panel = Panel {
         title: "Tasks".to_owned(),
         rows: (0..ROWS_DRAWN).map(row).collect(),

@@ -59,8 +59,8 @@ interface types {
         line: u32,
     }
 
-    /// One row of the plugin's panel.
-    record row {
+    /// A row of the plugin's panel that the user presses.
+    record item {
         /// What `pressed` and `toggled` are called with. Never shown.
         id: string,
         /// The row's text.
@@ -69,6 +69,25 @@ interface types {
         caption: option<string>,
         /// A checkbox before the text, ticked or not; none without it.
         checked: option<bool>,
+    }
+
+    /// A heading over the rows after it, such as a note's name over its
+    /// tasks. It is not pressed.
+    record heading {
+        /// The heading's text.
+        text: string,
+        /// A smaller line under the text.
+        caption: option<string>,
+    }
+
+    /// One row of the plugin's panel.
+    variant row {
+        /// A row the user presses.
+        item(item),
+        /// A heading over the rows after it.
+        heading(heading),
+        /// A line of text that is not pressed, such as "nothing to show".
+        text(string),
     }
 
     /// What the plugin's section of the Context panel shows.

@@ -29,7 +29,7 @@ mod sandbox;
 pub use bounds::{COMMANDS_SHOWN, ID_BYTES, ROWS_SHOWN, TEXT_BYTES};
 pub use line_edit::LineEdit;
 pub use notes::{Notes, Task};
-pub use panel::{Command, Panel, Place, Row};
+pub use panel::{Command, Heading, Item, Panel, Place, Row};
 pub use permission::Permission;
 pub use plugin::{Plugin, StartError};
 pub use running_plugin::{Failure, RunningPlugin};

@@ -7330,11 +7330,12 @@ fn with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
 /// The rows of the one running plugin's panel: each one's text and id.
 fn plugin_rows(pothi: &Pothi) -> Vec<(String, String)> {
     let (_, panel) = pothi.plugins.panels().next().expect("a plugin's panel");
-    panel
-        .rows
-        .iter()
-        .map(|row| (row.text.clone(), row.id.clone()))
-        .collect()
+    let rows = panel.rows.iter();
+    rows.filter_map(|row| match row {
+        PanelRow::Item(item) => Some((item.text.clone(), item.id.clone())),
+        PanelRow::Heading(_) | PanelRow::Text(_) => None,
+    })
+    .collect()
 }
 
 /// Tells the plugin `tasks` of `gesture` and lets all that follows finish.
@@ -7471,10 +7472,19 @@ fn a_panel_with_more_rows_than_are_drawn_counts_the_rest() {
     );
     let more = fl!("plugin-rows-more", count = count);
     assert!(text_at(&mut tall, &more).is_some(), "{more} is shown");
+    // A row without a checkbox is drawn as its text alone, and so are a
+    // heading, with its caption, and a line of text.
+    for drawn in [
+        "row 0",
+        "a heading",
+        "over rows",
+        "a bare heading",
+        "a line of text",
+    ] {
+        assert!(text_at(&mut tall, drawn).is_some(), "{drawn} is shown");
+    }
+    assert!(text_at(&mut tall, "row 1999").is_none());
     drop(tall);
-    // A row without a checkbox is drawn as its text alone.
-    assert!(panel_shows(&pothi, "row 0"));
-    assert!(!panel_shows(&pothi, "row 1999"));
 }
 
 #[test]

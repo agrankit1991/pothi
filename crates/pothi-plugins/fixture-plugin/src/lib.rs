@@ -13,7 +13,7 @@ wit_bindgen::generate!({ world: "plugin", path: "../wit" });
 use std::sync::Mutex;
 
 use pothi::plugin::notes;
-use pothi::plugin::types::Row;
+use pothi::plugin::types::{Heading, Item, Row};
 
 /// What the plugin keeps between calls.
 struct Kept {
@@ -50,21 +50,32 @@ fn task_of(row: &str) -> Option<(&str, u32, &str)> {
 /// Rows no panel should hold: ids Pothi cannot hand back, text that is
 /// too long and not one line, and far too many of them.
 fn flood() -> Vec<Row> {
-    let plain = |id: String, text: String| Row {
-        id,
-        text,
-        caption: None,
-        checked: None,
+    let plain = |id: String, text: String| {
+        Row::Item(Item {
+            id,
+            text,
+            caption: None,
+            checked: None,
+        })
     };
     let mut rows = vec![
         plain("x".repeat(5000), "an id too long".to_owned()),
         plain(String::new(), "no id".to_owned()),
-        Row {
+        Row::Item(Item {
             id: "long".to_owned(),
             text: "\u{e9}".repeat(1000),
             caption: Some("one\ntwo\tthree".to_owned()),
             checked: Some(true),
-        },
+        }),
+        Row::Heading(Heading {
+            text: "a heading".to_owned(),
+            caption: Some("over\nrows".to_owned()),
+        }),
+        Row::Heading(Heading {
+            text: "a bare heading".to_owned(),
+            caption: None,
+        }),
+        Row::Text("a line\nof text".to_owned()),
     ];
     rows.extend((0..2000).map(|number| plain(number.to_string(), format!("row {number}"))));
     rows
@@ -126,11 +137,13 @@ impl Guest for Fixture {
         }
         let mut rows: Vec<Row> = notes::open_tasks()
             .into_iter()
-            .map(|task| Row {
-                id: row_id(&task),
-                text: task.text,
-                caption: Some(task.note),
-                checked: Some(false),
+            .map(|task| {
+                Row::Item(Item {
+                    id: row_id(&task),
+                    text: task.text,
+                    caption: Some(task.note),
+                    checked: Some(false),
+                })
             })
             .collect();
         if kept.is_flooded {

@@ -88,7 +88,7 @@ use pothi_editor::{
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_markdown::WebAddress;
-use pothi_plugins::{LineEdit, Panel};
+use pothi_plugins::{LineEdit, Panel, Row as PanelRow};
 use pothi_vault::{
     Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Export, ExportReport, Import,
     ImportReport, LeftOutReason, Stretching, Tree, Vault, VaultError, VaultPath,
@@ -2913,8 +2913,9 @@ impl Pothi {
     }
 
     /// A plugin's section of the Context panel (D101): its panel's rows
-    /// under its title, each a button that tells the plugin of the press,
-    /// with a checkbox before it when the plugin gave it one. At most
+    /// under its title: an item is a button that tells the plugin of the
+    /// press, with a checkbox before it when the plugin gave it one; a
+    /// heading and a line of text are drawn and not pressed. At most
     /// [`running_plugins::ROWS_DRAWN`] rows are drawn; the rest are
     /// counted under them.
     fn plugin_section<'a>(
@@ -2928,13 +2929,20 @@ impl Pothi {
             let call = |gesture| Message::Plugin(PluginEvent::Call(name.clone(), gesture));
             let mut rows = list::list_column();
             for row in panel.rows.iter().take(running_plugins::ROWS_DRAWN) {
-                let mut lines: Vec<Element<'_, Message>> =
-                    vec![text::body(row.text.clone()).into()];
-                if let Some(caption) = &row.caption {
-                    lines.push(text::caption(caption.clone()).into());
-                }
-                let lines = cosmic::iced::widget::Column::with_children(lines).spacing(2);
-                let label = button::custom(lines)
+                let row = match row {
+                    PanelRow::Item(item) => item,
+                    PanelRow::Heading(heading) => {
+                        let title = text::heading(heading.text.clone()).into();
+                        rows = rows.add(captioned(title, heading.caption.as_ref(), 4));
+                        continue;
+                    }
+                    PanelRow::Text(line) => {
+                        rows = rows.add(text::body(line.clone()));
+                        continue;
+                    }
+                };
+                let label = text::body(row.text.clone()).into();
+                let label = button::custom(captioned(label, row.caption.as_ref(), 2))
                     .class(cosmic::theme::Button::Text)
                     .padding(0)
                     .on_press(call(Gesture::Pressed(row.id.clone())));
@@ -4954,6 +4962,22 @@ fn diff_line<'a>(
                 ..Default::default()
             }
         }))
+        .into()
+}
+
+/// `line` with `caption`, when there is one, as a smaller line under it,
+/// `spacing` apart.
+fn captioned<'a>(
+    line: Element<'a, Message>,
+    caption: Option<&String>,
+    spacing: u16,
+) -> Element<'a, Message> {
+    let mut lines = vec![line];
+    if let Some(caption) = caption {
+        lines.push(text::caption(caption.clone()).into());
+    }
+    cosmic::iced::widget::Column::with_children(lines)
+        .spacing(spacing)
         .into()
 }
 

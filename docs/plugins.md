@@ -38,7 +38,7 @@ The todo list (D97) was built from four things, and the proposal is that these f
 |---|---|---|
 | Read notes | `Index::open_tasks`, and the index's other lookups | Calls that give what the index holds (tasks, tags, links, headings) and one that gives a note's text |
 | A command | `AppCommand`, listed in the palette (D93) | The plugin names its commands; Pothi lists them in the palette and calls back when one is run |
-| A panel | A section of the Context panel, drawn from rows | The plugin gives rows as data (text, a caption, a checkbox, an id); Pothi draws them and calls back with the id pressed |
+| A panel | A section of the Context panel, drawn from rows | The plugin gives rows as data: items (text, a caption, a checkbox, an id), headings and lines of text (D102); Pothi draws them and calls back with the id of the item pressed |
 | A checked write | `Vault::rewrite_once_kept` after checking the line still holds what was shown | One call: replace this text on this line of this note, if the line still reads as expected; Pothi keeps a version first |
 
 The contract is `crates/pothi-plugins/wit/plugin.wit`, the one authority for both sides. In short:
@@ -48,7 +48,7 @@ The contract is `crates/pothi-plugins/wit/plugin.wit`, the one authority for bot
 | A plugin imports | `notes` | `open-tasks` and `note-text`; the permission "reads your notes" |
 | A plugin imports | `note-edits` | `replace-on-line`; the permission "changes your notes" |
 | A plugin exports | `commands`, `run` | its commands for the palette, and running one; `run` may answer with a place to go to |
-| A plugin exports | `panel` | a title and rows (an id, text, a caption, a checkbox), or none |
+| A plugin exports | `panel` | a title and rows, or none; a row is an item (an id, text, a caption, a checkbox), a heading (text, a caption) or a line of text (D102) |
 | A plugin exports | `pressed`, `toggled` | a row was pressed (answered with a place to go to, if any), a row's checkbox was pressed |
 
 Three things differ from the first sketch, each for a reason found while building:

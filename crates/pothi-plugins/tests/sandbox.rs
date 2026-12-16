@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use pothi_plugins::{
-    Failure, Limits, LineEdit, LoadError, Notes, Permission, Plugin, ROWS_SHOWN, RunningPlugin,
-    Sandbox, StartError, TEXT_BYTES, Task,
+    Failure, Heading, Item, Limits, LineEdit, LoadError, Notes, Panel, Permission, Plugin,
+    ROWS_SHOWN, Row, RunningPlugin, Sandbox, StartError, TEXT_BYTES, Task,
 };
 use pothi_vault::VaultPath;
 
@@ -40,6 +40,16 @@ static READS: LazyLock<Plugin> = LazyLock::new(|| SANDBOX.load(READS_NOTES).expe
 
 fn note(path: &str) -> VaultPath {
     VaultPath::new(path).expect("a path")
+}
+
+/// The rows of `panel` that the user presses.
+fn items(panel: &Panel) -> Vec<&Item> {
+    let rows = panel.rows.iter();
+    rows.filter_map(|row| match row {
+        Row::Item(item) => Some(item),
+        Row::Heading(_) | Row::Text(_) => None,
+    })
+    .collect()
 }
 
 /// A vault of two notes that records the edits it took.
@@ -198,9 +208,8 @@ fn the_panel_lists_the_vaults_open_tasks() {
     let panel = plugin.panel().expect("an answer").expect("a panel");
     assert_eq!(panel.title, " (0)");
     assert_eq!(panel.rows_left_out, 0);
-    let rows: Vec<(&str, Option<&str>, Option<bool>)> = panel
-        .rows
-        .iter()
+    let rows: Vec<(&str, Option<&str>, Option<bool>)> = items(&panel)
+        .into_iter()
         .map(|row| (row.text.as_str(), row.caption.as_deref(), row.checked))
         .collect();
     assert_eq!(
@@ -216,7 +225,7 @@ fn the_panel_lists_the_vaults_open_tasks() {
 fn a_pressed_row_answers_with_its_tasks_place() {
     let (mut plugin, _) = running();
     let panel = plugin.panel().expect("an answer").expect("a panel");
-    let place = plugin.pressed(&panel.rows[1].id).expect("an answer");
+    let place = plugin.pressed(&items(&panel)[1].id).expect("an answer");
     let place = place.expect("a place");
     assert_eq!((place.note.as_str(), place.line), ("work/plan.md", 2));
     assert_eq!(plugin.pressed("no such row"), Ok(None));
@@ -227,7 +236,7 @@ fn a_pressed_row_answers_with_its_tasks_place() {
 fn a_ticked_row_asks_the_vault_for_one_lines_edit() {
     let (mut plugin, vault) = running();
     let panel = plugin.panel().expect("an answer").expect("a panel");
-    assert_eq!(plugin.toggled(&panel.rows[0].id), Ok(()));
+    assert_eq!(plugin.toggled(&items(&panel)[0].id), Ok(()));
     let edits = vault.edits();
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].note().as_str(), "home.md");
@@ -268,7 +277,7 @@ fn a_plugin_that_only_reads_ticks_nothing() {
     let mut plugin = started.expect("a running plugin");
     let panel = plugin.panel().expect("an answer").expect("a panel");
     assert_eq!(panel.rows.len(), 2);
-    assert_eq!(plugin.toggled(&panel.rows[0].id), Ok(()));
+    assert_eq!(plugin.toggled(&items(&panel)[0].id), Ok(()));
     assert_eq!(vault.edits(), []);
 }
 
@@ -319,13 +328,27 @@ fn a_flood_of_rows_is_cut_to_what_pothi_takes() {
     assert_eq!(plugin.run("flood"), Ok(None));
     let panel = plugin.panel().expect("an answer").expect("a panel");
     assert_eq!(panel.rows.len(), ROWS_SHOWN);
-    // Two tasks, three odd rows and 2000 plain ones were given.
-    assert_eq!(panel.rows_left_out, 2005 - ROWS_SHOWN);
-    let long = &panel.rows[2];
+    // Two tasks, six odd rows and 2000 plain ones were given.
+    assert_eq!(panel.rows_left_out, 2008 - ROWS_SHOWN);
+    let long = items(&panel)[2];
     assert_eq!(long.id, "long");
     assert_eq!(long.text, "\u{e9}".repeat(TEXT_BYTES / 2));
     assert_eq!(long.caption.as_deref(), Some("one two three"));
-    assert_eq!(panel.rows[3].text, "row 0");
+    assert_eq!(
+        panel.rows[3..6],
+        [
+            Row::Heading(Heading {
+                text: "a heading".to_owned(),
+                caption: Some("over rows".to_owned()),
+            }),
+            Row::Heading(Heading {
+                text: "a bare heading".to_owned(),
+                caption: None,
+            }),
+            Row::Text("a line of text".to_owned()),
+        ]
+    );
+    assert_eq!(items(&panel)[3].text, "row 0");
 }
 
 #[test]

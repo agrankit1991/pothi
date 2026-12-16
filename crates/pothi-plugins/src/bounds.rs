@@ -8,7 +8,7 @@
 use pothi_vault::VaultPath;
 
 use crate::bindings::pothi::plugin::types as wire;
-use crate::{Command, Panel, Place, Row};
+use crate::{Command, Heading, Item, Panel, Place, Row};
 
 /// The most commands taken from one plugin.
 pub const COMMANDS_SHOWN: usize = 64;
@@ -20,7 +20,7 @@ pub const ROWS_SHOWN: usize = 500;
 /// text or caption.
 pub const TEXT_BYTES: usize = 400;
 
-/// The most bytes an id may have. A command or row with a longer id, or
+/// The most bytes an id may have. A command or item with a longer id, or
 /// an empty one, is left out, since a cut id would not be the plugin's
 /// own any more.
 pub const ID_BYTES: usize = 1024;
@@ -64,20 +64,32 @@ pub(crate) fn commands(given: Vec<wire::Command>) -> Vec<Command> {
         .collect()
 }
 
+/// One row of a plugin's panel, within bounds; `None` for an item whose
+/// id Pothi cannot hand back.
+fn row(given: wire::Row) -> Option<Row> {
+    Some(match given {
+        wire::Row::Item(item) => Row::Item(Item {
+            text: shown(&item.text),
+            caption: item.caption.as_deref().map(shown),
+            checked: item.checked,
+            id: Some(item.id).filter(|id| is_kept(id))?,
+        }),
+        wire::Row::Heading(heading) => Row::Heading(Heading {
+            text: shown(&heading.text),
+            caption: heading.caption.as_deref().map(shown),
+        }),
+        wire::Row::Text(text) => Row::Text(shown(&text)),
+    })
+}
+
 /// A plugin's panel, within bounds.
 pub(crate) fn panel(given: wire::Panel) -> Panel {
     let given_rows = given.rows.len();
     let rows: Vec<Row> = given
         .rows
         .into_iter()
-        .filter(|row| is_kept(&row.id))
+        .filter_map(row)
         .take(ROWS_SHOWN)
-        .map(|row| Row {
-            text: shown(&row.text),
-            caption: row.caption.as_deref().map(shown),
-            checked: row.checked,
-            id: row.id,
-        })
         .collect();
     Panel {
         title: shown(&given.title),
