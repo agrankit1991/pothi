@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the rules that keep the live-preview editor correct. Loads when a file in `crates/pothi-editor/` is read or edited.
 > - **Why:** these are the decisions the spike rests on (`docs/editor-spike.md`); breaking one silently breaks caret placement, hit-testing or performance.
-> - **Last updated:** 2026-12-16 (a note's lines numbered for readers outside the editor, D79; frontmatter, D83; quotes and callouts, D90; embedded notes, D95).
+> - **Last updated:** 2026-12-16 (where the wheel stops, D111; a note's lines numbered for readers outside the editor, D79; frontmatter, D83; quotes and callouts, D90; embedded notes, D95).
 
 ## Layers
 
@@ -45,6 +45,7 @@ paths:
 - **Scrolling follows the caret's row**, not its line, so a line taller than the view keeps the caret in view.
 - **The app can hand the editor the keyboard.** Built with `.id(..)`, the editor answers the toolkit's focus operation (`operate`, `Focusable` on its state): the app runs it after an editor command picked from the menu bar, whose press took the focus. A press outside the editor still unfocuses it.
 - **A covered editor leaves the keyboard alone.** While a dialog shows, the app builds the editor `.covered(true)`: it takes no keys and asks for no input method, and keeps its focus for when the dialog closes. libcosmic's modal dialog layer blocks only the mouse, and focus operations never reach content under it, so without this the note would take every key the dialog's widgets pass on (Up, Down, shortcuts) and compete for the input method.
+- **The wheel stops at the last line with text** (`scroll_by`, D111): one row of it stays in view, so a note that ends with blank lines never shows a blank page. A view the caret took into those lines goes no further down by the wheel and comes up as any other.
 - **A new `Document` resets the widget.** Each has an id (`DocumentId`); when the widget is handed another, it drops scroll, click and input-method state. Text that must change without losing the reader's place goes into the same document as an action (`Reread`, D69).
 - **Lay out only what is in view.** Scrolling is anchored to a line (`ScrollTop`), so lines above the view are never measured. Laid-out lines far from the view are dropped.
 - **Layout-dependent motions** (up, down, page) are resolved in the widget against laid-out lines and sent as `Action::MoveTo`; text-only motions go to `Document` as `Action::Move`.

@@ -829,6 +829,38 @@ fn scrolling_stops_at_the_last_line_and_finds_the_top_again() {
 }
 
 #[test]
+fn scrolling_stops_at_the_last_line_with_text_over_blank_lines_at_the_end() {
+    let lines: Vec<String> = (0..200).map(|n| format!("line {n}")).collect();
+    let mut window = Window::new(Document::new(&format!("{}\n\n \n", lines.join("\n"))));
+    wheel(&mut window, -400.0);
+    assert_eq!(window.first_shown(), Position::new(199, 0));
+}
+
+#[test]
+fn a_note_of_blank_lines_alone_stays_at_its_top() {
+    let mut window = Window::new(Document::new(&"\n".repeat(300)));
+    wheel(&mut window, -50.0);
+    assert_eq!(window.first_shown(), Position::new(0, 0));
+}
+
+#[test]
+fn the_wheel_leaves_a_view_the_caret_took_into_blank_lines_at_the_end() {
+    let text = format!("{}{}", "line\n".repeat(50), "\n".repeat(150));
+    let mut window = Window::new(Document::new(&text));
+    window.events(Point::ORIGIN, []);
+    window.document.perform(Action::MoveTo {
+        position: Position::new(199, 0),
+        select: false,
+    });
+    let followed = window.first_shown().line;
+    assert!(followed > 49, "the view followed the caret: {followed}");
+    wheel(&mut window, -10.0);
+    assert_eq!(window.first_shown().line, followed, "no further down");
+    wheel(&mut window, 1.0);
+    assert!(window.first_shown().line < followed, "and up as ever");
+}
+
+#[test]
 fn a_caret_scrolled_out_of_view_puts_the_input_method_at_the_top() {
     let mut window = Window::new(long_note());
     wheel(&mut window, -10.0);

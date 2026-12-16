@@ -865,10 +865,11 @@ impl<'a, Message> LivePreview<'a, Message> {
     }
 
     /// Scrolls by `pixels` (positive moves the text up), keeping at least one
-    /// row of the last line in view.
+    /// row of the last line with text in view, so the view never ends up
+    /// on the blank lines a note closes with. A view the caret took into
+    /// those lines goes no further down and comes up as any other.
     fn scroll_by(&self, state: &mut State, pixels: f32) {
         let Some(look) = state.look else { return };
-        let last = self.document.last_shown_line();
         let mut top = state.top;
         top.offset += pixels;
         while top.offset < 0.0 {
@@ -889,11 +890,34 @@ impl<'a, Message> LivePreview<'a, Message> {
                 _ => break,
             }
         }
-        if top.line == last {
-            let limit = (self.height(state, last) - look.row_height()).max(0.0);
-            top.offset = top.offset.min(limit);
+        if pixels > 0.0 {
+            let last = self.last_line_with_text();
+            let end = ScrollTop {
+                line: last,
+                offset: (self.height(state, last) - look.row_height()).max(0.0),
+            };
+            if top.is_below(end) {
+                top = if state.top.is_below(end) {
+                    state.top
+                } else {
+                    end
+                };
+            }
         }
         state.top = top;
+    }
+
+    /// The last shown line that holds more than spaces, or the first line
+    /// of a note that holds none.
+    fn last_line_with_text(&self) -> usize {
+        let mut line = self.document.last_shown_line();
+        while self.document.line(line).trim().is_empty() {
+            let Some(previous) = self.document.previous_shown_line(line) else {
+                break;
+            };
+            line = previous;
+        }
+        line
     }
 
     /// Scrolls for a turn of the wheel with the pointer at `pointer`,
@@ -1884,6 +1908,13 @@ struct ScrollTop {
     line: usize,
     /// How many pixels of that line are above the view.
     offset: f32,
+}
+
+impl ScrollTop {
+    /// Whether this position shows the note from further down than `other`.
+    fn is_below(self, other: Self) -> bool {
+        self.line > other.line || (self.line == other.line && self.offset > other.offset)
+    }
 }
 
 /// How many rows of a table are measured for its columns' widths (D71), so
