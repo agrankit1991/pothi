@@ -80,3 +80,15 @@ fn scripts_without_case_match_as_typed() {
     assert!(score("खाना", "रसोई/खाना पकाना").is_some());
     assert_eq!(score("पका", "रसोई/खाना"), None);
 }
+
+#[test]
+fn words_found_together_as_typed_win_over_the_same_words_apart() {
+    let wanted = score("z to a", "Sort files by name, Z to A").unwrap();
+    let other = score("z to a", "Sort files by name, A to Z").unwrap();
+    assert!(wanted > other, "{wanted} > {other}");
+    // Blanks around the words change nothing.
+    assert_eq!(
+        score("  z  to a ", "x, Z to A"),
+        score("z to a", "x, Z to A")
+    );
+}

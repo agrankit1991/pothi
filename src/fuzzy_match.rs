@@ -17,6 +17,10 @@ const PART_START: i32 = 24;
 const WORD_START: i32 = 12;
 /// A letter matched in the note's name, the last part of its path.
 const IN_NAME: i32 = 8;
+/// The query's words found together as typed, one blank between them: a
+/// phrase the user remembers word for word, such as "z to a" among the
+/// commands that sort.
+const PHRASE: i32 = 32;
 /// Each letter skipped between two matched ones costs this much.
 const GAP: i32 = 1;
 /// Below any real score, with room to subtract gaps without overflowing.
@@ -25,15 +29,33 @@ const NONE: i32 = i32::MIN / 4;
 /// How well `query` matches `text`, higher being better; `None` when it
 /// doesn't. Every whitespace-separated word of the query must appear in
 /// `text` in order, letter case aside, and the words may come in any
-/// order; an empty query matches everything with score 0. Scores compare
-/// only between texts matched against one query.
+/// order, though a text that holds them together as typed scores higher;
+/// an empty query matches everything with score 0. Scores compare only
+/// between texts matched against one query.
 pub(crate) fn score(query: &str, text: &str) -> Option<i32> {
     let letters: Vec<char> = text.chars().map(fold_case).collect();
     let bonuses = bonuses(text);
-    query.split_whitespace().try_fold(0, |total, word| {
+    let words = query.split_whitespace().try_fold(0, |total, word| {
         let word: Vec<char> = word.chars().map(fold_case).collect();
         Some(total + word_score(&word, &letters, &bonuses)?)
-    })
+    })?;
+    Some(words + phrase_bonus(query, &letters))
+}
+
+/// What `letters` earn for holding the words of `query` together as
+/// typed; nothing for a query of one word, whose run of letters scores
+/// already.
+fn phrase_bonus(query: &str, letters: &[char]) -> i32 {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.len() < 2 {
+        return 0;
+    }
+    let phrase: Vec<char> = words.join(" ").chars().map(fold_case).collect();
+    if letters.windows(phrase.len()).any(|run| run == phrase) {
+        PHRASE
+    } else {
+        0
+    }
 }
 
 /// The best score of `word` as a subsequence of `letters`, each matched
