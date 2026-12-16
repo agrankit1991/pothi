@@ -28,6 +28,7 @@ use crate::fl;
 use crate::folder_encryption::{FolderEncryption, Refusal};
 use crate::idle_lock::IdleLock;
 use crate::import_flow::{self, ClashChoice, ImportFlow, Original, OriginalTrash, Stage};
+use crate::installed_plugins::InstalledPlugins;
 use crate::link_question::LinkQuestion;
 use crate::link_suggestions::LinkSuggestions;
 use crate::main_menu::{self, MenuState};
@@ -363,8 +364,9 @@ pub(crate) struct Pothi {
     /// The note shown beside the open one, while the window is split
     /// (D96).
     split: SplitView,
-    /// The folder plugins are read from (D99); `None` runs no plugin.
-    plugin_folder: Option<PathBuf>,
+    /// The plugins there are to turn on: those inside Pothi (D103) and
+    /// those of the user's plugins folder (D99).
+    installed: InstalledPlugins,
     /// The plugins running for the open vault, with what each shows
     /// (D101).
     plugins: RunningPlugins,
@@ -925,7 +927,7 @@ impl cosmic::Application for Pothi {
             sections: ContextSections::default(),
             tags: TagList::default(),
             split: SplitView::default(),
-            plugin_folder: flags.plugin_folder,
+            installed: InstalledPlugins::new(flags.plugin_folder),
             plugins: RunningPlugins::default(),
             reveal: None,
             time_zone: TimeZone::system(),
@@ -2802,16 +2804,17 @@ impl Pothi {
     /// [`PluginEvent::Started`].
     fn start_plugins(&mut self) -> Task<Message> {
         let granted = self.config.plugins.granted().0;
-        let (Some(folder), Some(vault)) = (self.plugin_folder.clone(), self.vault.clone()) else {
+        let Some(vault) = self.vault.clone() else {
             return Task::none();
         };
         if granted.is_empty() {
             return Task::none();
         }
+        let installed = self.installed.clone();
         let (run, view) = (self.plugins.run(), self.vault_view());
         in_background(move || {
             let limits = pothi_plugins::Limits::default();
-            let starts = running_plugins::start(&folder, &granted, &vault, &view, limits);
+            let starts = running_plugins::start(&installed, &granted, &vault, &view, limits);
             Message::Plugin(PluginEvent::Started(run, starts))
         })
     }
@@ -2825,11 +2828,13 @@ impl Pothi {
             return Task::none();
         };
         let (plugin, run, view) = (name.clone(), self.plugins.run(), self.vault_view());
+        let is_command = matches!(gesture, Gesture::Run(_));
         in_background(move || {
             let outcome = handle.answer(&gesture, view);
             Message::Plugin(PluginEvent::Answered(running_plugins::Answer {
                 plugin,
                 run,
+                is_command,
                 outcome,
             }))
         })
@@ -2848,7 +2853,8 @@ impl Pothi {
     /// Follows what happened with the plugins (D101). A plugin that was
     /// not started or that stopped is told to the user and logged by its
     /// name; a plugin's answer is followed to the place it names, and the
-    /// edits it asked for are made.
+    /// edits it asked for are made. After a command that leads nowhere
+    /// the Context panel shows, with the plugin's section in it.
     fn plugin_event(&mut self, event: PluginEvent) -> Task<Message> {
         match event {
             PluginEvent::Started(run, starts) => {
@@ -2876,11 +2882,14 @@ impl Pothi {
                             .fail(fl!("plugin-stopped", name = name.as_str()));
                         self.finish(None)
                     }
-                    running_plugins::Outcome::Follow(place, edits) => {
+                    running_plugins::Outcome::Follow(place, edits, shows_panel) => {
                         let mut work: Vec<Task<Message>> = edits
                             .into_iter()
                             .map(|edit| self.make_plugin_edit(edit))
                             .collect();
+                        if shows_panel {
+                            work.push(self.show_context_panel(true));
+                        }
                         if let Some(place) = place {
                             let line = usize::try_from(place.line).unwrap_or(usize::MAX);
                             work.push(self.show_spot(SpotInNote {

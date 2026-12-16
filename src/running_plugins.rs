@@ -5,18 +5,17 @@
 //! shows.
 
 use crate::fl;
-use crate::plugin_folder::{self, Unread};
+use crate::installed_plugins::{InstalledPlugins, Unusable};
 use crate::plugin_name::PluginName;
 use crate::plugin_notes::{PluginNotes, VaultView};
 use crate::plugin_settings::{Granted, spelled};
 use pothi_plugins::{
-    Command, Failure, Limits, LineEdit, LoadError, Panel, Permission, Place, RunningPlugin,
-    Sandbox, StartError,
+    Command, Failure, Limits, LineEdit, Panel, Permission, Place, RunningPlugin, Sandbox,
+    StartError,
 };
 use pothi_vault::Vault;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// How many rows of a plugin's panel the Context panel draws; the rest
@@ -124,12 +123,8 @@ pub(crate) struct Started {
 /// Why a plugin the user turned on was not started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NotStarted {
-    /// Its file was not read.
-    Unread(Unread),
-    /// Its file holds no Pothi plugin.
-    NotAPlugin,
-    /// It asks for something Pothi does not offer, named here.
-    AsksForUnknown(String),
+    /// It cannot be used at all.
+    Unusable(Unusable),
     /// It asks for these permissions, which the settings do not grant.
     NotGranted(BTreeSet<Permission>),
     /// It could not be set up, or stopped before it answered once.
@@ -139,45 +134,32 @@ pub(crate) enum NotStarted {
 impl NotStarted {
     /// What the user is told about the plugin `name`.
     pub(crate) fn told(&self, name: &PluginName) -> String {
-        let name = name.as_str();
-        match self {
-            Self::Unread(Unread::Missing) => {
-                fl!("plugin-missing", name = name, file = format!("{name}.wasm"))
-            }
-            Self::Unread(_) => fl!("plugin-unread", name = name),
-            Self::NotAPlugin => fl!("plugin-not-a-plugin", name = name),
-            Self::AsksForUnknown(asked) => {
-                fl!("plugin-asks-unknown", name = name, asked = asked.as_str())
-            }
+        let reason = match self {
+            Self::Unusable(unusable) => unusable.reason(name),
             Self::NotGranted(missing) => {
                 let words: Vec<&str> = missing.iter().map(|&missing| spelled(missing)).collect();
-                fl!(
-                    "plugin-not-granted",
-                    name = name,
-                    permissions = words.join(", ")
-                )
+                fl!("plugin-reason-not-granted", permissions = words.join(", "))
             }
-            Self::Failed => fl!("plugin-failed-start", name = name),
-        }
+            Self::Failed => fl!("plugin-reason-failed-start"),
+        };
+        fl!("plugin-not-started", name = name.as_str(), reason = reason)
     }
 }
 
-/// Starts the plugin `name` from `folder` with the permissions `granted`
-/// over the notes of `vault`, seen as `view` holds them, and asks it once
-/// for its commands and its panel.
+/// Starts the plugin `name` of `installed` with the permissions
+/// `granted` over the notes of `vault`, seen as `view` holds them, and
+/// asks it once for its commands and its panel.
 fn start_one(
     sandbox: &Sandbox,
-    folder: &Path,
+    installed: &InstalledPlugins,
     name: &PluginName,
     granted: &BTreeSet<Permission>,
     vault: &Vault,
     view: VaultView,
 ) -> Result<Started, NotStarted> {
-    let bytes = plugin_folder::read(folder, name).map_err(NotStarted::Unread)?;
-    let plugin = sandbox.load(&bytes).map_err(|error| match error {
-        LoadError::NotAPlugin(_) => NotStarted::NotAPlugin,
-        LoadError::AsksForUnknown(asked) => NotStarted::AsksForUnknown(asked),
-    })?;
+    let plugin = installed
+        .load(sandbox, name)
+        .map_err(NotStarted::Unusable)?;
     let notes = PluginNotes::new(vault.clone());
     notes.show(view);
     let mut running =
@@ -202,11 +184,11 @@ fn start_one(
 /// How starting the plugins the user turned on went, plugin by plugin.
 pub(crate) type Starts = Vec<(PluginName, Result<Started, NotStarted>)>;
 
-/// Starts every plugin of `granted` from `folder` over the notes of
+/// Starts every plugin of `granted` among `installed` over the notes of
 /// `vault`, seen as `view` holds them. Reads and compiles files: runs
 /// off the UI thread. `limits` is what each plugin may take.
 pub(crate) fn start(
-    folder: &Path,
+    installed: &InstalledPlugins,
     granted: &Granted,
     vault: &Vault,
     view: &VaultView,
@@ -219,7 +201,9 @@ pub(crate) fn start(
             let started = sandbox
                 .as_ref()
                 .map_err(|_| NotStarted::Failed)
-                .and_then(|sandbox| start_one(sandbox, folder, name, granted, vault, view.clone()));
+                .and_then(|sandbox| {
+                    start_one(sandbox, installed, name, granted, vault, view.clone())
+                });
             (name.clone(), started)
         })
         .collect()
@@ -243,6 +227,8 @@ pub(crate) struct Answer {
     pub(crate) plugin: PluginName,
     /// The run of plugins the call was made in ([`RunningPlugins::run`]).
     pub(crate) run: u64,
+    /// Whether the call ran a command the user picked.
+    pub(crate) is_command: bool,
     /// What it answered, or why it did not.
     pub(crate) outcome: Result<Answered, Failure>,
 }
@@ -253,8 +239,10 @@ pub(crate) enum Outcome {
     /// Nothing: the plugin is not running any more, or the answer is from
     /// a vault since closed.
     Stale,
-    /// Go to the place, if any, and make the edits.
-    Follow(Option<Place>, Vec<LineEdit>),
+    /// Go to the place, if any, and make the edits. The flag says to
+    /// show the plugin's section of the Context panel: a command was run
+    /// that leads nowhere, so the panel is where its effect shows.
+    Follow(Option<Place>, Vec<LineEdit>, bool),
     /// Tell the user that the plugin stopped; it is not running any more.
     Stopped,
 }
@@ -370,7 +358,8 @@ impl RunningPlugins {
     }
 
     /// Takes in a plugin's answer and says what the app does about it. A
-    /// plugin that was stopped is dropped.
+    /// plugin that was stopped is dropped; a section about to be shown
+    /// is opened.
     pub(crate) fn answered(&mut self, answer: Answer) -> Outcome {
         let place = self
             .shown
@@ -380,8 +369,13 @@ impl RunningPlugins {
             return Outcome::Stale;
         };
         if let Ok(answered) = answer.outcome {
+            let shows_panel =
+                answer.is_command && answered.place.is_none() && answered.panel.is_some();
+            if shows_panel {
+                self.folded.remove(&answer.plugin);
+            }
             self.shown[place].panel = answered.panel;
-            Outcome::Follow(answered.place, answered.edits)
+            Outcome::Follow(answered.place, answered.edits, shows_panel)
         } else {
             self.shown.remove(place);
             Outcome::Stopped

@@ -5,6 +5,7 @@
 //! temporary plugins folder over a temporary vault.
 
 use super::*;
+use crate::plugin_folder::Unread;
 use pothi_index::Index;
 use pothi_plugins::Row;
 use pothi_vault::VaultPath;
@@ -69,13 +70,8 @@ impl Fixture {
             .iter()
             .map(|(plugin, granted)| (name(plugin), granted.clone()))
             .collect();
-        start(
-            self.plugins.path(),
-            &granted,
-            &self.vault,
-            &view(HOME),
-            limits,
-        )
+        let installed = InstalledPlugins::new(Some(self.plugins.path().to_path_buf()));
+        start(&installed, &granted, &self.vault, &view(HOME), limits)
     }
 
     /// The fixture plugin running as `tasks`, with everything granted.
@@ -93,6 +89,7 @@ fn call(plugins: &mut RunningPlugins, gesture: &Gesture, view: VaultView) -> Out
     let answer = Answer {
         plugin: name("tasks"),
         run: plugins.run(),
+        is_command: matches!(gesture, Gesture::Run(_)),
         outcome: handle.answer(gesture, view),
     };
     plugins.answered(answer)
@@ -160,10 +157,10 @@ fn a_plugin_that_cannot_be_started_says_why() {
     assert!(matches!(
         reasons[..],
         [
-            NotStarted::Unread(Unread::Missing),
+            NotStarted::Unusable(Unusable::Unread(Unread::Missing)),
             NotStarted::NotGranted(missing),
-            NotStarted::NotAPlugin,
-            NotStarted::AsksForUnknown(asked),
+            NotStarted::Unusable(Unusable::NotAPlugin),
+            NotStarted::Unusable(Unusable::AsksForUnknown(asked)),
         ] if *missing == BTreeSet::from([Permission::ChangeNotes]) && asked.starts_with("wasi:")
     ));
     let told: Vec<String> = failed
@@ -181,8 +178,8 @@ fn a_plugin_that_cannot_be_started_says_why() {
     assert!(told[3].starts_with(
         "The plugin wasi was not started: it asks for something Pothi does not offer (wasi:"
     ));
-    let unread = NotStarted::Unread(Unread::TooLarge).told(&name("huge"));
-    assert!(unread.ends_with("its file could not be read."), "{unread}");
+    let unread = NotStarted::Unusable(Unusable::Unread(Unread::TooLarge)).told(&name("huge"));
+    assert!(unread.contains("its file could not be read."), "{unread}");
 }
 
 #[test]
@@ -202,7 +199,7 @@ fn a_plugin_that_cannot_run_within_its_limits_is_not_started() {
     let starts = fixture.start(&[("tasks", everything())], starved);
     assert!(matches!(&starts[..], [(_, Err(NotStarted::Failed))]));
     let told = NotStarted::Failed.told(&name("tasks"));
-    assert!(told.ends_with("it stopped while starting."), "{told}");
+    assert!(told.contains("it stopped while starting."), "{told}");
 }
 
 #[test]
@@ -210,7 +207,7 @@ fn a_pressed_row_leads_to_its_place_and_a_ticked_one_asks_for_its_edit() {
     let fixture = Fixture::new();
     let mut plugins = fixture.running();
     let row = rows(&plugins)[0].1.to_owned();
-    let Outcome::Follow(Some(place), edits) =
+    let Outcome::Follow(Some(place), edits, false) =
         call(&mut plugins, &Gesture::Pressed(row.clone()), view(HOME))
     else {
         panic!("a press on a task's row answers with its place");
@@ -218,7 +215,8 @@ fn a_pressed_row_leads_to_its_place_and_a_ticked_one_asks_for_its_edit() {
     assert_eq!((place.note.as_str(), place.line), ("home.md", 0));
     assert_eq!(edits, []);
 
-    let Outcome::Follow(None, edits) = call(&mut plugins, &Gesture::Toggled(row), view(HOME))
+    let Outcome::Follow(None, edits, false) =
+        call(&mut plugins, &Gesture::Toggled(row), view(HOME))
     else {
         panic!("a tick answers with no place");
     };
@@ -238,13 +236,13 @@ fn a_panel_follows_the_vault_and_the_plugins_commands() {
     let more = "- [ ] Buy milk\n- [ ] Bake\n";
     assert_eq!(
         call(&mut plugins, &Gesture::Refresh, view(more)),
-        Outcome::Follow(None, Vec::new())
+        Outcome::Follow(None, Vec::new(), false)
     );
     let texts: Vec<&str> = rows(&plugins).into_iter().map(|(text, _)| text).collect();
     assert_eq!(texts, ["Buy milk", "Bake"]);
     assert_eq!(
         call(&mut plugins, &Gesture::Run("hide".to_owned()), view(more)),
-        Outcome::Follow(None, Vec::new())
+        Outcome::Follow(None, Vec::new(), false)
     );
     assert_eq!(plugins.panels().count(), 0);
 }
@@ -269,6 +267,7 @@ fn answers_and_starts_from_a_vault_since_closed_are_passed_over() {
     let late = |plugin: &str, run: u64| Answer {
         plugin: name(plugin),
         run,
+        is_command: false,
         outcome: handle.answer(&Gesture::Refresh, view(HOME)),
     };
     // An answer of a plugin that is not running.

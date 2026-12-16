@@ -1,6 +1,7 @@
 ---
 paths:
   - "crates/pothi-plugins/**"
+  - "plugins/**"
 ---
 
 # pothi-plugins: the plugin sandbox
@@ -9,7 +10,7 @@ paths:
 > - **What this is:** the rules for `crates/pothi-plugins`, which runs code from others as WebAssembly components and keeps each one to what the user granted it. Loads when a file in that crate is read or edited.
 > - **Why:** a plugin is untrusted code beside the user's notes. The user settled where plugins live, how they are permitted and what the first contract holds (D99); this crate is where those answers are enforced (D100), so its invariants are security rules.
 > - **Environment:** wasmtime 51.0.1, default features off (`runtime`, `cranelift`, `component-model`, `std`). Plugins and the test fixtures need Rust's `wasm32-unknown-unknown` target and `wasm-tools` to build (Arch: `rust-wasm`, `wasm-tools`); building and testing Pothi needs neither.
-> - **Status:** the crate is built and tested (D100), and the app runs plugins through it (D101: `src/running_plugins.rs`, `src/plugin_notes.rs`). Not built: the settings page and the todo list as a plugin (`docs/plugins.md`, steps 3 and 4).
+> - **Status:** the crate is built and tested (D100), and the app runs plugins through it (D101: `src/running_plugins.rs`, `src/plugin_notes.rs`). The todo list is a plugin inside Pothi (D103: `plugins/todo`, `src/bundled_plugins.rs`). Not built: the settings page, and the built-in todo list's removal (`docs/plugins.md`, steps 3 and 4).
 > - **Last updated:** 2026-12-16.
 
 ## The contract
@@ -34,6 +35,14 @@ paths:
 - `fixture-plugin/` is a crate of its own workspace, built for WebAssembly, never with Pothi; `cargo fmt --all` and clippy do not reach it, so format it by hand (`rustfmt --edition 2024`).
 - `just plugin-fixtures` builds it three ways into `tests/fixtures/`: with its `edits` feature (asks to read and change), without (asks to read), and for `wasm32-wasip2` (imports WASI, to be refused). The built files are committed: **after a change to `fixture-plugin` or to the contract, run the recipe and commit what it writes in the same commit.**
 - The fixtures hold compiled code of Rust's standard library and `wit-bindgen` 0.64.1 (Apache-2.0 WITH LLVM-exception, Apache-2.0 or MIT). They are test files, not part of Pothi's binary.
+
+## Plugins inside Pothi (`plugins/`, D103)
+
+- A plugin that ships inside Pothi is a crate `plugins/<name>` of its own workspace, written against the contract and nothing else: it gets no more than a plugin from anyone would. Its built component, `plugins/built/<name>.wasm`, is committed and compiled into Pothi through `src/bundled_plugins.rs`.
+- **After a change to such a plugin or to the contract, run `just bundled-plugins` and commit what it writes in the same commit.** The recipe lints the plugin first, warnings as errors, at the bar its `Cargo.toml` sets: `just lint` and `cargo fmt --all` do not reach it, so format it by hand (`rustfmt --edition 2024`).
+- Its generated bindings sit in a module of their own, so a lint exception for generated code names that module and nothing else.
+- It is off until the user turns it on, like every plugin (the user, 2026-12-16), and a name it takes is never read from the plugins folder.
+- A new dependency of such a plugin is reviewed like any other: its code ships in Pothi's binary. Check it with `cargo deny --manifest-path plugins/<name>/Cargo.toml check` from the repository's root.
 - `tests/sandbox.rs` compiles each fixture once for all its tests (`LazyLock`): loading takes about 0.7 s in a debug build, since Cranelift itself is then unoptimised.
 
 ## Facts that cost time

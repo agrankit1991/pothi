@@ -10,6 +10,7 @@
 mod app;
 mod app_command;
 mod background_run;
+mod bundled_plugins;
 mod command_names;
 mod comparison;
 mod config_change;
@@ -32,6 +33,7 @@ mod i18n;
 mod idle_lock;
 mod image_decoding;
 mod import_flow;
+mod installed_plugins;
 mod link_question;
 mod link_suggestions;
 mod link_update;

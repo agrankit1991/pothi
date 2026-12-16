@@ -1,0 +1,32 @@
+[package]
+name = "todo-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's todo list: the vault's open tasks under their notes, each opening its note and ticked from the list"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The plugin's side of `../../crates/pothi-plugins/wit/plugin.wit`.
+wit-bindgen = "=0.64.1"
+
+# Pothi's bar for its own code (D11), as far as it holds here: the
+# generated bindings need `unsafe`, so it is not forbidden.
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+
+# A workspace of its own: it is built for WebAssembly by `just
+# bundled-plugins`, not with Pothi.
+[workspace]

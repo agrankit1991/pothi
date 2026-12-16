@@ -7533,3 +7533,43 @@ fn plugins_run_only_when_turned_on_and_end_with_the_vault() {
     assert_eq!(pothi.plugins.names(), []);
     assert!(!panel_shows(&pothi, "projects/old.md"));
 }
+
+#[test]
+fn the_todo_list_that_ships_inside_pothi_runs_once_turned_on() {
+    let todo = PluginName::new("todo").unwrap();
+    // Off, as every plugin is, until the settings name it.
+    let (_folder, _plugins, pothi) = start_with_plugins("");
+    assert_eq!(pothi.plugins.names(), []);
+
+    let on = "[plugins.todo]\nallow = [\"read-notes\", \"change-notes\"]\n";
+    let (folder, _plugins, mut pothi) = start_with_plugins(on);
+    assert_eq!(pothi.session.error(), None);
+    assert_eq!(pothi.plugins.names(), std::slice::from_ref(&todo));
+    // Its command leads nowhere, so the Context panel shows with its
+    // section open, even when that was folded away.
+    send(
+        &mut pothi,
+        Message::Plugin(PluginEvent::ToggleSection(todo.clone())),
+    );
+    assert!(!pothi.shows_context_panel());
+    let show = Gesture::Run("show".to_owned());
+    send(
+        &mut pothi,
+        Message::Plugin(PluginEvent::Call(todo.clone(), show)),
+    );
+    assert!(pothi.shows_context_panel());
+    assert!(pothi.plugins.is_open(&todo));
+    let (_, panel) = pothi.plugins.panels().next().expect("the todo list");
+    assert_eq!(panel.title, "Tasks");
+
+    // A tick is made in the note, a version of its text kept first.
+    let id = "projects/old.md\n2\ntidy up".to_owned();
+    send(
+        &mut pothi,
+        Message::Plugin(PluginEvent::Call(todo, Gesture::Toggled(id))),
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\n\n- [x] tidy up\n"
+    );
+}
