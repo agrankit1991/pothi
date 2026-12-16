@@ -1822,7 +1822,6 @@ fn every_app_command_has_its_message() {
             "Template(Choose)",
             "Tab(ToggleSplit)",
             "Tab(FocusOther)",
-            "Context(ShowTasks)",
         ]
     );
 }
@@ -6670,140 +6669,6 @@ fn a_press_in_the_note_beside_goes_to_it() {
     assert!(matches!(&messages[..], [Message::Edit(_)]), "{messages:?}");
 }
 
-/// `notes()` with tasks, opened with `plan.md` open and the Context
-/// panel showing: `plan.md` holds two open tasks and one done,
-/// `projects/old.md` one open task.
-fn with_tasks() -> (TempDir, Pothi) {
-    let folder = notes();
-    fs::write(
-        folder.path().join("plan.md"),
-        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n",
-    )
-    .unwrap();
-    fs::write(
-        folder.path().join("projects/old.md"),
-        "old\n\n- [ ] tidy up\n",
-    )
-    .unwrap();
-    let mut pothi = start(Some(folder.path().to_path_buf()));
-    select(&mut pothi, "plan");
-    send(&mut pothi, Message::ShowContext(true));
-    (folder, pothi)
-}
-
-/// The todo list as the panel has it: each note with its tasks' lines
-/// and texts.
-fn todo(pothi: &Pothi) -> Vec<(String, Vec<(usize, String)>)> {
-    todo_list::todo_list(&pothi.index)
-        .notes
-        .into_iter()
-        .map(|group| {
-            let tasks = group
-                .tasks
-                .into_iter()
-                .map(|(line, text)| (line, text.to_owned()))
-                .collect();
-            (group.note.as_str().to_owned(), tasks)
-        })
-        .collect()
-}
-
-#[test]
-fn the_context_panel_lists_the_vaults_open_tasks_and_goes_to_one() {
-    let (_folder, mut pothi) = with_tasks();
-    for shown in ["Tasks", "write it", "ship it", "tidy up"] {
-        assert!(panel_shows(&pothi, shown), "{shown} is shown");
-    }
-    assert!(!panel_shows(&pothi, "start"), "a task done is not listed");
-    // A press on a task of another note opens the note at its line.
-    click_in_panel(&mut pothi, "tidy up");
-    assert_eq!(open_note(&pothi), Some("projects/old.md"));
-    assert_eq!(pothi.session.document().head(), Position::new(2, 0));
-    // And on one of the open note, goes to its line there.
-    select(&mut pothi, "plan");
-    click_in_panel(&mut pothi, "ship it");
-    assert_eq!(pothi.session.document().head(), Position::new(3, 0));
-
-    // A vault without tasks says so; the command shows the section.
-    let (_folder, mut bare) = searchable();
-    assert!(matches!(
-        from_menu_bar(&bare, AppCommand::ShowTasks),
-        Some(Message::Context(ContextEvent::ShowTasks))
-    ));
-    send(
-        &mut bare,
-        Message::Context(ContextEvent::ToggleSection(ContextSection::Tasks)),
-    );
-    send(&mut bare, Message::Context(ContextEvent::ShowTasks));
-    assert!(bare.core.show_context());
-    assert!(panel_shows(&bare, "No open tasks in this vault."));
-}
-
-#[test]
-fn a_task_ticked_in_the_list_is_marked_done_in_its_note() {
-    let (folder, mut pothi) = with_tasks();
-    let tick = |note: &str, line: usize, text: &str| {
-        Message::Context(ContextEvent::TickTask {
-            note: VaultPath::new(note).unwrap(),
-            line,
-            text: text.to_owned(),
-        })
-    };
-    // In a note that is not open, on disk, with its text from before kept.
-    send(&mut pothi, tick("projects/old.md", 2, "tidy up"));
-    assert_eq!(
-        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
-        "old\n\n- [x] tidy up\n"
-    );
-    let vault = pothi.vault.clone().expect("a vault is open");
-    let old = VaultPath::new("projects/old.md").unwrap();
-    let versions = vault.versions(&old).unwrap();
-    assert_eq!(
-        vault.read_version(&old, &versions[0]).unwrap(),
-        "old\n\n- [ ] tidy up\n"
-    );
-    // The list follows: only the open note's tasks are left.
-    assert_eq!(
-        todo(&pothi),
-        [(
-            "plan.md".to_owned(),
-            vec![(1, "write it".to_owned()), (3, "ship it".to_owned())]
-        )]
-    );
-
-    // In the open note, in the editor, as one step to undo.
-    send(&mut pothi, tick("plan.md", 1, "write it"));
-    assert_eq!(
-        pothi.session.document().text(),
-        "# Plan\n- [x] write it\n- [x] start\n- [ ] ship it\n"
-    );
-    send(&mut pothi, Message::Edit(Action::Undo));
-    assert_eq!(
-        pothi.session.document().text(),
-        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n"
-    );
-
-    // A list drawn before a note changed ticks nothing there.
-    send(&mut pothi, tick("plan.md", 2, "write it"));
-    assert_eq!(
-        pothi.session.document().text(),
-        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n"
-    );
-    send(&mut pothi, tick("projects/old.md", 2, "tidy up"));
-    assert_eq!(
-        pothi.session.error(),
-        Some("The task is no longer in \u{2068}old\u{2069} as listed.")
-    );
-    assert_eq!(
-        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
-        "old\n\n- [x] tidy up\n"
-    );
-    // A note that is gone says why nothing was ticked.
-    send(&mut pothi, Message::Dismiss(Notice::Error));
-    send(&mut pothi, tick("gone.md", 0, "anything"));
-    assert!(pothi.session.error().is_some());
-}
-
 #[test]
 fn a_tab_not_read_yet_shows_a_button_beside_the_open_note() {
     let folder = notes();
@@ -6829,23 +6694,6 @@ fn a_tab_not_read_yet_shows_a_button_beside_the_open_note() {
     // plan.md is beside now, on its side, as its tab keeps it.
     assert_eq!(beside(&pothi), Some(("plan.md", true)));
     assert!(text_at(&mut simulator(pothi.view()), "Show \u{2068}plan\u{2069}").is_none());
-}
-
-#[test]
-fn the_todo_list_names_a_task_without_text_and_counts_what_it_does_not_show() {
-    let folder = notes();
-    let many = "- [ ] task\n".repeat(todo_list::SHOWN_TASKS);
-    fs::write(folder.path().join("plan.md"), format!("- [ ]\n{many}")).unwrap();
-    let mut pothi = start(Some(folder.path().to_path_buf()));
-    send(&mut pothi, Message::ShowContext(true));
-    // The list is long: it is searched in a simulator as tall as it is.
-    let mut ui = Simulator::with_size(
-        cosmic::iced::Settings::default(),
-        Size::new(400.0, 12_000.0),
-        pothi.context_panel(),
-    );
-    assert!(text_at(&mut ui, "(no text)").is_some());
-    assert!(text_at(&mut ui, "and \u{2068}1\u{2069} more task").is_some());
 }
 
 #[test]
@@ -7277,8 +7125,10 @@ fn tasks_plugin() -> PluginName {
     PluginName::new("tasks").unwrap()
 }
 
-/// The vault of `with_tasks`, opened by a Pothi whose config file holds
-/// `config` and whose plugins folder holds the fixture as `tasks.wasm`.
+/// `notes()` with tasks, `plan.md` holding two open tasks and one done
+/// and `projects/old.md` one open task, opened by a Pothi whose config
+/// file holds `config` and whose plugins folder holds the fixture as
+/// `tasks.wasm`.
 fn start_with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
     start_with_plugins_at(config, None)
 }
@@ -7324,7 +7174,6 @@ fn with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
         ContextSection::Outline,
         ContextSection::Backlinks,
         ContextSection::Versions,
-        ContextSection::Tasks,
         ContextSection::Tags,
     ] {
         let fold = ContextEvent::ToggleSection(section);
@@ -7558,11 +7407,12 @@ fn the_todo_list_that_ships_inside_pothi_runs_once_turned_on() {
         Message::Plugin(PluginEvent::ToggleSection(todo.clone())),
     );
     assert!(!pothi.shows_context_panel());
-    let show = Gesture::Run("show".to_owned());
+    send(&mut pothi, Message::Switcher(SwitcherEvent::ShowCommands));
     send(
         &mut pothi,
-        Message::Plugin(PluginEvent::Call(todo.clone(), show)),
+        Message::Switcher(SwitcherEvent::Query(">vault's tasks".into())),
     );
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
     assert!(pothi.shows_context_panel());
     assert!(pothi.plugins.is_open(&todo));
     let (_, panel) = pothi.plugins.panels().next().expect("the todo list");
@@ -7664,4 +7514,55 @@ fn a_plugin_setting_that_cannot_be_saved_leaves_the_plugins_as_they_run() {
     assert_eq!(pothi.plugins.run(), run);
     assert_eq!(pothi.plugins.names(), []);
     assert!(pothi.settings.as_ref().unwrap().notice().is_some());
+}
+
+/// A config file's text that turns on the todo list that ships inside
+/// Pothi.
+const TODO_ON: &str = "[plugins.todo]\nallow = [\"read-notes\", \"change-notes\"]\n";
+
+#[test]
+fn the_todo_list_shows_tasks_under_their_notes_and_goes_to_one() {
+    let (_folder, _plugins, mut pothi) = with_plugins(TODO_ON);
+    for shown in [
+        "Tasks", "plan", "write it", "ship it", "old", "projects", "tidy up",
+    ] {
+        assert!(panel_shows(&pothi, shown), "{shown} is shown");
+    }
+    assert!(!panel_shows(&pothi, "start"), "a task done is not listed");
+    // A press on a task of another note opens the note at its line.
+    click_in_panel(&mut pothi, "tidy up");
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(2, 0));
+    // And on one of the open note, goes to its line there.
+    select(&mut pothi, "plan");
+    click_in_panel(&mut pothi, "ship it");
+    assert_eq!(pothi.session.document().head(), Position::new(3, 0));
+    // A note's name over its tasks is not pressed.
+    let mut ui = simulator(pothi.context_panel());
+    let heading = text_at(&mut ui, "old").expect("the note's name shows");
+    press_at(&mut ui, heading.center());
+    assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn a_vault_without_open_tasks_says_so_in_the_todo_list() {
+    let folder = notes();
+    let flags = Flags {
+        path: Some(folder.path().to_path_buf()),
+        config: toml::from_str(TODO_ON).unwrap(),
+        config_problem: None,
+        last_place: None,
+        state_file: None,
+        config_file: None,
+        plugin_folder: None,
+    };
+    let (mut pothi, task) = Pothi::init(Core::default(), flags);
+    drive(&mut pothi, task);
+    send(&mut pothi, Message::ShowContext(true));
+    let mut tall = Simulator::with_size(
+        cosmic::iced::Settings::default(),
+        Size::new(800.0, 4000.0),
+        pothi.context_panel(),
+    );
+    assert!(text_at(&mut tall, "No open tasks in this vault.").is_some());
 }

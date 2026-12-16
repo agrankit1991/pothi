@@ -72,7 +72,6 @@ mod table_menu;
 mod tag_list;
 mod template_settings;
 mod text_query;
-mod todo_list;
 mod vault_replace;
 mod vault_search;
 mod version_history;

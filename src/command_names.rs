@@ -64,7 +64,6 @@ fn app(command: AppCommand) -> String {
         AppCommand::InsertTemplate => fl!("insert-template"),
         AppCommand::ToggleSplit => fl!("toggle-split"),
         AppCommand::FocusOtherPane => fl!("focus-other-pane"),
-        AppCommand::ShowTasks => fl!("show-tasks"),
     }
 }
 

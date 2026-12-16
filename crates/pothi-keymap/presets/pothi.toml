@@ -38,9 +38,6 @@
 # The command palette: every command, found by its name (D93).
 "commands.open" = ["Ctrl+Shift+P"]
 
-# The vault's tasks in the Context panel (D97).
-"tasks.show" = []
-
 # The split view: a second note beside the open one (D96).
 "split.toggle" = ["Ctrl+Alt+B"]
 "split.focus-other" = ["F6"]

@@ -61,7 +61,6 @@ use crate::split_view::{Beside, SplitView};
 use crate::state_file::{self, LastPlace};
 use crate::tag_list::TagList;
 use crate::text_query::{MatchSwitch, Matching};
-use crate::todo_list;
 use crate::vault_replace::{ReplaceStage, Replaced, VaultReplace};
 use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
@@ -584,27 +583,6 @@ pub(crate) enum ContextEvent {
     /// Pressed a tag in the list of the vault's tags, by its name: show
     /// its notes, or put them away (D87).
     ToggleTag(String),
-    /// Show the panel with the vault's tasks in view (D97).
-    ShowTasks,
-    /// Pressed a task in the todo list: go to its line in its note.
-    OpenTask {
-        /// The task's note.
-        note: VaultPath,
-        /// Its line, from 0.
-        line: usize,
-    },
-    /// Ticked a task in the todo list: mark it done in its note.
-    TickTask {
-        /// The task's note.
-        note: VaultPath,
-        /// Its line, from 0, when the list was drawn.
-        line: usize,
-        /// Its text when the list was drawn, which the line must still
-        /// hold.
-        text: String,
-    },
-    /// A task was ticked in a note that is not open, or why it was not.
-    Ticked(Result<(), String>),
 }
 
 /// What happens with the plugins running for the open vault (D101).
@@ -627,6 +605,9 @@ pub(crate) enum PluginEvent {
     /// Turn a plugin on, allowing what the settings screen shows it asks
     /// for, or off.
     Turn(PluginName, bool),
+    /// An edit a plugin asked for was made in a note that is not open,
+    /// or why it was not.
+    Edited(Result<(), String>),
 }
 
 /// What the user did with the tabs over the note (D91). A press on a tab
@@ -2610,9 +2591,8 @@ impl Pothi {
                     self.versions_section()
                 }));
         }
-        sections = sections
-            .push(self.section(ContextSection::Tasks, fl!("tasks"), || self.tasks_section()))
-            .push(self.section(ContextSection::Tags, fl!("tags"), || self.tags_section()));
+        sections =
+            sections.push(self.section(ContextSection::Tags, fl!("tags"), || self.tags_section()));
         for (name, panel) in self.plugins.panels() {
             sections = sections.push(self.plugin_section(name, panel));
         }
@@ -2725,49 +2705,8 @@ impl Pothi {
                 });
                 self.reveal = Some(Reveal::new(self.session.document(), line));
             }
-            ContextEvent::ShowTasks => {
-                if !self.sections.is_open(ContextSection::Tasks) {
-                    self.sections.toggle(ContextSection::Tasks);
-                }
-                return self.show_context_panel(true);
-            }
-            ContextEvent::OpenTask { note, line } => {
-                return self.show_spot(SpotInNote {
-                    note,
-                    spot: NoteSpot::Run { line, bytes: 0..0 },
-                });
-            }
-            ContextEvent::TickTask { note, line, text } => {
-                return self.tick_task(note, line, &text);
-            }
-            // The note changed on disk: the tree's marks, the index and
-            // with it the list follow.
-            ContextEvent::Ticked(Ok(())) => return self.files_changed(),
-            ContextEvent::Ticked(Err(reason)) => self.session.fail(reason),
         }
         Task::none()
-    }
-
-    /// Marks done the task of `note` that the todo list showed on `line`
-    /// reading `text` (D97). In the open note it is ticked in the editor,
-    /// as a click on its checkbox is, one step to undo. Any other note is
-    /// rewritten off the UI thread, only if it is still as read and only
-    /// once its text from before is kept as a version; how that went
-    /// arrives as [`ContextEvent::Ticked`]. A line that no longer holds
-    /// the task is left alone.
-    fn tick_task(&mut self, note: VaultPath, line: usize, text: &str) -> Task<Message> {
-        if self.session.note() == Some(&note) {
-            let still_there = todo_list::ticked(&self.session.document().text(), line, text);
-            if still_there.is_some() {
-                self.edit(Action::ToggleTask { line });
-            }
-            return self.finish(None);
-        }
-        let text = text.to_owned();
-        let stale = fl!("task-changed", note = note.stem());
-        self.rewrite_line(note, stale, move |read| {
-            todo_list::ticked(read, line, &text)
-        })
     }
 
     /// Changes one line of `note`, a note that is not open, off the UI
@@ -2775,7 +2714,7 @@ impl Pothi {
     /// `None` when the line is not as expected any more, which the user
     /// is told as `stale`. The note is written only if it is still as
     /// read and only once its text from before is kept as a version
-    /// (D86); how it went arrives as [`ContextEvent::Ticked`].
+    /// (D86); how it went arrives as [`PluginEvent::Edited`].
     fn rewrite_line(
         &mut self,
         note: VaultPath,
@@ -2796,7 +2735,7 @@ impl Pothi {
                         .map(|_| ())
                         .map_err(|error| error.to_string())
                 });
-            Message::Context(ContextEvent::Ticked(written))
+            Message::Plugin(PluginEvent::Edited(written))
         })
     }
 
@@ -2886,6 +2825,13 @@ impl Pothi {
                 self.plugin_list.read(listed);
                 Task::none()
             }
+            // The note changed on disk: the tree's marks, the index and
+            // with it the plugins' panels follow.
+            PluginEvent::Edited(Ok(())) => self.files_changed(),
+            PluginEvent::Edited(Err(reason)) => {
+                self.session.fail(reason);
+                self.finish(None)
+            }
             PluginEvent::Turn(name, on) => {
                 let change = self.plugin_list.turned(&name, on);
                 if !change.is_some_and(|change| self.change_config(&change)) {
@@ -2929,10 +2875,10 @@ impl Pothi {
         }
     }
 
-    /// Makes an edit a plugin asked for (D99), as Pothi makes its own
-    /// tick (D97): in the editor when the note is open, one step to undo,
-    /// and otherwise on disk through [`Self::rewrite_line`]. An edit that
-    /// does not fit the note's text any more changes nothing.
+    /// Makes an edit a plugin asked for (D99): in the editor when the
+    /// note is open, one step to undo, and otherwise on disk through
+    /// [`Self::rewrite_line`]. An edit that does not fit the note's text
+    /// any more changes nothing.
     fn make_plugin_edit(&mut self, edit: LineEdit) -> Task<Message> {
         if self.session.note() == Some(edit.note()) {
             if let Some(place) = edit.place_in(&self.session.document().text()) {
@@ -3000,56 +2946,6 @@ impl Pothi {
             }
             rows.into()
         })
-    }
-
-    /// The tasks section (D97): every task of the vault not yet done,
-    /// under its note. A press on a task's text goes to its line; its
-    /// checkbox marks it done in its note. The index is read in the
-    /// background, so a task typed or ticked shows once the note is
-    /// saved and read.
-    fn tasks_section(&self) -> Element<'_, Message> {
-        let list = todo_list::todo_list(&self.index);
-        if list.notes.is_empty() {
-            return text::body(fl!("tasks-none")).into();
-        }
-        let mut rows = list::list_column();
-        for group in list.notes {
-            let mut lines: Vec<Element<'_, Message>> =
-                vec![text::heading(group.note.stem()).into()];
-            if let Some(folder) = group.note.parent() {
-                lines.push(text::caption(folder.as_str().to_owned()).into());
-            }
-            rows = rows.add(cosmic::iced::widget::Column::with_children(lines).spacing(4));
-            for (line, task) in group.tasks {
-                let note = group.note.clone();
-                let tick = ContextEvent::TickTask {
-                    note: note.clone(),
-                    line,
-                    text: task.to_owned(),
-                };
-                let shown = if task.is_empty() {
-                    fl!("tasks-untitled")
-                } else {
-                    task.to_owned()
-                };
-                rows = rows.add(
-                    cosmic::iced::widget::row![
-                        widget::checkbox(false).on_toggle(move |_| Message::Context(tick.clone())),
-                        button::custom(text::body(shown))
-                            .class(cosmic::theme::Button::Text)
-                            .padding(0)
-                            .on_press(Message::Context(ContextEvent::OpenTask { note, line })),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
-            }
-        }
-        if list.more > 0 {
-            let count: usize = list.more;
-            rows = rows.add(text::caption(fl!("tasks-more", count = count)));
-        }
-        rows.into()
     }
 
     /// The versions section: the open note's earlier versions, newest
@@ -3527,7 +3423,6 @@ impl Pothi {
             AppCommand::NextTab => Message::Tab(TabEvent::Step(true)),
             AppCommand::PreviousTab => Message::Tab(TabEvent::Step(false)),
             AppCommand::OpenCommands => Message::Switcher(SwitcherEvent::ShowCommands),
-            AppCommand::ShowTasks => Message::Context(ContextEvent::ShowTasks),
             AppCommand::ToggleSplit => Message::Tab(TabEvent::ToggleSplit),
             AppCommand::FocusOtherPane => Message::Tab(TabEvent::FocusOther),
             AppCommand::OpenDailyNote => Message::Template(TemplateEvent::OpenToday),

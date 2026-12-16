@@ -13,7 +13,6 @@ fn every_section_starts_open_and_folds_on_its_own() {
         ContextSection::Backlinks,
         ContextSection::Versions,
         ContextSection::Tags,
-        ContextSection::Tasks,
     ] {
         assert!(sections.is_open(section));
     }

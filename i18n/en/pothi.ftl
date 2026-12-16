@@ -120,14 +120,6 @@ outline-none = This note has no headings.
 outline-untitled = Untitled heading
 
 ## Note versions (D53)
-tasks = Tasks
-tasks-none = No open tasks in this vault.
-tasks-untitled = (no text)
-tasks-more = { $count ->
-    [one] and { $count } more task
-   *[other] and { $count } more tasks
-}
-task-changed = The task is no longer in { $note } as listed.
 plugin-not-started = The plugin { $name } was not started: { $reason }
 plugin-reason-missing = the plugins folder holds no file { $file }.
 plugin-reason-unread = its file could not be read.
@@ -152,7 +144,6 @@ plugin-rows-more = { $count ->
     [one] and { $count } more row
    *[other] and { $count } more rows
 }
-show-tasks = Show the vault's tasks
 tags = Tags
 tags-none = No note of this vault carries a tag.
 tags-more = { $count ->
