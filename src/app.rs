@@ -2402,14 +2402,15 @@ impl Pothi {
 
     /// The side of a split that shows the note beside the open one (D96):
     /// its document as its tab keeps it, to read. Anything done in it (a
-    /// click, a key) goes to that note, making it the open one, where it
-    /// is then edited. A note whose tab was not read yet says so.
+    /// press) goes to that note, making it the open one, where it is
+    /// then edited; keys stay with the open note. A note whose tab was not read yet says so.
     fn pane_beside<'a>(&'a self, beside: &'a Beside) -> Element<'a, Message> {
         let content: Element<'a, Message> = match self.session.kept_document(&beside.note) {
             Some(document) => live_preview(document)
                 .on_action(|_| Message::Tab(TabEvent::FocusOther))
                 .text_size(f32::from(self.config.editor.text_size().0))
-                .covered(self.dialog().is_some() || self.records_a_shortcut())
+                // The keyboard stays with the open note.
+                .without_keyboard()
                 .into(),
             None => widget::container(
                 button::standard(fl!("split-show", note = beside.note.stem()))

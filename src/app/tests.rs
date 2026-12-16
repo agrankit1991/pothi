@@ -6676,6 +6676,30 @@ fn a_press_in_the_note_beside_goes_to_it() {
 }
 
 #[test]
+fn a_key_typed_with_the_split_on_edits_the_open_note_alone() {
+    let (_folder, mut pothi) = searchable();
+    select(&mut pothi, "top");
+    send(&mut pothi, Message::Tab(TabEvent::ToggleSplit));
+    // The note beside holds no keyboard: a key goes to the open note
+    // only, and the two notes stay where they are.
+    let mut ui = simulator(pothi.view());
+    ui.typewrite("a");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        !messages
+            .iter()
+            .any(|message| matches!(message, Message::Tab(TabEvent::FocusOther))),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::Edit(_))),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn a_tab_not_read_yet_shows_a_button_beside_the_open_note() {
     let folder = notes();
     let tab = |note: &str| VaultPath::new(note).unwrap();

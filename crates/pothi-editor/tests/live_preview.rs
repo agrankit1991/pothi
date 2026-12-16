@@ -1057,6 +1057,38 @@ fn a_covered_editor_leaves_keys_and_the_input_method_and_keeps_its_focus() {
     assert!(matches!(window.input_method(), InputMethod::Enabled { .. }));
 }
 
+#[test]
+fn an_editor_without_the_keyboard_draws_no_caret_takes_no_key_and_tells_a_press() {
+    let document = Document::new("one\ntwo");
+    let beside = || -> Element<'_, Action> {
+        live_preview(&document)
+            .on_action(|action| action)
+            .without_keyboard()
+            .into()
+    };
+
+    // The caret is all that tells the two pictures apart.
+    let with_caret = render(&document, "with-the-keyboard");
+    let matches = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, beside())
+        .snapshot(&cosmic::Theme::dark())
+        .expect("the editor renders")
+        .matches_image(&with_caret)
+        .expect("the snapshot is compared");
+    assert!(!matches, "an editor without the keyboard shows no caret");
+
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, beside());
+    ui.simulate([press(Named::ArrowDown, Modifiers::empty())]);
+    assert_eq!(ui.into_messages().count(), 0);
+
+    let mut ui = Simulator::with_size(cosmic::iced::Settings::default(), SIZE, beside());
+    ui.point_at(Point::new(20.0, row(1)));
+    ui.simulate(simulator::click());
+    assert!(matches!(
+        ui.into_messages().collect::<Vec<_>>()[..],
+        [Action::MoveTo { .. }]
+    ));
+}
+
 /// What an editor showing suggestions publishes.
 #[derive(Debug, Clone, PartialEq)]
 enum Suggested {

@@ -89,7 +89,9 @@ pub fn live_preview<Message>(document: &Document) -> LivePreview<'_, Message> {
 /// Edits flow one way (Command pattern): the widget publishes [`Action`]s
 /// through [`on_action`](Self::on_action), and the application applies them
 /// with [`Document::perform`]. With no `on_action` set the editor is
-/// read-only. It starts focused, so typing works from the first key press.
+/// read-only. It starts focused, so typing works from the first key press;
+/// one shown beside the note being written is told so
+/// ([`without_keyboard`](Self::without_keyboard)) and leaves the keys alone.
 /// While something over it holds the keyboard, such as a dialog, the app
 /// marks it [`covered`](Self::covered).
 ///
@@ -112,6 +114,7 @@ pub struct LivePreview<'a, Message> {
     marks: &'a [Mark],
     id: Option<Id>,
     is_covered: bool,
+    has_keyboard: bool,
     text_size: f32,
     padding: Padding,
 }
@@ -134,6 +137,7 @@ impl<'a, Message> LivePreview<'a, Message> {
             marks: &[],
             id: None,
             is_covered: false,
+            has_keyboard: true,
             text_size: 16.0,
             padding: Padding::from(16.0),
         }
@@ -237,6 +241,22 @@ impl<'a, Message> LivePreview<'a, Message> {
         self
     }
 
+    /// Shows the document where the keyboard belongs to another editor,
+    /// as a note beside the one being written does. Such an editor draws
+    /// no caret, takes no keys and asks for no input method, whatever its
+    /// focus, so a key edits one note only. A press in it is published as
+    /// ever, which is how the app hears that the user turned to it.
+    #[must_use]
+    pub fn without_keyboard(mut self) -> Self {
+        self.has_keyboard = false;
+        self
+    }
+
+    /// Whether keys and the input method are this editor's to take.
+    fn takes_keys(&self, state: &State) -> bool {
+        self.has_keyboard && state.is_focused && !self.is_covered
+    }
+
     /// Takes shortcuts from `shortcuts` (D43): a chord bound to an editor
     /// command runs it; a chord bound to another command is left to the
     /// app. Without shortcuts the editor runs no commands from the
@@ -266,10 +286,7 @@ impl<'a, Message> LivePreview<'a, Message> {
 
     /// Whether the suggestion list shows, and so takes its keys.
     fn shows_suggestions(&self, state: &State) -> bool {
-        !self.suggestions.is_empty()
-            && self.on_suggestion.is_some()
-            && state.is_focused
-            && !self.is_covered
+        !self.suggestions.is_empty() && self.on_suggestion.is_some() && self.takes_keys(state)
     }
 
     /// Shades what of line `index`, laid out as `laid` with its top-left
@@ -1155,7 +1172,7 @@ impl<'a, Message> LivePreview<'a, Message> {
     /// Describes where the input method should place its window, and what
     /// it is composing.
     fn input_method<'b>(&self, state: &'b State, text_origin: Point) -> InputMethod<&'b str> {
-        if !state.is_focused || self.is_covered {
+        if !self.takes_keys(state) {
             return InputMethod::Disabled;
         }
         let row = state
@@ -1604,7 +1621,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 modifiers,
                 text,
                 ..
-            }) if state.is_focused && !self.is_covered => {
+            }) if self.takes_keys(state) => {
                 if self.shows_suggestions(state) {
                     state.suggestions.sync(self.suggestions);
                     match state
@@ -1638,7 +1655,7 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
                 };
                 self.on_key_press(state, press, clipboard, shell);
             }
-            Event::InputMethod(event) if state.is_focused && !self.is_covered => {
+            Event::InputMethod(event) if self.takes_keys(state) => {
                 self.on_input_method(state, event, shell);
             }
             Event::Window(window::Event::RedrawRequested(_)) => {
@@ -1677,7 +1694,8 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for LivePreview<'
             text_area,
             bounds,
             text_color: defaults.text_color,
-            caret: (state.is_focused && !is_composing && !selects_cells).then_some(head),
+            caret: (self.has_keyboard && state.is_focused && !is_composing && !selects_cells)
+                .then_some(head),
             drop_target,
         };
         renderer.with_layer(bounds, |renderer| {
