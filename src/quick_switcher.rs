@@ -9,6 +9,7 @@ use crate::app_command::Command;
 use crate::destination::{Destination, new_note};
 use crate::fuzzy_match::score;
 use crate::note_lookup::{Scope, lookup};
+use crate::running_plugins::PluginCommand;
 use crate::template_settings::TemplateSettings;
 use pothi_index::Index;
 use pothi_vault::VaultPath;
@@ -34,6 +35,8 @@ pub(crate) enum Choice {
     },
     /// A command to run (D93).
     Command(Command),
+    /// A command a running plugin offers (D101).
+    PluginCommand(PluginCommand),
     /// A template whose text goes into the open note (D94).
     Template(VaultPath),
 }
@@ -166,22 +169,24 @@ impl QuickSwitcher {
     /// the note the typed name would create in `here` (D26's working
     /// folder; `None` is the vault's top), if it names one.
     ///
-    /// After a [`COMMAND_MARK`], the choices are those of `commands`,
-    /// each with its name, whose names the letters match, best first
-    /// and then in the order given; with no letter typed, the first of
-    /// them as given.
+    /// After a [`COMMAND_MARK`], the choices are those of `commands`
+    /// and then of `plugin_commands`, each with its name, whose names
+    /// the letters match, best first and then in the order given; with
+    /// no letter typed, the first of them as given.
     pub(crate) fn choices(
         &self,
         scope: Scope<'_>,
         names: &Index,
         here: Option<&VaultPath>,
         commands: &[(Command, String)],
+        plugin_commands: &[(PluginCommand, String)],
     ) -> Vec<Choice> {
         if let Some(typed) = self.typed_command() {
-            let mut matched: Vec<(i32, usize)> = commands
-                .iter()
+            let names = commands.iter().map(|(_, name)| name);
+            let names = names.chain(plugin_commands.iter().map(|(_, name)| name));
+            let mut matched: Vec<(i32, usize)> = names
                 .enumerate()
-                .filter_map(|(place, (_, name))| {
+                .filter_map(|(place, name)| {
                     let rank = if typed.is_empty() {
                         0
                     } else {
@@ -194,7 +199,14 @@ impl QuickSwitcher {
             return matched
                 .into_iter()
                 .take(SHOWN)
-                .map(|(_, place)| Choice::Command(commands[place].0))
+                .map(|(_, place)| {
+                    if let Some((command, _)) = commands.get(place) {
+                        Choice::Command(*command)
+                    } else {
+                        let command = &plugin_commands[place - commands.len()].0;
+                        Choice::PluginCommand(command.clone())
+                    }
+                })
                 .collect();
         }
         let found = lookup(&self.query, scope, names, SHOWN);

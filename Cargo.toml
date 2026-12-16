@@ -22,6 +22,7 @@ pothi-index = { path = "crates/pothi-index" }
 pothi-keymap = { path = "crates/pothi-keymap" }
 pothi-markdown = { path = "crates/pothi-markdown" }
 pothi-parallel-map = { path = "crates/pothi-parallel-map" }
+pothi-plugins = { path = "crates/pothi-plugins" }
 pothi-vault = { path = "crates/pothi-vault" }
 
 # The quality bar, enforced by the compiler rather than by memory. Every crate
@@ -62,7 +63,7 @@ unused_dependencies = "deny"
 #   skips it, and the workspace floor still holds it. Every entry is recorded
 #   in docs/decisions.md with the reason (D17).
 [workspace.metadata.coverage]
-total-floor = 97.9
+total-floor = 98.0
 core-floor = 98.0
 core-target = 98.0
 new-code-floor = 80.0
@@ -135,6 +136,8 @@ jiff = { version = "1.1", default-features = false, features = [
 pothi-keymap = { workspace = true }
 # Reads the vault's notes on every core for a search across them (D79).
 pothi-parallel-map = { workspace = true }
+# Runs the plugins the user turned on, each in its sandbox (D99, D101).
+pothi-plugins = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1.2", default-features = false, features = [
     "std",

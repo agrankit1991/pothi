@@ -69,6 +69,7 @@ fn start_with(path: Option<PathBuf>, config: Config, problem: Option<String>) ->
         last_place: None,
         state_file: None,
         config_file: None,
+        plugin_folder: None,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -89,6 +90,7 @@ fn start_remembering(
         last_place,
         state_file,
         config_file: None,
+        plugin_folder: None,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -4703,6 +4705,7 @@ fn start_with_config_file(folder: &TempDir, config_file: &Path) -> Pothi {
         last_place: None,
         state_file: None,
         config_file: Some(config_file.to_path_buf()),
+        plugin_folder: None,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -7258,4 +7261,265 @@ fn a_hash_typed_in_a_link_offers_headings_and_a_pick_writes_one() {
             .starts_with("See [[old#Later]]")
     );
     assert_eq!(offered(&pothi), Vec::<String>::new());
+}
+
+/// The plugin the plugin host is tested with, built from
+/// `crates/pothi-plugins/fixture-plugin`: its panel lists the vault's open
+/// tasks, each captioned with its note's path, and ticks them.
+const TASKS_PLUGIN: &[u8] =
+    include_bytes!("../../crates/pothi-plugins/tests/fixtures/changes-notes.wasm");
+
+/// A config file's text that turns that plugin on as `tasks`, allowed all
+/// it asks for.
+const TASKS_ON: &str = "[plugins.tasks]\nallow = [\"read-notes\", \"change-notes\"]\n";
+
+fn tasks_plugin() -> PluginName {
+    PluginName::new("tasks").unwrap()
+}
+
+/// The vault of `with_tasks`, opened by a Pothi whose config file holds
+/// `config` and whose plugins folder holds the fixture as `tasks.wasm`.
+fn start_with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
+    let folder = notes();
+    fs::write(
+        folder.path().join("plan.md"),
+        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.path().join("projects/old.md"),
+        "old\n\n- [ ] tidy up\n",
+    )
+    .unwrap();
+    let plugins = TempDir::new().unwrap();
+    fs::write(plugins.path().join("tasks.wasm"), TASKS_PLUGIN).unwrap();
+    let flags = Flags {
+        path: Some(folder.path().to_path_buf()),
+        config: toml::from_str(config).unwrap(),
+        config_problem: None,
+        last_place: None,
+        state_file: None,
+        config_file: None,
+        plugin_folder: Some(plugins.path().to_path_buf()),
+    };
+    let (mut pothi, task) = Pothi::init(Core::default(), flags);
+    drive(&mut pothi, task);
+    (folder, plugins, pothi)
+}
+
+/// `start_with_plugins` with `plan.md` open and the Context panel showing
+/// the plugins' sections alone: Pothi's own are folded away, so that a
+/// plugin's rows, which come last, are in the window the tests look at.
+fn with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
+    let (folder, plugins, mut pothi) = start_with_plugins(config);
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::ShowContext(true));
+    for section in [
+        ContextSection::Outline,
+        ContextSection::Backlinks,
+        ContextSection::Versions,
+        ContextSection::Tasks,
+        ContextSection::Tags,
+    ] {
+        let fold = ContextEvent::ToggleSection(section);
+        send(&mut pothi, Message::Context(fold));
+    }
+    (folder, plugins, pothi)
+}
+
+/// The rows of the one running plugin's panel: each one's text and id.
+fn plugin_rows(pothi: &Pothi) -> Vec<(String, String)> {
+    let (_, panel) = pothi.plugins.panels().next().expect("a plugin's panel");
+    panel
+        .rows
+        .iter()
+        .map(|row| (row.text.clone(), row.id.clone()))
+        .collect()
+}
+
+/// Tells the plugin `tasks` of `gesture` and lets all that follows finish.
+fn tell_plugin(pothi: &mut Pothi, gesture: Gesture) {
+    let call = PluginEvent::Call(tasks_plugin(), gesture);
+    send(pothi, Message::Plugin(call));
+}
+
+/// What Pothi tells the user, without the marks Fluent puts around
+/// names.
+fn told(pothi: &Pothi) -> Option<String> {
+    let error = pothi.session.error()?;
+    Some(error.replace(['\u{2068}', '\u{2069}'], ""))
+}
+
+#[test]
+fn a_plugin_turned_on_shows_its_panel_and_leads_to_a_tasks_place() {
+    let (_folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    assert_eq!(pothi.session.error(), None);
+    let texts: Vec<String> = plugin_rows(&pothi).into_iter().map(|row| row.0).collect();
+    assert_eq!(texts, ["write it", "ship it", "tidy up"]);
+    // The fixture captions a row with its note's path; a press on the row
+    // goes where the plugin says.
+    assert!(panel_shows(&pothi, "projects/old.md"));
+    click_in_panel(&mut pothi, "projects/old.md");
+    assert_eq!(open_note(&pothi), Some("projects/old.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(2, 0));
+    // Its section folds away and opens again.
+    let fold = || Message::Plugin(PluginEvent::ToggleSection(tasks_plugin()));
+    send(&mut pothi, fold());
+    assert!(!panel_shows(&pothi, "projects/old.md"));
+    send(&mut pothi, fold());
+    assert!(panel_shows(&pothi, "projects/old.md"));
+}
+
+#[test]
+fn a_plugins_tick_is_made_by_pothi_on_disk_or_in_the_editor() {
+    let (folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    let tick = |pothi: &mut Pothi, text: &str| {
+        let rows = plugin_rows(pothi);
+        let (_, id) = rows.into_iter().find(|row| row.0 == text).expect("a row");
+        tell_plugin(pothi, Gesture::Toggled(id));
+    };
+    // In a note that is not open, on disk, with its text from before kept.
+    tick(&mut pothi, "tidy up");
+    assert_eq!(pothi.session.error(), None);
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\n\n- [x] tidy up\n"
+    );
+    let vault = pothi.vault.clone().expect("a vault is open");
+    let old = VaultPath::new("projects/old.md").unwrap();
+    let versions = vault.versions(&old).unwrap();
+    assert_eq!(
+        vault.read_version(&old, &versions[0]).unwrap(),
+        "old\n\n- [ ] tidy up\n"
+    );
+    // The panel follows the index.
+    let texts: Vec<String> = plugin_rows(&pothi).into_iter().map(|row| row.0).collect();
+    assert_eq!(texts, ["write it", "ship it"]);
+
+    // In the open note, in the editor, as one step to undo.
+    tick(&mut pothi, "write it");
+    assert_eq!(
+        pothi.session.document().text(),
+        "# Plan\n- [x] write it\n- [x] start\n- [ ] ship it\n"
+    );
+    send(&mut pothi, Message::Edit(Action::Undo));
+    assert_eq!(
+        pothi.session.document().text(),
+        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n"
+    );
+}
+
+#[test]
+fn a_plugins_edit_that_no_longer_fits_changes_nothing() {
+    let (folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    let stale = |note: &str| {
+        let note = VaultPath::new(note).unwrap();
+        LineEdit::new(note, 0, "[ ] gone", "[x] gone").unwrap()
+    };
+    let task = pothi.make_plugin_edit(stale("plan.md"));
+    drive(&mut pothi, task);
+    assert_eq!(
+        pothi.session.document().text(),
+        "# Plan\n- [ ] write it\n- [x] start\n- [ ] ship it\n"
+    );
+    assert_eq!(pothi.session.error(), None);
+    let task = pothi.make_plugin_edit(stale("projects/old.md"));
+    drive(&mut pothi, task);
+    assert_eq!(
+        told(&pothi).as_deref(),
+        Some("old changed, so the plugin's change was not made.")
+    );
+    assert_eq!(
+        fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
+        "old\n\n- [ ] tidy up\n"
+    );
+    // With no vault there is no note to change.
+    pothi.vault = None;
+    let task = pothi.make_plugin_edit(stale("projects/old.md"));
+    assert!(!drive(&mut pothi, task));
+}
+
+#[test]
+fn a_plugins_commands_are_found_in_the_palette_and_run() {
+    let (_folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    send(&mut pothi, Message::Switcher(SwitcherEvent::ShowCommands));
+    send(
+        &mut pothi,
+        Message::Switcher(SwitcherEvent::Query(">fixture count".into())),
+    );
+    assert!(dialog_shows(&pothi, "Fixture: count a run"));
+    // Under its name, the plugin that offers it.
+    assert!(dialog_shows(&pothi, "tasks"));
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Submit));
+    assert!(pothi.switcher.is_none());
+    // The fixture's title counts its runs.
+    assert!(panel_shows(&pothi, "(1)"));
+}
+
+#[test]
+fn a_panel_with_more_rows_than_are_drawn_counts_the_rest() {
+    let (_folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    tell_plugin(&mut pothi, Gesture::Run("flood".to_owned()));
+    let (_, panel) = pothi.plugins.panels().next().expect("a panel");
+    let count = running_plugins::rows_not_drawn(panel);
+    assert!(count > 1000, "{count}");
+    // The count stands under the rows drawn, far below a window's height.
+    let mut tall = Simulator::with_size(
+        cosmic::iced::Settings::default(),
+        Size::new(800.0, 20_000.0),
+        pothi.context_panel(),
+    );
+    let more = fl!("plugin-rows-more", count = count);
+    assert!(text_at(&mut tall, &more).is_some(), "{more} is shown");
+    drop(tall);
+    // A row without a checkbox is drawn as its text alone.
+    assert!(panel_shows(&pothi, "row 0"));
+    assert!(!panel_shows(&pothi, "row 1999"));
+}
+
+#[test]
+fn a_plugin_that_stops_is_told_and_runs_no_more() {
+    let (_folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    tell_plugin(&mut pothi, Gesture::Run("trap".to_owned()));
+    assert_eq!(
+        told(&pothi).as_deref(),
+        Some("The plugin tasks stopped and was turned off until the vault opens again.")
+    );
+    assert_eq!(pothi.plugins.names(), []);
+    assert!(!panel_shows(&pothi, "projects/old.md"));
+    // A gesture that was still on its way does nothing.
+    tell_plugin(&mut pothi, Gesture::Refresh);
+    assert_eq!(pothi.plugins.names(), []);
+}
+
+#[test]
+fn a_plugin_that_cannot_start_is_told_by_name() {
+    let (_folder, _plugins, pothi) = start_with_plugins("[plugins.absent]\n");
+    assert_eq!(
+        told(&pothi).as_deref(),
+        Some("The plugin absent was not started: the plugins folder holds no file absent.wasm.")
+    );
+    assert_eq!(pothi.plugins.names(), []);
+    let (_folder, _plugins, pothi) =
+        start_with_plugins("[plugins.tasks]\nallow = [\"read-notes\"]\n");
+    assert_eq!(
+        told(&pothi).as_deref(),
+        Some(
+            "The plugin tasks was not started: it asks for more than its settings allow (change-notes)."
+        )
+    );
+}
+
+#[test]
+fn plugins_run_only_when_turned_on_and_end_with_the_vault() {
+    // The folder holds the plugin, and the settings do not name it.
+    let (_folder, _plugins, pothi) = with_plugins("");
+    assert_eq!(pothi.plugins.names(), []);
+    assert_eq!(pothi.session.error(), None);
+
+    let (_folder, _plugins, mut pothi) = with_plugins(TASKS_ON);
+    assert_eq!(pothi.plugins.names(), [tasks_plugin()]);
+    pothi.forget_vault();
+    assert_eq!(pothi.plugins.names(), []);
+    assert!(!panel_shows(&pothi, "projects/old.md"));
 }

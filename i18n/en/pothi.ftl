@@ -128,6 +128,18 @@ tasks-more = { $count ->
    *[other] and { $count } more tasks
 }
 task-changed = The task is no longer in { $note } as listed.
+plugin-missing = The plugin { $name } was not started: the plugins folder holds no file { $file }.
+plugin-unread = The plugin { $name } was not started: its file could not be read.
+plugin-not-a-plugin = The plugin { $name } was not started: its file is not a Pothi plugin.
+plugin-asks-unknown = The plugin { $name } was not started: it asks for something Pothi does not offer ({ $asked }).
+plugin-not-granted = The plugin { $name } was not started: it asks for more than its settings allow ({ $permissions }).
+plugin-failed-start = The plugin { $name } was not started: it stopped while starting.
+plugin-stopped = The plugin { $name } stopped and was turned off until the vault opens again.
+plugin-edit-stale = { $note } changed, so the plugin's change was not made.
+plugin-rows-more = { $count ->
+    [one] and { $count } more row
+   *[other] and { $count } more rows
+}
 show-tasks = Show the vault's tasks
 tags = Tags
 tags-none = No note of this vault carries a tag.

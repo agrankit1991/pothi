@@ -1,11 +1,11 @@
 # Pothi plugins: the host, proposed
 
 > **Context**
-> - **What this is:** the design of Pothi's plugin host: what a plugin is given, how it is kept in its box, the order to build it in, and the five questions only the user could answer, with the answers. Its first step is built: the crate `pothi-plugins` (D100).
+> - **What this is:** the design of Pothi's plugin host: what a plugin is given, how it is kept in its box, the order to build it in, and the five questions only the user could answer, with the answers. Two of its four steps are built: the crate `pothi-plugins` (D100) and the app running plugins the user turned on (D101).
 > - **Why it exists:** the user asked on 2026-12-16 to "also work on plugins", starting with a todo list. The decisions already made are in `docs/decisions.md` (D7: plugins are WebAssembly and contribute UI as data; D92: they are called plugins, they run on wasmtime with the component model, and the todo list is the first plugin-style feature; D97: the todo list, built into Pothi from the four things a plugin will be given). What was left was design that grants code access to notes, which was not Claude's to settle alone; the user settled it on 2026-12-16 (D99).
 > - **Environment** (checked 2026-12-16): Arch Linux, Rust 1.100.1 from Arch's `rust` package, no rustup. The user installed Arch's `rust-wasm` 1:1.100.1-1 (the `wasm32-*` targets, `wasm32-unknown-unknown` and `wasm32-wasip2` among them) and `wasm-tools` 1.263.0 that day. No `cargo-component` or `wasmtime` command is installed, and none is needed.
 > - **How we got here:** Claude checked the runtime before adding it, as promised when the user chose it. The check was made in a scratch project outside the repository (`wasmtime = "=51.0.1"`, default features off, features `runtime`, `cranelift`, `component-model`, `std`), resolved with `cargo generate-lockfile` and run through Pothi's own `deny.toml`. Once the user had answered the five questions and installed the targets, a probe plugin was built two ways to learn what a plugin imports (below): the plain `wasm32-wasip2` build was the first idea and failed the purpose, since it imports 14 WASI interfaces the host does not offer.
-> - **Status:** the design is settled by the user's answers of 2026-12-16 (D99, at the end of this file); the rest is Claude's within them, open to review. Step 1 of four is built and tested (D100): `crates/pothi-plugins` with the contract, the sandbox and its limits. Not built: anything in the app (no plugin is found on disk, listed, turned on or shown), the todo list as a plugin, the settings page. Nothing was tried in a real window, since nothing of it shows there yet.
+> - **Status:** the design is settled by the user's answers of 2026-12-16 (D99, at the end of this file); the rest is Claude's within them, open to review. Steps 1 and 2 of four are built and tested (D100, D101): `crates/pothi-plugins` with the contract, the sandbox and its limits, and the app, which runs the plugins a `[plugins.<name>]` section of `config.toml` turns on, lists their commands in the palette and draws their panels in the Context panel. Not built: the settings page (step 4), so turning a plugin on means editing the config file; the todo list as a plugin (step 3). Tested headless and seen in a rendered picture; nothing was tried in a real window.
 > - **Working notes:** to repeat the check, make an empty cargo project with the dependency line above, copy `deny.toml` into it and run `cargo deny check`. `just plugin-fixtures` rebuilds the plugins the host's tests load; the crate's rules are `.claude/rules/plugins.md`.
 > - **Last updated:** 2026-12-16.
 
@@ -26,7 +26,7 @@
 - **Weight, with the minimal features above:** 117 packages, 54 of them new to Pothi (665 today). The new ones are wasmtime's own crates, the Cranelift compiler, and the WebAssembly and WIT readers (`wasmparser`, `wit-parser`, `wit-component` and the like).
 - **Pothi's policy passes unchanged:** `cargo deny check` in the scratch project reported `advisories ok, bans ok, licenses ok, sources ok`. Its licenses: MIT or Apache-2.0 for most, `Apache-2.0 WITH LLVM-exception` for 29, and one each of Zlib, BSD-3-Clause and Unicode-3.0 terms, all on the allowed list.
 - **In the real workspace (2026-12-16, D100):** `Cargo.lock` gained 56 packages and no package in it moved; `cargo deny check` passes. A first check of the workspace with wasmtime in it took 51 s on this machine.
-- **Not measured:** how much larger Pothi's binary gets and how much longer its release build takes. The app does not link the crate yet; to be measured when it does (step 2).
+- **Pothi's release binary grew by 18.3 MiB** when the app linked the crate (2026-12-16, D101): from 56,514,280 to 75,700,576 bytes. That release build took 3 min 36 s at the lowest priority on this machine; no figure from before was taken under the same conditions, so the growth in build time is not measured.
 - **Arch's `rust-wasm` holds the `wasm32-wasip2` target** (checked 2026-12-16 in the package's file list on archlinux.org), beside `wasm32-unknown-unknown`, `wasm32-wasip1`, `wasm32-wasip1-threads` and `wasm32v1-none`. It depends on `wasm-component-ld`, the linker that target uses. 94 MiB to download, 553 MiB installed.
 - **A plugin is built for `wasm32-unknown-unknown` and made a component with `wasm-tools component new`** (tried 2026-12-16 with a probe plugin, `wit-bindgen` 0.64.1 on its side). Built so, with Rust's standard library, it imports the contract's interfaces and nothing else, and only those it calls: the probe without a call to the write interface did not import it (22,767 bytes; 24,056 with it). Built for `wasm32-wasip2` the same plugin imports 14 WASI interfaces (clock, streams, standard input and output, environment, exit, terminal), which the host does not link, so the sandbox refuses it by name.
 
@@ -69,9 +69,24 @@ Three things differ from the first sketch, each for a reason found while buildin
 ## The order to build it in
 
 1. **Built 2026-12-16 (D100).** A crate `pothi-plugins` with the interface file, the host that loads one component and links what was granted, and the limits. Tests load components kept in the repository as built files (`crates/pothi-plugins/tests/fixtures/`, built from `fixture-plugin` beside them).
-2. Plugin commands in the palette and a plugin's section in the Context panel, drawn from its rows.
+2. **Built 2026-12-16 (D101).** Plugin commands in the palette and a plugin's section in the Context panel, drawn from its rows; a plugin is turned on by a section of the config file until step 4.
 3. The todo list rebuilt as a component against that interface, with the built-in one removed once the two behave the same.
 4. A settings page that lists plugins, shows what each asks for, and turns each on or off.
+
+## Turning a plugin on (until the settings page exists)
+
+1. Build the plugin for `wasm32-unknown-unknown` and make it a component: `wasm-tools component new plugin.wasm -o tasks.wasm`.
+2. Put the file in `~/.local/share/pothi/plugins/` under a name of lowercase letters, digits and hyphens: `tasks.wasm`.
+3. Name it in `~/.config/pothi/config.toml` with what it may do:
+
+   ```toml
+   [plugins.tasks]
+   allow = ["read-notes", "change-notes"]
+   ```
+
+4. Open a vault. A plugin that asks for more than `allow` grants is not started, and Pothi says which permission is missing.
+
+The test plugin of the host's tests can be tried this way: `crates/pothi-plugins/tests/fixtures/changes-notes.wasm` lists the vault's open tasks and ticks them (its panel's title is a counter in brackets, since it is a test plugin).
 
 ## The questions, as the user answered them (2026-12-16, D99)
 

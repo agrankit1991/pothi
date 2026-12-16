@@ -50,10 +50,15 @@ mod note_status;
 mod note_tabs;
 mod note_template;
 mod password_form;
+mod plugin_folder;
+mod plugin_name;
+mod plugin_notes;
+mod plugin_settings;
 mod press_sensor;
 mod private_memory;
 mod quick_switcher;
 mod recent_notes;
+mod running_plugins;
 mod secret_text;
 mod session;
 mod settings_screen;
@@ -104,6 +109,7 @@ fn main() -> cosmic::iced::Result {
         last_place,
         state_file,
         config_file,
+        plugin_folder: plugin_folder::path(),
     };
     cosmic::app::run::<app::Pothi>(settings, flags)
 }

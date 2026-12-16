@@ -56,7 +56,7 @@ fn offered(query: &str, tree: &Tree, recent: &RecentNotes, open: Option<&str>) -
         open: open.as_ref(),
     };
     switcher
-        .choices(scope, &Index::default(), Some(&here), &[])
+        .choices(scope, &Index::default(), Some(&here), &[], &[])
         .into_iter()
         .map(|choice| match choice {
             Choice::Place {
@@ -72,6 +72,7 @@ fn offered(query: &str, tree: &Tree, recent: &RecentNotes, open: Option<&str>) -
             ),
             Choice::Command(command) => format!(">{}", command.id()),
             Choice::Template(note) => format!("template {}", note.as_str()),
+            Choice::PluginCommand(command) => format!(">{}:{}", command.plugin, command.id),
         })
         .collect()
 }
@@ -102,7 +103,7 @@ fn a_note_found_by_an_alias_is_offered_with_it() {
     let mut switcher = QuickSwitcher::default();
     switcher.set_query("road".into());
     assert_eq!(
-        switcher.choices(scope, &names, None, &[]),
+        switcher.choices(scope, &names, None, &[], &[]),
         [Choice::Place {
             destination: Destination::Note(path("plan.md")),
             alias: Some("Road map".to_owned()),
@@ -110,7 +111,7 @@ fn a_note_found_by_an_alias_is_offered_with_it() {
     );
     switcher.set_query("plan".into());
     assert_eq!(
-        switcher.choices(scope, &names, None, &[]),
+        switcher.choices(scope, &names, None, &[], &[]),
         [Choice::Place {
             destination: Destination::Note(path("plan.md")),
             alias: None,
@@ -119,7 +120,7 @@ fn a_note_found_by_an_alias_is_offered_with_it() {
     // A name no note or alias matches is offered as a new note.
     switcher.set_query("fresh".into());
     assert_eq!(
-        switcher.choices(scope, &names, None, &[]),
+        switcher.choices(scope, &names, None, &[], &[]),
         [Choice::Place {
             destination: Destination::NewNote {
                 folder: None,
@@ -153,11 +154,12 @@ fn letters_after_the_mark_find_commands_by_name() {
         let mut switcher = QuickSwitcher::default();
         switcher.set_query(query.into());
         switcher
-            .choices(scope, &Index::default(), None, &commands)
+            .choices(scope, &Index::default(), None, &commands, &[])
             .into_iter()
             .map(|choice| match choice {
                 Choice::Command(command) => command.id(),
                 Choice::Place { .. } | Choice::Template(_) => "a place",
+                Choice::PluginCommand(_) => "a plugin's command",
             })
             .collect()
     };
@@ -241,7 +243,7 @@ fn no_more_commands_than_a_screenful_are_offered() {
     let switcher = QuickSwitcher::for_commands();
     assert_eq!(
         switcher
-            .choices(scope, &Index::default(), None, &commands)
+            .choices(scope, &Index::default(), None, &commands, &[])
             .len(),
         SHOWN
     );
@@ -324,4 +326,46 @@ fn a_press_is_outside_unless_the_switcher_reported_it_first() {
     assert!(!switcher.press_landed_outside());
     // The report covers one press only.
     assert!(switcher.press_landed_outside());
+}
+
+#[test]
+fn a_plugins_commands_are_found_among_the_apps() {
+    let tree = tree(&["a.md"]);
+    let recent = RecentNotes::default();
+    let scope = Scope {
+        tree: &tree,
+        recent: &recent,
+        open: None,
+    };
+    let close_tab = Command::App(crate::app_command::AppCommand::CloseTab);
+    let commands = [(close_tab, "Close tab".to_owned())];
+    let offered = |id: &str, name: &str| {
+        let command = PluginCommand {
+            plugin: crate::plugin_name::PluginName::new("tasks").unwrap(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+        };
+        (command, name.to_owned())
+    };
+    let plugin_commands = [
+        offered("sort", "Sort the tasks"),
+        offered("show", "Show the notes"),
+    ];
+    let found = |query: &str| -> Vec<String> {
+        let mut switcher = QuickSwitcher::default();
+        switcher.set_query(query.into());
+        switcher
+            .choices(scope, &Index::default(), None, &commands, &plugin_commands)
+            .into_iter()
+            .map(|choice| match choice {
+                Choice::Command(command) => command.id().to_owned(),
+                Choice::PluginCommand(command) => format!("{}:{}", command.plugin, command.id),
+                Choice::Place { .. } | Choice::Template(_) => "a place".to_owned(),
+            })
+            .collect()
+    };
+    // With nothing typed after the mark: the app's, then the plugins'.
+    assert_eq!(found(">"), [close_tab.id(), "tasks:sort", "tasks:show"]);
+    assert_eq!(found(">sort"), ["tasks:sort"]);
+    assert_eq!(found(">the notes"), ["tasks:show"]);
 }

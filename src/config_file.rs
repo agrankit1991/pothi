@@ -7,6 +7,7 @@
 use crate::config_change::{ConfigChange, changed};
 use crate::editor_settings::EditorSettings;
 use crate::idle_lock::EncryptedVaultSettings;
+use crate::plugin_settings::PluginSettings;
 use crate::template_settings::{DailyNoteSettings, TemplateSettings};
 use pothi_keymap::KeymapSettings;
 use serde::Deserialize;
@@ -30,6 +31,9 @@ pub(crate) struct Config {
     pub(crate) daily_notes: DailyNoteSettings,
     /// The `[templates]` section: where templates are kept (D94).
     pub(crate) templates: TemplateSettings,
+    /// The `[plugins]` section: the plugins turned on and what each may
+    /// do (D101).
+    pub(crate) plugins: PluginSettings,
 }
 
 /// The config file's place: `pothi/config.toml` in the user's config folder

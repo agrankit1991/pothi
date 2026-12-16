@@ -43,9 +43,12 @@ use crate::note_spot::{AwaitedSpot, NoteSpot, SpotInNote, Wait};
 use crate::note_status::NoteStatus;
 use crate::note_template::TemplateValues;
 use crate::password_form::{self, Field, PasswordForm, Submission};
+use crate::plugin_name::PluginName;
+use crate::plugin_notes::VaultView;
 use crate::press_sensor::press_sensor;
 use crate::private_memory;
 use crate::quick_switcher::{Choice, QuickSwitcher};
+use crate::running_plugins::{self, Gesture, RunningPlugins, Starts};
 use crate::secret_text::SecretText;
 use crate::session::{Answer, Effect, Intent, Outcome, Prompt, SaveState, Session, Ticket};
 use crate::settings_screen::{
@@ -85,6 +88,7 @@ use pothi_editor::{
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_markdown::WebAddress;
+use pothi_plugins::{LineEdit, Panel};
 use pothi_vault::{
     Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Export, ExportReport, Import,
     ImportReport, LeftOutReason, Stretching, Tree, Vault, VaultError, VaultPath,
@@ -138,6 +142,8 @@ pub(crate) struct Flags {
     /// The config file's place, to tell the user where their settings
     /// live; `None` when the platform has no config folder.
     pub(crate) config_file: Option<PathBuf>,
+    /// The folder plugins are read from (D99); `None` runs no plugin.
+    pub(crate) plugin_folder: Option<PathBuf>,
 }
 
 /// A vault opened and listed in the background.
@@ -357,6 +363,11 @@ pub(crate) struct Pothi {
     /// The note shown beside the open one, while the window is split
     /// (D96).
     split: SplitView,
+    /// The folder plugins are read from (D99); `None` runs no plugin.
+    plugin_folder: Option<PathBuf>,
+    /// The plugins running for the open vault, with what each shows
+    /// (D101).
+    plugins: RunningPlugins,
     /// The line the editor was last asked to show: the heading picked in
     /// the outline.
     reveal: Option<Reveal>,
@@ -591,6 +602,22 @@ pub(crate) enum ContextEvent {
     Ticked(Result<(), String>),
 }
 
+/// What happens with the plugins running for the open vault (D101).
+#[derive(Debug, Clone)]
+pub(crate) enum PluginEvent {
+    /// The plugins the user turned on were started in the background, in
+    /// this run of plugins, or why one was not.
+    Started(u64, Starts),
+    /// The user did something a plugin is told of: picked its command,
+    /// pressed a row of its panel or a row's checkbox.
+    Call(PluginName, Gesture),
+    /// A plugin answered a call, or was stopped.
+    Answered(running_plugins::Answer),
+    /// Fold a plugin's section of the Context panel away, or open it
+    /// again.
+    ToggleSection(PluginName),
+}
+
 /// What the user did with the tabs over the note (D91). A press on a tab
 /// opens its note, as any open does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -777,6 +804,8 @@ pub(crate) enum Message {
     Tab(TabEvent),
     /// Something happened with daily notes and templates (D94).
     Template(TemplateEvent),
+    /// Something happened with the plugins running (D101).
+    Plugin(PluginEvent),
     /// Show (`true`) or hide the Context panel.
     ShowContext(bool),
     /// The user did something in the Context panel's sections (D59).
@@ -896,6 +925,8 @@ impl cosmic::Application for Pothi {
             sections: ContextSections::default(),
             tags: TagList::default(),
             split: SplitView::default(),
+            plugin_folder: flags.plugin_folder,
+            plugins: RunningPlugins::default(),
             reveal: None,
             time_zone: TimeZone::system(),
             clock: SystemTime::now,
@@ -1415,10 +1446,8 @@ impl Pothi {
             Message::Template(event) => return self.template_event(event),
             Message::ShowContext(show) => return self.show_context_panel(show),
             Message::Context(event) => return self.context_event(event),
-            Message::Settings(event) => {
-                self.settings_event(event);
-                None
-            }
+            Message::Settings(event) => return self.settings_event(event),
+            Message::Plugin(event) => return self.plugin_event(event),
             Message::History(event) => return self.history_event(event),
             Message::FilesChanged => return self.files_changed(),
             Message::DesktopAnswered(Err(error)) | Message::WatchFailed(error) => {
@@ -1474,6 +1503,8 @@ impl Pothi {
             if self.vault_search.filters_by_tag() {
                 search = self.search_vault_again();
             }
+            // What a plugin lists is the index's too.
+            search = Task::batch([search, self.refresh_plugins()]);
         }
         Task::batch([search, self.index_in_background(landing.next)])
     }
@@ -1939,6 +1970,8 @@ impl Pothi {
         self.vault_replace.forget();
         // A tag's name is note text too.
         self.tags.forget();
+        // A plugin's memory and its panel hold note text as well.
+        self.plugins.forget();
         self.split.close();
         self.awaited_spot = None;
         // The address asked about is note text too.
@@ -2075,7 +2108,8 @@ impl Pothi {
         self.explorer.reset(tree);
         self.recovery_key = recovery_key;
         let effect = note.and_then(|note| self.session.request(Intent::Open(note)));
-        Task::batch([self.rescan(), self.finish(effect), copying])
+        let plugins = self.start_plugins();
+        Task::batch([self.rescan(), self.finish(effect), copying, plugins])
     }
 
     /// The question about the open note's text, with its answers.
@@ -2562,10 +2596,13 @@ impl Pothi {
                     self.versions_section()
                 }));
         }
-        sections
+        sections = sections
             .push(self.section(ContextSection::Tasks, fl!("tasks"), || self.tasks_section()))
-            .push(self.section(ContextSection::Tags, fl!("tags"), || self.tags_section()))
-            .into()
+            .push(self.section(ContextSection::Tags, fl!("tags"), || self.tags_section()));
+        for (name, panel) in self.plugins.panels() {
+            sections = sections.push(self.plugin_section(name, panel));
+        }
+        sections.into()
     }
 
     /// The tags section: every tag the vault's notes carry, with how many
@@ -2619,20 +2656,8 @@ impl Pothi {
         title: String,
         content: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
-        let is_open = self.sections.is_open(section);
-        let arrow = if is_open {
-            "go-down-symbolic"
-        } else {
-            "go-next-symbolic"
-        };
-        let header = button::icon(icon::from_name(arrow))
-            .label(title)
-            .on_press(Message::Context(ContextEvent::ToggleSection(section)));
-        let mut view = cosmic::iced::widget::column![header].spacing(8);
-        if is_open {
-            view = view.push(content());
-        }
-        view.into()
+        let toggle = Message::Context(ContextEvent::ToggleSection(section));
+        folding_section(self.sections.is_open(section), toggle, title, content)
     }
 
     /// The outline section: the headings of the note in the editor, set in
@@ -2724,23 +2749,214 @@ impl Pothi {
             }
             return self.finish(None);
         }
+        let text = text.to_owned();
+        let stale = fl!("task-changed", note = note.stem());
+        self.rewrite_line(note, stale, move |read| {
+            todo_list::ticked(read, line, &text)
+        })
+    }
+
+    /// Changes one line of `note`, a note that is not open, off the UI
+    /// thread: `changed` gives the note's new text from the text read, or
+    /// `None` when the line is not as expected any more, which the user
+    /// is told as `stale`. The note is written only if it is still as
+    /// read and only once its text from before is kept as a version
+    /// (D86); how it went arrives as [`ContextEvent::Ticked`].
+    fn rewrite_line(
+        &mut self,
+        note: VaultPath,
+        stale: String,
+        changed: impl FnOnce(&str) -> Option<String> + Send + 'static,
+    ) -> Task<Message> {
         let Some(vault) = self.vault.clone() else {
             return Task::none();
         };
-        let text = text.to_owned();
         in_background(move || {
-            let ticked = vault
+            let written = vault
                 .read(&note)
                 .map_err(|error| error.to_string())
                 .and_then(|read| {
-                    let ticked = todo_list::ticked(&read.text, line, &text)
-                        .ok_or_else(|| fl!("task-changed", note = note.stem()))?;
+                    let text = changed(&read.text).ok_or(stale)?;
                     vault
-                        .rewrite_once_kept(&note, &ticked, read.fingerprint)
+                        .rewrite_once_kept(&note, &text, read.fingerprint)
                         .map(|_| ())
                         .map_err(|error| error.to_string())
                 });
-            Message::Context(ContextEvent::Ticked(ticked))
+            Message::Context(ContextEvent::Ticked(written))
+        })
+    }
+
+    /// The vault as a plugin called now is shown it: the index, and the
+    /// open note as the editor holds it.
+    fn vault_view(&self) -> VaultView {
+        let open = self.session.note();
+        VaultView {
+            index: Arc::clone(&self.index),
+            open: open.map(|note| (note.clone(), self.session.document().text())),
+        }
+    }
+
+    /// Starts the plugins the settings turn on (D101), off the UI
+    /// thread: each is read from the plugins folder, compiled and asked
+    /// for its commands and its panel. How it went arrives as
+    /// [`PluginEvent::Started`].
+    fn start_plugins(&mut self) -> Task<Message> {
+        let granted = self.config.plugins.granted().0;
+        let (Some(folder), Some(vault)) = (self.plugin_folder.clone(), self.vault.clone()) else {
+            return Task::none();
+        };
+        if granted.is_empty() {
+            return Task::none();
+        }
+        let (run, view) = (self.plugins.run(), self.vault_view());
+        in_background(move || {
+            let limits = pothi_plugins::Limits::default();
+            let starts = running_plugins::start(&folder, &granted, &vault, &view, limits);
+            Message::Plugin(PluginEvent::Started(run, starts))
+        })
+    }
+
+    /// Tells the plugin `name` of `gesture`, off the UI thread, showing
+    /// it the vault as it is now. Its answer arrives as
+    /// [`PluginEvent::Answered`]; a plugin that is not running is not
+    /// called.
+    fn call_plugin(&mut self, name: &PluginName, gesture: Gesture) -> Task<Message> {
+        let Some(handle) = self.plugins.handle(name) else {
+            return Task::none();
+        };
+        let (plugin, run, view) = (name.clone(), self.plugins.run(), self.vault_view());
+        in_background(move || {
+            let outcome = handle.answer(&gesture, view);
+            Message::Plugin(PluginEvent::Answered(running_plugins::Answer {
+                plugin,
+                run,
+                outcome,
+            }))
+        })
+    }
+
+    /// Asks every running plugin for its panel again: the vault changed.
+    fn refresh_plugins(&mut self) -> Task<Message> {
+        let names = self.plugins.names();
+        Task::batch(
+            names
+                .iter()
+                .map(|name| self.call_plugin(name, Gesture::Refresh)),
+        )
+    }
+
+    /// Follows what happened with the plugins (D101). A plugin that was
+    /// not started or that stopped is told to the user and logged by its
+    /// name; a plugin's answer is followed to the place it names, and the
+    /// edits it asked for are made.
+    fn plugin_event(&mut self, event: PluginEvent) -> Task<Message> {
+        match event {
+            PluginEvent::Started(run, starts) => {
+                for (name, reason) in self.plugins.started(run, starts) {
+                    tracing::warn!(target: "pothi::plugins", "{name} was not started: {reason:?}");
+                    self.session.fail(reason.told(&name));
+                }
+                // The index may have arrived while the plugins started.
+                Task::batch([self.refresh_plugins(), self.finish(None)])
+            }
+            PluginEvent::Call(name, gesture) => self.call_plugin(&name, gesture),
+            PluginEvent::ToggleSection(name) => {
+                self.plugins.toggle_section(name);
+                Task::none()
+            }
+            PluginEvent::Answered(answer) => {
+                let name = answer.plugin.clone();
+                if let Err(failure) = &answer.outcome {
+                    tracing::warn!(target: "pothi::plugins", "{name} stopped: {failure:?}");
+                }
+                match self.plugins.answered(answer) {
+                    running_plugins::Outcome::Stale => Task::none(),
+                    running_plugins::Outcome::Stopped => {
+                        self.session
+                            .fail(fl!("plugin-stopped", name = name.as_str()));
+                        self.finish(None)
+                    }
+                    running_plugins::Outcome::Follow(place, edits) => {
+                        let mut work: Vec<Task<Message>> = edits
+                            .into_iter()
+                            .map(|edit| self.make_plugin_edit(edit))
+                            .collect();
+                        if let Some(place) = place {
+                            let line = usize::try_from(place.line).unwrap_or(usize::MAX);
+                            work.push(self.show_spot(SpotInNote {
+                                note: place.note,
+                                spot: NoteSpot::Run { line, bytes: 0..0 },
+                            }));
+                        }
+                        Task::batch(work)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Makes an edit a plugin asked for (D99), as Pothi makes its own
+    /// tick (D97): in the editor when the note is open, one step to undo,
+    /// and otherwise on disk through [`Self::rewrite_line`]. An edit that
+    /// does not fit the note's text any more changes nothing.
+    fn make_plugin_edit(&mut self, edit: LineEdit) -> Task<Message> {
+        if self.session.note() == Some(edit.note()) {
+            if let Some(place) = edit.place_in(&self.session.document().text()) {
+                let replaced = vec![(place, edit.replacement().to_owned())];
+                self.edit(Action::ReplaceRanges(replaced));
+            }
+            return self.finish(None);
+        }
+        let note = edit.note().clone();
+        let stale = fl!("plugin-edit-stale", note = note.stem());
+        self.rewrite_line(note, stale, move |read| edit.applied_to(read))
+    }
+
+    /// A plugin's section of the Context panel (D101): its panel's rows
+    /// under its title, each a button that tells the plugin of the press,
+    /// with a checkbox before it when the plugin gave it one. At most
+    /// [`running_plugins::ROWS_DRAWN`] rows are drawn; the rest are
+    /// counted under them.
+    fn plugin_section<'a>(
+        &'a self,
+        name: &'a PluginName,
+        panel: &'a Panel,
+    ) -> Element<'a, Message> {
+        let title = running_plugins::section_title(name, panel).to_owned();
+        let toggle = Message::Plugin(PluginEvent::ToggleSection(name.clone()));
+        folding_section(self.plugins.is_open(name), toggle, title, || {
+            let call = |gesture| Message::Plugin(PluginEvent::Call(name.clone(), gesture));
+            let mut rows = list::list_column();
+            for row in panel.rows.iter().take(running_plugins::ROWS_DRAWN) {
+                let mut lines: Vec<Element<'_, Message>> =
+                    vec![text::body(row.text.clone()).into()];
+                if let Some(caption) = &row.caption {
+                    lines.push(text::caption(caption.clone()).into());
+                }
+                let lines = cosmic::iced::widget::Column::with_children(lines).spacing(2);
+                let label = button::custom(lines)
+                    .class(cosmic::theme::Button::Text)
+                    .padding(0)
+                    .on_press(call(Gesture::Pressed(row.id.clone())));
+                let Some(checked) = row.checked else {
+                    rows = rows.add(label);
+                    continue;
+                };
+                let tick = call(Gesture::Toggled(row.id.clone()));
+                rows = rows.add(
+                    cosmic::iced::widget::row![
+                        widget::checkbox(checked).on_toggle(move |_| tick.clone()),
+                        label,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            let count: usize = running_plugins::rows_not_drawn(panel);
+            if count > 0 {
+                rows = rows.add(text::caption(fl!("plugin-rows-more", count = count)));
+            }
+            rows.into()
         })
     }
 
@@ -3121,6 +3337,7 @@ impl Pothi {
             config.daily_notes.template().1,
             config.templates.folder().1,
         ];
+        let plugin_problems = config.plugins.granted().1;
         self.config = config;
         let problems: Vec<String> = keymap_problems
             .iter()
@@ -3128,6 +3345,7 @@ impl Pothi {
             .chain(idle_problem)
             .chain(text_problem)
             .chain(template_problems.into_iter().flatten())
+            .chain(plugin_problems)
             .collect();
         for problem in &problems {
             tracing::warn!(target: "pothi::config", "{problem}");
@@ -3153,7 +3371,7 @@ impl Pothi {
     /// Takes in something done in the settings screen, and makes the
     /// change it asks for. Events for a screen already closed change
     /// nothing.
-    fn settings_event(&mut self, event: SettingsEvent) {
+    fn settings_event(&mut self, event: SettingsEvent) -> Task<Message> {
         let minutes = self.idle_lock.minutes();
         let change = self
             .settings
@@ -3162,6 +3380,7 @@ impl Pothi {
         if let Some(change) = change {
             self.change_config(&change);
         }
+        self.finish(None)
     }
 
     /// Whether the Context panel shows: the drawer open on the open
@@ -4192,7 +4411,9 @@ impl Pothi {
             return switcher.template_choices(self.scope(), &self.index, &self.config.templates);
         }
         let here = self.explorer.working_folder(self.session.note());
-        switcher.choices(self.scope(), &self.index, here.as_ref(), &self.commands)
+        let plugin_commands = self.plugins.commands();
+        let (scope, here) = (self.scope(), here.as_ref());
+        switcher.choices(scope, &self.index, here, &self.commands, &plugin_commands)
     }
 
     /// The notes a lookup chooses from: the vault's listing, with the notes
@@ -4218,6 +4439,9 @@ impl Pothi {
                 Choice::Place { destination, .. } => self.go_to(destination),
                 Choice::Command(command) => self.update(Message::Window(WindowEvent::Run(command))),
                 Choice::Template(note) => self.read_template(note),
+                Choice::PluginCommand(command) => {
+                    self.call_plugin(&command.plugin, Gesture::Run(command.id))
+                }
             }
         } else {
             self.switcher = Some(switcher);
@@ -4251,6 +4475,10 @@ impl Pothi {
                 destination: Destination::NewNote { name, .. },
                 ..
             } => vec![text::body(fl!("switcher-create", name = name)).into()],
+            Choice::PluginCommand(command) => vec![
+                text::body(command.name).into(),
+                text::caption(command.plugin.to_string()).into(),
+            ],
             Choice::Command(command) => {
                 let chords = self.keymap.chords(command.id());
                 std::iter::once(text::body(command_names::name(command)).into())
@@ -4727,6 +4955,30 @@ fn diff_line<'a>(
             }
         }))
         .into()
+}
+
+/// A section of the Context panel: a header with `title` whose press
+/// publishes `toggle`, and under it, while the section `is_open`, what
+/// `content` builds.
+fn folding_section<'a>(
+    is_open: bool,
+    toggle: Message,
+    title: String,
+    content: impl FnOnce() -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let arrow = if is_open {
+        "go-down-symbolic"
+    } else {
+        "go-next-symbolic"
+    };
+    let header = button::icon(icon::from_name(arrow))
+        .label(title)
+        .on_press(toggle);
+    let mut view = cosmic::iced::widget::column![header].spacing(8);
+    if is_open {
+        view = view.push(content());
+    }
+    view.into()
 }
 
 /// Runs blocking `work` on its own thread, so the disk never stalls the UI,

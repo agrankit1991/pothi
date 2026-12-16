@@ -4743,6 +4743,7 @@ dependencies = [
  "pothi-keymap",
  "pothi-markdown",
  "pothi-parallel-map",
+ "pothi-plugins",
  "pothi-vault",
  "regex",
  "rust-embed",
