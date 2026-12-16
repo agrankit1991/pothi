@@ -4,7 +4,7 @@
 > - **What this is:** measurements of Pothi on vaults of 5,000 to 50,000 notes, where the time and memory go, what was done about it (D63) and what is still proposed.
 > - **Why it exists:** the user asked on 2026-12-13 for a test on a vault with a large number of files. Until then Pothi had been tried on a few dozen notes.
 > - **Environment:** Arch Linux, Hyprland, a 12-thread laptop with 15 GB of memory, Rust 1.100.1, optimised builds. Generated vaults live on an in-memory disk (`/tmp` is tmpfs), so reads are as fast as a warm file cache and syncing a write costs nothing; a real disk adds sync time to every save.
-> - **How it was measured:** `cargo bench -p pothi-index` (plain vaults), `cargo bench -p pothi-vault` (encrypted vaults beside plain ones), and the real app on a generated 20,000-note vault with `POTHI_LOG=pothi=debug`, which records how long listing and indexing take. The user's research folder (513 notes) was timed with `POTHI_BENCH_VAULT`, which only lists and reads.
+> - **How it was measured:** `cargo bench -p pothi-index` (plain vaults), `cargo bench -p pothi-vault` (encrypted vaults beside plain ones), and the real app on a generated 20,000-note vault with `POTHI_LOG=pothi=debug`, which records how long listing and indexing take. A real vault of 513 notes was timed with `POTHI_BENCH_VAULT`, which only lists and reads.
 > - **Status:** measured 2026-12-13. The two largest costs were fixed the same day (D63: a vault read again shares what did not change, and indexing uses every core); "After D63" has the new timings. The sections before it record what was measured first and are kept as the baseline. The remaining proposals at the end are proposals.
 > - **Working notes:** the generated notes have 40 lines and 40 links each, far more links than real notes, so link costs are an upper bound. Timings vary by a few percent between runs.
 > - **Last updated:** 2026-12-14 (imports; scans piling up while files change, D67).
@@ -32,7 +32,7 @@
 
 The cost is linear: about 0.11 ms a note, or 2.8 microseconds a link. The "of which" rows come from running the parts separately, so they add up only roughly.
 
-The user's research folder (513 notes, 14 MiB, 16,704 links): listed in 2 to 9 ms, read and indexed in 0.12 to 0.19 s.
+A real vault of 513 notes (14 MiB, 16,704 links): listed in 2 to 9 ms, read and indexed in 0.12 to 0.19 s.
 
 ## The app on 20,000 notes
 
@@ -74,7 +74,7 @@ The same probe and the same app, after `Index::read` was given the index read be
 | List and read again, one note changed | 0.02 s | 0.08 s | 0.20 s |
 | List and read again, one file added | 0.05 s | 0.21 s | 0.55 s |
 
-The research folder: 0.04 s for a first read (was 0.12 to 0.19), 0.006 s to read it again unchanged.
+That real vault: 0.04 s for a first read (was 0.12 to 0.19), 0.006 s to read it again unchanged.
 
 The app on the 20,000-note vault, from its log: index ready 0.39 s after opening (was 2.7 s); after another program changed one note, listed in 71 ms and indexed in 86 ms (was 2.6 s). Memory held: 478 MB (was 544 MB).
 
@@ -89,7 +89,7 @@ What a read after a change still costs is reading every file (told apart by fing
 | 5,000 notes in 50 folders | 2.0 s | 0.14 s |
 | 5,000 notes in one folder | 6.5 s | 0.13 s |
 | A generated vault of 20,006 notes in 416 folders (79 MB; 20,402 brought in, its `.pothi` folder left out) | 8.6 s | 0.65 s |
-| `~/code/research`, read only (605 brought in, 389 left out; measured before the fix below) | 0.45 s | 0.03 s |
+| A real folder of notes, read only (605 brought in, 389 left out; measured before the fix below) | 0.45 s | 0.03 s |
 
 - **Found:** the one-folder case first took 101 s (and the 50-folder case 4.2 s). For every new name the sealed layout listed the folder in full: a stat and several allocations per entry, and a 32-letter scan for each of a name's 24 characters.
 - **Done:** a name not yet known is looked for only among the entries that came to the folder since its names were told, known names are passed over by one hash lookup, the name-form check compares ranges, and the import asks about a name once.

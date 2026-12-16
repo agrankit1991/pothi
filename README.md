@@ -2,27 +2,157 @@
 
 Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: it keeps notes as plain markdown files and shows them as you write. Formatting appears in place, and the markup comes back only on the line you are editing. It is written in Rust on [libcosmic](https://github.com/pop-os/libcosmic).
 
-**Status:** early. Pothi opens a folder of notes as a vault, lists it in the sidebar, and edits one note at a time with live preview, undo, and Ctrl+S to save. It asks before unsaved changes would be lost and before overwriting a note another program changed. Links, search and plugins are not built yet. Nothing is released.
+![A note in Pothi's editor: a heading, links, a task list, a table, a callout and a code block, drawn in place](docs/images/live-preview.png)
 
-## Build and run
+*The editor, drawn by the test suite. The caret is on the first line, so that line shows its `#`.*
 
-Pothi needs Rust 1.100 or newer and the libraries libcosmic builds against (on Arch: `libxkbcommon` and `wayland`; on Debian or Ubuntu: `libxkbcommon-dev` and `libwayland-dev`). Tasks run through [just](https://github.com/casey/just):
+**Status: early, and not released.** There are no packages; Pothi is built from source. It is developed and tried on Arch Linux under Wayland, and other systems are untried. Many features are covered by automated tests but have not yet been used day to day by anyone, and the encryption has had no independent audit. Keep a backup of notes you care about.
+
+## What it does
+
+**Notes are files.** A vault is a folder of `.md` files that any other program can read and edit. There is no database and no import step.
+
+- Saves are atomic, and Pothi asks before it would overwrite a note another program changed.
+- A note changed by another program while it is open takes the change in place.
+- Autosave, and earlier versions of each note kept in the vault (`.pothi/versions/`), compared and restored from a side panel.
+- Create, rename, move and trash notes and folders; a rename keeps every link pointing at its note.
+
+**A live-preview editor.**
+
+- Headings, bold, italic, strikethrough, inline code, quotes and callouts (`> [!note]`).
+- Lists and task lists with drawn checkboxes; numbered lists renumber themselves.
+- Tables drawn as a grid and edited inside their cells, with rows and columns added, moved and aligned from a menu.
+- Code blocks highlighted in 221 languages.
+- Images (png, jpeg, webp, bmp) and embedded notes (`![[Note]]`, `![[Note#Heading]]`) shown in place.
+- Footnotes, frontmatter, and headings that fold the section under them.
+
+**Links between notes.**
+
+- Wikilinks: `[[Note]]`, `[[Note|label]]`, `[[Note#Heading]]`, with suggestions as you type.
+- Backlinks, the note's outline and the vault's tags in a side panel.
+- Aliases from frontmatter find a note under its other names.
+
+**Finding things.**
+
+| Keys | What opens |
+|---|---|
+| `Ctrl+O` | The quick switcher: a note by a few letters of its name |
+| `Ctrl+Shift+P` | The command palette: every command by name |
+| `Ctrl+F`, `Ctrl+H` | Find and replace in the open note, with regular expressions |
+| `Ctrl+Shift+F`, `Ctrl+Shift+H` | Find and replace across the vault, narrowed by folder, name or tag |
+
+**A place to work.** Tabs, a split view (`Ctrl+Alt+B`), daily notes (`Ctrl+Shift+D`) and templates, a file tree with drag and drop and a name filter, import and export, a settings screen (`Ctrl+,`), and a keymap in which every shortcut can be changed.
+
+**Encrypted vaults.** A vault can be encrypted: one encrypted file per note, opened with a password, with a recovery key shown once when the vault is made. See [Encrypted vaults](#encrypted-vaults) for what this does and does not protect.
+
+**Plugins.** Plugins are WebAssembly components that run in a sandbox. See [Plugins](#plugins).
+
+**Nothing leaves your computer.** Pothi makes no network connection of its own and collects nothing. Images on the web are not loaded. A web link opens in your browser only after you click it and confirm.
+
+### Not built yet
+
+Sync, a mobile app, a graph view, math, sorting the file tree, and translations other than English.
+
+## Install
+
+Pothi needs:
+
+- Rust 1.100 or newer, with Cargo.
+- The libraries libcosmic builds against. On Arch: `libxkbcommon` and `wayland`. On Debian or Ubuntu: `libxkbcommon-dev` and `libwayland-dev`.
+- [just](https://github.com/casey/just), to run the recipes below.
+- A network connection for the first build: Cargo downloads the dependencies, libcosmic among them.
+
+Build it, then install it for every user of the computer:
+
+```sh
+git clone https://github.com/agrankit1991/pothi.git
+cd pothi
+just build-release
+sudo just install
+```
+
+This puts the program in `/usr/bin/pothi` with its desktop entry, AppStream metadata and icon. To install into your home folder without `sudo`:
+
+```sh
+just prefix="$HOME/.local" install
+```
+
+`~/.local/bin` must then be on your `PATH`. If you plan to use encrypted vaults, prefer the system install: a program in your home folder can be replaced by any other program running as you.
+
+`sudo just uninstall` (or `just prefix="$HOME/.local" uninstall`) removes exactly what `install` put in place. Packagers can stage the files with `just rootdir=<folder> install`.
+
+Without `just`, `cargo build --release --locked` builds `target/release/pothi`, and the `install` recipe in the `justfile` lists the four files to copy.
+
+### Run it
+
+```sh
+pothi                  # reopens the last vault, or shows the welcome note
+pothi path/to/folder   # opens the folder as the vault
+pothi path/to/note.md  # opens the note in its folder
+```
+
+To try Pothi without installing it, run `just run` with the same arguments.
+
+### Files Pothi keeps
+
+| Path | What it is |
+|---|---|
+| `~/.config/pothi/config.toml` | Your settings. The settings screen writes it and keeps your comments; you can edit it by hand |
+| `~/.local/state/pothi/state.toml` | The vault, note and tabs to reopen. Deleting it is safe |
+| `~/.local/state/pothi/pothi.log` | The diagnostic log. Pothi's records name notes' paths, never their contents; by default only warnings and errors are kept |
+| `~/.local/share/pothi/plugins/` | Plugins you add |
+| `.pothi/` inside a vault | Earlier versions of that vault's notes |
+
+## Encrypted vaults
+
+An encrypted vault keeps every note and every name encrypted on disk, in the [age](https://age-encryption.org) format with a hybrid post-quantum key. Pothi decrypts into its own memory only, never into a file, and locks the vault after 15 idle minutes (the time can be changed).
+
+It protects against programs on your account that read files (sync and backup tools, agents with file access, malware that scans your home folder) and against someone who gets a copy of the vault folder.
+
+It does not protect against malware already running as you while the vault is open, against programs running as root, or against a forgotten password with no recovery key. The folder tree stays visible: how many files and folders there are, how large they are and when they changed.
+
+The post-quantum half of the vault's key rests on libraries that have not been independently audited, and neither has Pothi's use of them; secrecy against today's computers also rests on X25519. The design, its limits and the choices behind it are in [`docs/encrypted-vaults.md`](docs/encrypted-vaults.md).
+
+## Plugins
+
+A plugin is one `.wasm` file: a WebAssembly component written against the contract in [`crates/pothi-plugins/wit/plugin.wit`](crates/pothi-plugins/wit/plugin.wit). It can add commands to the command palette and a panel of rows to the side panel.
+
+- A plugin has no access to files, the network, the clock or the environment. It reaches notes only through Pothi, and only if you allow it.
+- There are two permissions: reading notes and changing notes. Pothi reads what a plugin asks for from the plugin's code before any of it runs.
+- Nothing runs until you turn it on in the settings screen (`Ctrl+,`, Plugins), where each plugin shows what it asks for.
+- Each call has a budget of work and memory; a plugin that goes over is stopped.
+
+One plugin ships inside Pothi, off until you turn it on: `todo`, a list of the vault's open tasks. Its source in [`plugins/todo`](plugins/todo) is the example to start from. To add a plugin of your own, put its `.wasm` file in `~/.local/share/pothi/plugins/`.
+
+A plugin you allow to change notes can change them. Turn on only plugins you trust. The design is in [`docs/plugins.md`](docs/plugins.md).
+
+## Working on Pothi
 
 | Command | What it does |
 |---|---|
-| `just run [PATH]` | Builds and opens Pothi: a folder opens as the vault, a note opens in its folder, and nothing shows the welcome note |
+| `just run [PATH]` | Builds and opens Pothi |
 | `just check` | Runs every quality gate: formatting, lints, docs, supply chain, tests with coverage |
-| `just install` | Installs the release build with its desktop entry, metainfo and icon (`rootdir` and `prefix` change where) |
+| `just test` | Runs the tests. They need no display: the interface is tested headless |
+| `just install-hooks` | Makes git run `just check` before each push, and check each commit message |
 | `just` | Lists every recipe |
 
-`just check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov). `just install-hooks` makes git run it before each push.
+`just check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov). Rebuilding the plugins (`just bundled-plugins`, `just plugin-fixtures`) needs Rust's `wasm32-unknown-unknown` target and [wasm-tools](https://github.com/bytecodealliance/wasm-tools); building Pothi itself does not, because the built plugins are committed.
 
-## How the project works
+Where to read more:
 
-- `CLAUDE.md` holds the working rules: commands, the definition of done, commit format.
+- `CLAUDE.md` holds the working rules: the project map, commands, the definition of done and the commit format. `.claude/rules/` holds the detailed standards for each area.
 - `docs/decisions.md` records every settled decision with the alternatives that lost, and the open questions.
-- `docs/editor-spike.md` holds the editor's design questions and what was found.
-- `docs/project-analysis.md` assesses the project and proposes what comes next.
+- `docs/performance.md` holds what large vaults cost, measured.
+
+### Contributing
+
+Bug reports and ideas are welcome as [issues](https://github.com/agrankit1991/pothi/issues). For a change to the code:
+
+- `just check` must pass. New logic comes with tests, and public items with doc comments.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) with a scope, such as `fix(editor): keep the caret in view after a paste`.
+- A change of direction starts with `docs/decisions.md`, where the reasons for the current design are written down.
+
+To report a security problem, see [`SECURITY.md`](SECURITY.md).
 
 ## Translating
 
@@ -31,3 +161,5 @@ User-facing text lives in [Fluent](https://projectfluent.org/) files under `i18n
 ## License
 
 MIT OR Apache-2.0, at your choice: see `LICENSE-MIT` and `LICENSE-APACHE`. The AppStream metadata in `resources/pothi.metainfo.xml` is CC0-1.0.
+
+Pothi's dependencies carry their own licenses, all permissive or MPL-2.0; `deny.toml` holds the policy and `just deny` checks it.

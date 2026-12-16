@@ -25,7 +25,8 @@
 | `docs/decisions.md` | Every settled decision (D-numbers) with rejected alternatives, and open questions (O-numbers). Read it before proposing a change of direction |
 | `docs/project-analysis.md` | Assessment, gaps against Obsidian, risks, a proposed roadmap and recommendations on the open questions (proposal only, 2026-12-13) |
 | `docs/encrypted-vaults.md` | The encrypted-vault design (D52, D56): what it protects against and what it can't, and each choice the user made with the options not taken (settled 2026-12-13), what is built so far and the review of the crates `age` brings |
-| `docs/plugins.md` | The plugin host, proposed (2026-12-16): what the check of wasmtime found, the interface a plugin would get, how it is kept in its box, how one is turned on, the user's answers to its five questions (D99) and the order it is built in; steps 1 and 2 of four are built (D100, D101) |
+| `docs/plugins.md` | The plugin host (2026-12-16): what the check of wasmtime found, the interface a plugin gets, how it is kept in its box, how one is turned on, the user's answers to its five questions (D99) and the order it was built in; all four steps are built (D100 to D105) |
+| `README.md`, `SECURITY.md`, `docs/images/` | What a visitor reads (the repo is public, D8): what Pothi does and does not do, how it is installed, what an encrypted vault and a plugin can and cannot do; how a security problem is reported and what counts as one; the README's picture, drawn by a temporary editor test |
 | `docs/performance.md` | What large vaults cost (5,000 to 50,000 notes, measured 2026-12-13), where the time and memory go, what was done about it (D63) and what is still proposed |
 | `docs/editor-spike.md` | The editor spike's question, pass/fail criteria and findings |
 | `.claude/rules/` | Path-scoped standards (see Context above) |
@@ -76,6 +77,7 @@ Coverage counts code, not tests: unit tests live in each module's sibling `tests
 6. **SPDX header** `// SPDX-License-Identifier: MIT OR Apache-2.0` on every source file.
 7. **No known vulnerabilities and no license Pothi can't ship under** (D12). `just deny` passes. Allowed: permissive licenses and MPL-2.0. Never GPL, LGPL, AGPL, or code without a license. Every new dependency is reviewed and justified (`.claude/rules/security.md`).
 8. **Notes and plugins are untrusted input.** Paths stay inside the vault, links open only on a click and only for web and mail, and nothing reaches the network without a user action (`.claude/rules/security.md`).
+9. **The repo is public** (D8, since 2026-12-16). Nothing personal (names, mail addresses, machine paths), no secret and nothing of a real note goes into code, tests, docs or commit messages.
 
 ## Architecture in one breath
 
@@ -101,7 +103,7 @@ A change is done when all of these hold, and not before:
 - [ ] `just check` passes: format, lint, docs, supply chain, and tests with coverage at or above its floor
 - [ ] New logic has tests (core stays near 98%, new lines at least 80% covered); a raised coverage floor is committed
 - [ ] Public items carry rustdoc comments per the rules; comments touched by the change still describe the code as it now is
-- [ ] Docs, decisions and rules affected by the change are updated in the same commit
+- [ ] Docs, decisions and rules affected by the change are updated in the same commit; a change a user would notice is in the README's list of what Pothi does or does not do yet
 - [ ] Anything not verified (for example, behaviour that needs a window) is reported as unverified
 - [ ] Committed and pushed
 

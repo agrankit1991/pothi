@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Write and link markdown notes"
 repository = "https://github.com/agrankit1991/pothi"
-# Private code: never uploaded to crates.io by accident.
+# An app, not a library: never uploaded to crates.io by accident.
 publish = false
 
 [workspace]
