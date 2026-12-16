@@ -70,6 +70,7 @@ new-code-floor = 80.0
 new-code-exempt-below-lines = 20
 shell-paths = [
     "src/app.rs",
+    "src/desktop/portal.rs",
     "src/i18n.rs",
     "src/main.rs",
     "crates/pothi-editor/src/widget.rs",
@@ -80,6 +81,9 @@ untested-paths = [
     "xtask/src/main.rs",
     # The process entry: starts the event loop and opens a window.
     "src/main.rs",
+    # Two calls to the desktop portal and nothing else (D112): running them
+    # opens a real browser or file manager, which a test must never do.
+    "src/desktop/portal.rs",
 ]
 
 [lints]
