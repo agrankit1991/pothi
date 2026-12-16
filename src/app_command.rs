@@ -171,15 +171,6 @@ impl AppCommand {
         }
     }
 
-    /// Whether the command belongs to the search in the open note, whose
-    /// shortcuts run even from the search bar's fields.
-    pub(crate) fn searches_note(self) -> bool {
-        matches!(
-            self,
-            Self::FindInNote | Self::ReplaceInNote | Self::FindNext | Self::FindPrevious
-        )
-    }
-
     /// The command a keymap names by `id`.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|command| command.id() == id)

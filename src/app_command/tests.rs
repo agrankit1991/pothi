@@ -54,21 +54,3 @@ fn any_command_reads_back_from_its_id() {
     }
     assert_eq!(Command::from_id("no.such"), None);
 }
-
-#[test]
-fn the_searchs_commands_are_the_four_that_find_and_replace_in_the_note() {
-    let searching: Vec<&str> = AppCommand::ALL
-        .into_iter()
-        .filter(|command| command.searches_note())
-        .map(AppCommand::id)
-        .collect();
-    assert_eq!(
-        searching,
-        [
-            "note.find",
-            "note.replace",
-            "note.find-next",
-            "note.find-previous"
-        ]
-    );
-}

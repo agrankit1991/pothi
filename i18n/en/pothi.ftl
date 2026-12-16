@@ -93,6 +93,7 @@ go-back = Back
 go-forward = Forward
 config-problem = Some settings in config.toml were not applied: { $problem }
 switcher-placeholder = Type a few letters of a note's name, or > and a command's
+switcher-template-placeholder = Type a few letters of a template's name
 switcher-no-command = No command matches.
 command-palette = Command palette
 open-daily-note = Open today's note

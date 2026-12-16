@@ -525,8 +525,15 @@ fn shortcut_row<'a>(row: ShortcutRow, recording: Option<Command>) -> Element<'a,
 /// cuts short otherwise.
 const MENU_WIDTH: u16 = 300;
 
-/// Names the editor, so the keyboard can be handed back to it.
+/// Names the editor, so the keyboard can be handed to it.
 static EDITOR: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("pothi-editor"));
+
+/// Hands the keyboard to the note and takes it from whatever field or
+/// button held it, so typing goes on in a note the user opened or went
+/// back to.
+fn keyboard_to_note() -> Task<Message> {
+    cosmic::iced::widget::operation::focus(EDITOR.clone())
+}
 
 /// Names the menu bar to libcosmic, which keeps the bar's width under it
 /// to fold the bar into one button when the header is too narrow.
@@ -680,8 +687,6 @@ pub(crate) enum SearchEvent {
     ReplaceAll,
     /// Tab was pressed in this field of the bar.
     Tab(SearchField),
-    /// A key press some widget took while the bar shows.
-    Key(keyboard::Event),
     /// Close the bar.
     Close,
 }
@@ -845,6 +850,9 @@ pub(crate) enum Message {
     FormCancel,
     /// A key press no widget used, for shortcuts.
     Key(keyboard::Event),
+    /// A key press some widget took, for the shortcuts a field that holds
+    /// the keyboard would keep from the app.
+    TakenKey(keyboard::Event),
     /// The user asked to close Pothi.
     CloseRequested,
     /// The user has read a notice shown over the note.
@@ -1234,16 +1242,12 @@ impl cosmic::Application for Pothi {
             cosmic::iced::time::every(CLIPBOARD_TICK)
                 .map(|now| Message::EncryptedVault(EncryptedVaultEvent::ClipboardTick(now)))
         });
-        // The search bar's fields take every key they are given, so while
-        // the bar shows, its shortcuts are read from the keys widgets
-        // took.
-        let taken_keys = self
-            .search
-            .is_shown()
-            .then(|| event::listen_with(taken_key));
         Subscription::batch(
             [
                 keyboard::listen().map(Message::Key),
+                // A field takes every key it is given, so the shortcuts
+                // pressed in one are read from the keys widgets took.
+                event::listen_with(taken_key),
                 event::listen_with(mouse_navigation),
                 window::close_requests().map(|_| Message::CloseRequested),
             ]
@@ -1253,8 +1257,7 @@ impl cosmic::Application for Pothi {
             .chain(presses)
             .chain(pointer)
             .chain(idle)
-            .chain(clipboard)
-            .chain(taken_keys),
+            .chain(clipboard),
         )
     }
 
@@ -1386,6 +1389,7 @@ impl Pothi {
             Message::AutosaveTick => self.session.autosave(),
             Message::Go(direction) => self.session.go(direction),
             Message::Key(event) => return self.key_pressed(&event),
+            Message::TakenKey(event) => return self.taken_key_pressed(&event),
             Message::FolderChosen(None)
             | Message::DesktopAnswered(Ok(()))
             | Message::PlaceKept(Ok(())) => None,
@@ -1422,7 +1426,7 @@ impl Pothi {
                 }
                 None
             }
-            Message::FormSubmit => self.submit_form(),
+            Message::FormSubmit => return self.submit_form(),
             Message::FormCancel => {
                 self.form = None;
                 None
@@ -1436,7 +1440,7 @@ impl Pothi {
             Message::Done(outcome) => return self.work_done(outcome),
             Message::Indexed(ticket, index) => return self.indexed(ticket, index),
             Message::Follow(position) => return self.follow(position),
-            Message::OpenNote(note) => self.session.request(Intent::Open(note)),
+            Message::OpenNote(note) => return self.open_note(note),
             Message::Tab(event) => return self.tab_event(event),
             Message::Template(event) => return self.template_event(event),
             Message::ShowContext(show) => return self.show_context_panel(show),
@@ -2279,10 +2283,7 @@ impl Pothi {
                 // The note beside becomes the open one, and typing goes
                 // on in it.
                 let effect = self.session.request(Intent::Open(beside));
-                return Task::batch([
-                    self.finish(effect),
-                    cosmic::iced::widget::operation::focus(EDITOR.clone()),
-                ]);
+                return Task::batch([self.finish(effect), keyboard_to_note()]);
             }
         };
         Task::batch([self.list_versions(), self.finish(effect)])
@@ -2336,10 +2337,7 @@ impl Pothi {
                 if let Some(values) = TemplateValues::at((self.clock)(), &self.time_zone, &title) {
                     self.edit(Action::Insert(values.fill(&text)));
                 }
-                Task::batch([
-                    self.finish(None),
-                    cosmic::iced::widget::operation::focus(EDITOR.clone()),
-                ])
+                Task::batch([self.finish(None), keyboard_to_note()])
             }
         }
     }
@@ -2368,7 +2366,7 @@ impl Pothi {
                 values,
             })
         };
-        self.finish(effect)
+        Task::batch([self.finish(effect), keyboard_to_note()])
     }
 
     /// Reads the template `note` off the UI thread, to put its text into
@@ -2707,6 +2705,7 @@ impl Pothi {
                     select: false,
                 });
                 self.reveal = Some(Reveal::new(self.session.document(), line));
+                return keyboard_to_note();
             }
         }
         Task::none()
@@ -3083,13 +3082,27 @@ impl Pothi {
 
     /// Submits the file dialog: closes it and makes the change it describes,
     /// or keeps it open while its name or folder can't be used (it says why).
-    fn submit_form(&mut self) -> Option<Effect> {
-        let change = self
+    ///
+    /// The dialog's field held the keyboard; once the dialog closes, typing
+    /// goes on in the note, a new one included.
+    fn submit_form(&mut self) -> Task<Message> {
+        let Some(change) = self
             .form
             .as_ref()
-            .and_then(|form| form.change(self.explorer.tree()))?;
+            .and_then(|form| form.change(self.explorer.tree()))
+        else {
+            return Task::none();
+        };
         self.form = None;
-        self.session.change_files(change)
+        let effect = self.session.change_files(change);
+        Task::batch([self.finish(effect), keyboard_to_note()])
+    }
+
+    /// Opens `note`, pressed on a tab, a backlink or a tag's list, and
+    /// hands it the keyboard.
+    fn open_note(&mut self, note: VaultPath) -> Task<Message> {
+        let effect = self.session.request(Intent::Open(note));
+        Task::batch([self.finish(effect), keyboard_to_note()])
     }
 
     /// Carries out what happened to the window around the note.
@@ -3101,10 +3114,7 @@ impl Pothi {
             WindowEvent::Run(Command::Editor(command)) => {
                 // The press that opened the menu bar took the keyboard
                 // from the editor; typing goes on in the note.
-                return Task::batch([
-                    self.run_editor_command(command),
-                    cosmic::iced::widget::operation::focus(EDITOR.clone()),
-                ]);
+                return Task::batch([self.run_editor_command(command), keyboard_to_note()]);
             }
             WindowEvent::ToggleFileTree => self.core.nav_bar_toggle(),
             WindowEvent::CollapseFolders => self.explorer.collapse_all(),
@@ -3235,10 +3245,10 @@ impl Pothi {
     /// note behind. The open note itself needs nothing.
     fn go_to(&mut self, destination: Destination) -> Task<Message> {
         match destination {
-            Destination::Note(note) if self.session.note() == Some(&note) => Task::none(),
+            Destination::Note(note) if self.session.note() == Some(&note) => keyboard_to_note(),
             Destination::Note(note) => {
                 let effect = self.session.request(Intent::Open(note));
-                self.finish(effect)
+                Task::batch([self.finish(effect), keyboard_to_note()])
             }
             Destination::NewNote { folder, name } => {
                 let mut form = FileForm::new_note(folder);
@@ -3537,7 +3547,7 @@ impl Pothi {
             }
             EntryKind::Note => {
                 let effect = self.session.request(Intent::Open(entry.path));
-                self.finish(effect)
+                Task::batch([self.finish(effect), keyboard_to_note()])
             }
             // An image is shown where a note embeds it (D55); a click only
             // selects it.
@@ -3742,7 +3752,7 @@ impl Pothi {
             }
             SearchEvent::Close => {
                 self.search.hide();
-                return cosmic::iced::widget::operation::focus(EDITOR.clone());
+                return keyboard_to_note();
             }
             SearchEvent::Tab(from) => {
                 let to = match from {
@@ -3751,7 +3761,6 @@ impl Pothi {
                 };
                 return text_input::focus(to);
             }
-            SearchEvent::Key(press) => return self.search_key(&press),
             SearchEvent::Query(query) => {
                 self.search.set_query(query);
                 let actions = self.search.resume(self.session.document());
@@ -3815,10 +3824,13 @@ impl Pothi {
         self.select_found(actions);
     }
 
-    /// Carries out a key press some widget took while the search bar
-    /// shows: Escape closes the bar, and the search's own shortcuts run,
-    /// which the bar's fields keep from reaching the app as shortcuts.
-    fn search_key(&mut self, press: &keyboard::Event) -> Task<Message> {
+    /// Carries out a key press some widget took: Escape closes the search
+    /// bar while it shows, and a shortcut of one of the app's commands
+    /// runs it, so a field that holds the keyboard (the file tree's
+    /// filter, the search bar's two) keeps no shortcut from the app
+    /// (D110). A press is either taken or not, so no command runs twice.
+    /// Nothing runs while a dialog shows or a shortcut is recorded.
+    fn taken_key_pressed(&mut self, press: &keyboard::Event) -> Task<Message> {
         if self.dialog().is_some() || self.records_a_shortcut() {
             return Task::none();
         }
@@ -3829,11 +3841,10 @@ impl Pothi {
                 ..
             }
         );
-        if is_escape {
+        if is_escape && self.search.is_shown() {
             return self.update(Message::Search(SearchEvent::Close));
         }
         self.command_of(press)
-            .filter(|command| command.searches_note())
             .map_or_else(Task::none, |command| self.update(self.message_for(command)))
     }
 
@@ -4219,7 +4230,7 @@ impl Pothi {
     fn show_spot(&mut self, place: SpotInNote) -> Task<Message> {
         if self.session.note() == Some(&place.note) {
             self.go_to_spot(&place.spot);
-            return Task::none();
+            return keyboard_to_note();
         }
         let note = place.note.clone();
         self.awaited_spot = Some(AwaitedSpot::new(place, self.session.document().id()));
@@ -4511,7 +4522,12 @@ impl Pothi {
     fn switcher_dialog<'a>(&'a self, switcher: &'a QuickSwitcher) -> Element<'a, Message> {
         let choices = self.switcher_choices();
         let selected = switcher.selected(choices.len());
-        let field = text_input(fl!("switcher-placeholder"), switcher.query())
+        let hint = if switcher.finds_templates() {
+            fl!("switcher-template-placeholder")
+        } else {
+            fl!("switcher-placeholder")
+        };
+        let field = text_input(hint, switcher.query())
             .id(switcher_field())
             .on_input(|query| Message::Switcher(SwitcherEvent::Query(query)))
             .on_submit(|_| Message::Switcher(SwitcherEvent::Submit));
@@ -5277,12 +5293,12 @@ fn mouse_navigation(event: Event, _: event::Status, _: window::Id) -> Option<Mes
     }
 }
 
-/// A key press some widget took, for the search bar: its fields take
-/// every key they are given, so the search's shortcuts are read here.
+/// A key press some widget took: a field takes every key it is given, so
+/// the shortcuts pressed in one are read here.
 fn taken_key(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
     match (event, status) {
         (Event::Keyboard(press @ keyboard::Event::KeyPressed { .. }), event::Status::Captured) => {
-            Some(Message::Search(SearchEvent::Key(press)))
+            Some(Message::TakenKey(press))
         }
         _ => None,
     }

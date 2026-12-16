@@ -5500,10 +5500,10 @@ fn f3(modifiers: Modifiers) -> Message {
     chord(Key::Named(key::Named::F3), key::Code::F3, modifiers)
 }
 
-/// A key press some widget took while the search bar shows.
+/// A key press some widget took.
 fn taken(key: Key, code: key::Code, modifiers: Modifiers) -> Message {
     match chord(key, code, modifiers) {
-        Message::Key(press) => Message::Search(SearchEvent::Key(press)),
+        Message::Key(press) => Message::TakenKey(press),
         _ => unreachable!("chord makes key messages"),
     }
 }
@@ -5670,12 +5670,7 @@ fn keys_the_bars_fields_take_still_run_the_searchs_shortcuts() {
     );
     assert!(pothi.search.replaces());
 
-    // Every other key stays the field's: no other shortcut runs.
-    send(
-        &mut pothi,
-        taken(Key::Character("o".into()), key::Code::KeyO, Modifiers::CTRL),
-    );
-    assert!(pothi.switcher.is_none());
+    // A key that is no shortcut stays the field's.
     send(
         &mut pothi,
         taken(
@@ -5687,9 +5682,7 @@ fn keys_the_bars_fields_take_still_run_the_searchs_shortcuts() {
     assert_eq!(selected(&pothi), Some((0, 4, 7)));
     send(
         &mut pothi,
-        Message::Search(SearchEvent::Key(keyboard::Event::ModifiersChanged(
-            Modifiers::CTRL,
-        ))),
+        Message::TakenKey(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
     );
     assert!(pothi.search.is_shown());
 
@@ -5703,6 +5696,35 @@ fn keys_the_bars_fields_take_still_run_the_searchs_shortcuts() {
         ),
     );
     assert!(!pothi.search.is_shown());
+}
+
+#[test]
+fn a_shortcut_pressed_in_a_field_runs_its_command() {
+    let (_folder, mut pothi) = searched_note();
+    // The file tree's filter holds the keyboard and takes every key: the
+    // quick switcher opens all the same, and with it open, a dialog, the
+    // field's keys run nothing more.
+    let o = || taken(Key::Character("o".into()), key::Code::KeyO, Modifiers::CTRL);
+    send(&mut pothi, o());
+    assert!(pothi.switcher.is_some());
+    send(
+        &mut pothi,
+        taken(Key::Character("f".into()), key::Code::KeyF, Modifiers::CTRL),
+    );
+    assert!(!pothi.search.is_shown());
+
+    // Escape a widget took closes nothing but the search bar. A press
+    // outside the switcher closed it first.
+    send(&mut pothi, Message::Switcher(SwitcherEvent::Pressed));
+    send(
+        &mut pothi,
+        taken(
+            Key::Named(key::Named::Escape),
+            key::Code::Escape,
+            Modifiers::empty(),
+        ),
+    );
+    assert!(pothi.switcher.is_none() && !pothi.search.is_shown());
 }
 
 #[test]
@@ -5830,7 +5852,7 @@ fn the_bars_fields_publish_what_is_typed_and_their_keys() {
 }
 
 #[test]
-fn keys_widgets_took_are_listened_to_only_while_the_bar_shows() {
+fn keys_widgets_took_are_listened_to() {
     let press = |named| match named_key(named) {
         Event::Keyboard(press) => press,
         _ => unreachable!("named_key makes key events"),
@@ -5844,9 +5866,7 @@ fn keys_widgets_took_are_listened_to_only_while_the_bar_shows() {
     assert!(
         matches!(
             taken,
-            Some(Message::Search(SearchEvent::Key(
-                keyboard::Event::KeyPressed { .. }
-            )))
+            Some(Message::TakenKey(keyboard::Event::KeyPressed { .. }))
         ),
         "{taken:?}"
     );
