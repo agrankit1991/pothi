@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # Runs every quality gate (`just check`, D15) and the commit-message check
-# on each push, and the RustSec advisory scan daily, because new advisories
-# appear without any code change. Third-party actions are pinned to full
+# on each push, builds and tests on macOS and Windows (D109), and runs the
+# RustSec advisory scan daily, because new advisories appear without any
+# code change. Third-party actions are pinned to full
 # commits, so a moved tag cannot change what runs.
 
 name: check
@@ -79,6 +80,32 @@ jobs:
             git diff -- Cargo.toml
             exit 1
           fi
+
+  # Builds and tests on the systems the development machine can't compile
+  # for (D109). Allowed to fail while the port is under way: a red run here
+  # marks work left, and never hides a failure of the gates above. The
+  # gates themselves (lints, coverage, supply chain) run once, on Linux.
+  other-systems:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build and test
+        run: cargo test --workspace --locked
 
   advisories:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
