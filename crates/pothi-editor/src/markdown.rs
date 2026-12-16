@@ -7,6 +7,7 @@
 //! (a code fence or a setext underline changes how other lines read). The result is split back into
 //! one style per byte per line, which is what the display layer works in.
 
+mod footnotes;
 mod list_items;
 mod quotes;
 mod tables;
@@ -19,7 +20,7 @@ pub(crate) use tables::{RowKind, Table, TablePart, TableRow};
 use list_items::FoundItem;
 use pothi_highlight::{CodeBlock, CodeHighlights, TokenKind};
 use pothi_markdown::pulldown_cmark::{CodeBlockKind, Event, LinkType, Tag};
-use pothi_markdown::{Embed, embed};
+use pothi_markdown::{Embed, embed, footnote_definition_mark};
 use std::ops::Range;
 use tables::TableFinder;
 
@@ -256,7 +257,7 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
                     headings[line_of(&starts, range.start)] =
                         Some(heading(*level as u8, &range, &starts));
                 }
-                let hides_syntax = apply_tag(&tag, &range, &mut styles, &mut spans);
+                let hides_syntax = apply_tag(&tag, &text, &range, &mut styles, &mut spans);
                 let role = role_of(&tag, &range, &open, &mut found_items);
                 if matches!(role, Role::Image { .. }) {
                     open_images.push(open.len());
@@ -312,11 +313,10 @@ pub(crate) fn style_lines(lines: &[String], highlights: &mut CodeHighlights) -> 
                 }
                 element.range
             }
-            Event::Code(_) => {
-                style_code_span(&text, &mut styles, &range);
+            leaf => {
+                style_leaf(&leaf, &text, &mut styles, &range);
                 range
             }
-            _ => range,
         };
         // A finished element or leaf is a child of the element still open
         // around it; top-level blocks have none.
@@ -597,14 +597,25 @@ fn code_lines_of(text: &str, starts: &[usize], block: &FoundBlock) -> Vec<Range<
         .collect()
 }
 
-/// Applies the style a tag gives to its whole `range`: block styles at
-/// once, nestable inline styles by recording them in `spans` for
-/// [`apply_spans`].
+/// Styles a leaf of `text` at `range` that carries a style of its own:
+/// a code span, or a reference to a footnote (D106).
+fn style_leaf(event: &Event<'_>, text: &str, styles: &mut [TextStyle], range: &Range<usize>) {
+    match event {
+        Event::Code(_) => style_code_span(text, styles, range),
+        Event::FootnoteReference(_) => footnotes::mark(range, styles),
+        _ => {}
+    }
+}
+
+/// Applies the style a tag gives to its whole `range` of `text`: block
+/// styles at once, nestable inline styles by recording them in `spans`
+/// for [`apply_spans`].
 ///
 /// Returns whether the tag's own syntax (the bytes outside its children) is
 /// hidden in preview.
 fn apply_tag(
     tag: &Tag<'_>,
+    text: &str,
     range: &Range<usize>,
     styles: &mut [TextStyle],
     spans: &mut Vec<(Range<usize>, Span)>,
@@ -621,6 +632,10 @@ fn apply_tag(
             for style in &mut styles[range.clone()] {
                 style.code_block = true;
             }
+            return false;
+        }
+        Tag::FootnoteDefinition(_) => {
+            footnotes::mark(&footnote_definition_mark(text, range), styles);
             return false;
         }
         Tag::Strong => Span::Strong,

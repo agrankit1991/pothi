@@ -427,3 +427,48 @@ fn headings_in_quotes_lists_and_code_fold_nothing() {
     );
     assert_eq!(fold_headings(&["    # indented code"]), []);
 }
+
+/// Per line, `L` for a link's text, `^` for syntax and `.` for the rest.
+fn link_masks(lines: &[&str]) -> Vec<String> {
+    let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+    styled(&lines)
+        .iter()
+        .map(|line| {
+            let mask = |style: &TextStyle| match (style.markup, style.link) {
+                (true, _) => '^',
+                (false, true) => 'L',
+                (false, false) => '.',
+            };
+            line.iter().map(mask).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_footnote_shows_as_a_link_without_its_caret_sign() {
+    assert_eq!(
+        link_masks(&["A claim[^1] here.", "", "[^1]: The *source*.", "    More."]),
+        [".......L^LL......", "", "L^LL......^......^.", "........."]
+    );
+    // A label that nothing defines is text, and a definition alone is
+    // still a footnote.
+    assert_eq!(link_masks(&["A claim[^1] here."]), ["................."]);
+    assert_eq!(link_masks(&["[^note]: Text"]), ["L^LLLLL......"]);
+}
+
+#[test]
+fn a_footnote_keeps_the_styles_around_and_inside_it() {
+    let lines = [
+        "**bold[^1]**".to_owned(),
+        String::new(),
+        "[^1]: - [ ] task".to_owned(),
+    ];
+    let styling = style_lines(&lines, &mut CodeHighlights::default());
+    assert!(
+        styling.bytes[0][6..10]
+            .iter()
+            .all(|style| style.strong && style.link)
+    );
+    // A list inside a definition is a list.
+    assert!(styling.items[2].is_some());
+}

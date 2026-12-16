@@ -7566,3 +7566,18 @@ fn a_vault_without_open_tasks_says_so_in_the_todo_list() {
     );
     assert!(text_at(&mut tall, "No open tasks in this vault.").is_some());
 }
+
+#[test]
+fn a_press_on_a_footnote_goes_to_its_other_end() {
+    let folder = notes();
+    let text = "A claim[^1].\n\nMore.\n\n[^1]: The source.\n";
+    fs::write(folder.path().join("plan.md"), text).unwrap();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    select(&mut pothi, "plan");
+    send(&mut pothi, Message::Follow(Position::new(0, 8)));
+    assert_eq!(open_note(&pothi), Some("plan.md"));
+    assert_eq!(pothi.session.document().head(), Position::new(4, 0));
+    send(&mut pothi, Message::Follow(Position::new(4, 1)));
+    assert_eq!(pothi.session.document().head(), Position::new(0, 0));
+    assert_eq!(pothi.session.error(), None);
+}

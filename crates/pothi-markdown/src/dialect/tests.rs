@@ -98,13 +98,21 @@ fn a_wikilink_in_a_cell_names_its_note_without_the_escape() {
 }
 
 #[test]
-fn footnotes_are_not_part_of_the_dialect() {
+fn footnotes_are_part_of_the_dialect() {
     let tags = starts("note[^1]\n\n[^1]: x");
     assert!(
         tags.iter()
-            .all(|tag| !matches!(tag, Tag::FootnoteDefinition(_))),
+            .any(|tag| matches!(tag, Tag::FootnoteDefinition(_))),
         "{tags:?}"
     );
+    let references = |text: &'static str| {
+        parse(text)
+            .filter(|(event, _)| matches!(event, Event::FootnoteReference(_)))
+            .count()
+    };
+    assert_eq!(references("note[^1]\n\n[^1]: x"), 1);
+    // A label nothing defines is text.
+    assert_eq!(references("note[^1]"), 0);
 }
 
 fn headings(text: &str) -> usize {

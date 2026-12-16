@@ -22,6 +22,8 @@ pub fn parse(text: &str) -> Events<'_> {
     // A header row over a `|---|` row starts a table, one row per line
     // (D71).
     options.insert(Options::ENABLE_TABLES);
+    // `[^1]` refers to the footnote `[^1]: ...` defines (D106).
+    options.insert(Options::ENABLE_FOOTNOTES);
     // Frontmatter is Pothi's own reading (D83): the parser's metadata
     // blocks, left off, start at any `---` of a note.
     let properties = frontmatter(text);

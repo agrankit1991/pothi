@@ -37,7 +37,7 @@ use crate::note_tabs::NoteTabs;
 use crate::recent_notes::RecentNotes;
 use pothi_editor::{Action, Document, Position, TextId};
 use pothi_index::FileMoves;
-use pothi_markdown::{Link, WebAddress, outline, web_links};
+use pothi_markdown::{Link, WebAddress, footnotes, outline, web_links};
 use pothi_vault::{Fingerprint, Note, Vault, VaultError, VaultPath};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -500,6 +500,21 @@ impl Session {
             .into_iter()
             .find(|link| link.range.contains(&offset))
             .map(|link| link.address)
+    }
+
+    /// Where the other end of the footnote at `position` starts (D106):
+    /// a reference leads to its definition, and the `[^label]` that opens
+    /// a definition to the first reference to it. `None` where no
+    /// footnote is.
+    pub(crate) fn footnote_other_end(&self, position: Position) -> Option<Position> {
+        let text = self.document.text();
+        let other_end = footnotes(&text).other_end(self.offset_of(position))?;
+        let before = &text[..other_end];
+        let line_start = before.rfind('\n').map_or(0, |line_break| line_break + 1);
+        Some(Position::new(
+            before.matches('\n').count(),
+            other_end - line_start,
+        ))
     }
 
     /// Where `position` is in the editor's text as one string, in bytes.

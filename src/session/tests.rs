@@ -1969,3 +1969,16 @@ fn a_waiting_close_follows_a_change_to_the_tab_beside_it() {
     assert_eq!(session.note(), Some(&path("roadmap.md")));
     assert_eq!(tab_names(&session), ["roadmap.md"]);
 }
+
+#[test]
+fn a_footnotes_end_is_found_from_its_other_end() {
+    let session = Session::new("Top\nA claim[^1], twice[^1].\n\n[^1]: The source.");
+    let other_end = |line, byte| session.footnote_other_end(Position::new(line, byte));
+    // A reference leads to its definition, the definition to the first
+    // reference.
+    assert_eq!(other_end(1, 8), Some(Position::new(3, 0)));
+    assert_eq!(other_end(1, 19), Some(Position::new(3, 0)));
+    assert_eq!(other_end(3, 2), Some(Position::new(1, 7)));
+    assert_eq!(other_end(1, 2), None);
+    assert_eq!(other_end(3, 8), None);
+}

@@ -3205,9 +3205,13 @@ impl Pothi {
     /// the heading the link names when it names one (D80), or asks for the
     /// missing note it names, with the name and folder filled in, so a
     /// misclick never leaves an empty note behind. A link to a heading of
-    /// the open note goes there, and a link to a web page or a mail
-    /// address asks whether to open it (D82).
+    /// the open note goes there, a link to a web page or a mail address
+    /// asks whether to open it (D82), and a footnote's one end goes to
+    /// its other (D106).
     fn follow(&mut self, position: Position) -> Task<Message> {
+        if let Some(other_end) = self.session.footnote_other_end(position) {
+            return self.context_event(ContextEvent::GoToLine(other_end.line));
+        }
         if let Some(address) = self.session.web_address_at(position) {
             self.link_question = Some(LinkQuestion::new(address));
             return Task::none();
