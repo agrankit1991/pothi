@@ -83,8 +83,10 @@ jobs:
 
   # Builds and tests on the systems the development machine can't compile
   # for (D109, D112); this job is their only compiler. Windows must pass.
-  # macOS may fail without failing the run: GitHub twice gave its job no
-  # runner at all (2026-12-16), and a run should not go red for that. The
+  # A failing macOS job does not fail the run. GitHub often gives the macOS
+  # job no runner at all (three runs of seven on 2026-12-16) and cancels
+  # it, and a cancelled job turns the run red whatever is set here: a red
+  # run whose macOS job reads "cancelled" says nothing about the code. The
   # gates themselves (lints, coverage, supply chain) run once, on Linux.
   other-systems:
     if: github.event_name != 'schedule'
