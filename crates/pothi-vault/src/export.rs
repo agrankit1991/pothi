@@ -15,10 +15,10 @@
 //! two steps. Nothing here writes a log record: a note's name outside the
 //! vault is its name inside it, which an encrypted vault keeps secret.
 
+use crate::operating_system::{create_private_file, private_folders};
 use crate::{EntryKind, Vault, VaultError, VaultPath};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// How many entries that were not written a report lists; the rest are
@@ -188,7 +188,7 @@ impl Export {
             return false;
         };
         let Some((path, kind)) = &next.file else {
-            match DirBuilder::new().mode(0o700).create(&next.place) {
+            match private_folders().create(&next.place) {
                 Ok(()) => self.report.folders += 1,
                 Err(error) => {
                     // Without the folder everything is written into, there
@@ -233,12 +233,7 @@ impl Export {
 /// fails when anything is there already, a link included, so nothing is
 /// ever replaced or written through.
 fn write_new(place: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(place)?;
-    file.write_all(contents)
+    create_private_file(place)?.write_all(contents)
 }
 
 /// The first of `name`, then `name` numbered from 1, that nothing in

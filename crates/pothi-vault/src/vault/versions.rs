@@ -15,13 +15,13 @@
 
 use super::{Vault, sync_folder, unreadable};
 use crate::layout::Layout;
+use crate::operating_system::private_folders;
 use crate::version_name::{file_name, time_of};
 use crate::version_schedule::{is_due, to_thin};
 use crate::{VaultError, VaultPath};
 use std::cmp::Reverse;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -304,7 +304,7 @@ fn parts(path: Option<&VaultPath>) -> impl Iterator<Item = &str> {
 /// Makes `folder`, readable by its owner only. Another thread or program
 /// making it first is fine, provided what it made is a real folder.
 fn make_folder(folder: &Path, shown: &str) -> Result<(), VaultError> {
-    match DirBuilder::new().mode(0o700).create(folder) {
+    match private_folders().create(folder) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && is_folder(folder, shown)? => {
             Ok(())

@@ -15,10 +15,10 @@
 //! here writes a log record: a file's name outside the vault is its name
 //! inside it, which an encrypted vault keeps secret.
 
+use crate::operating_system::open_as_itself;
 use crate::{MAX_IMAGE_BYTES, Vault, VaultError, VaultPath};
-use rustix::fs::{Mode, OFlags};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -453,10 +453,7 @@ fn numbered(path: &VaultPath, number: u32) -> Option<VaultPath> {
 /// a vault reads. It is opened as itself, never through a link put in its
 /// place, and without waiting should it have become a pipe.
 pub(crate) fn contents_of(source: &Path) -> Result<Vec<u8>, LeftOutReason> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = rustix::fs::open(source, flags, Mode::empty())
-        .map(File::from)
-        .map_err(|error| failed(&error))?;
+    let file = open_as_itself(source).map_err(|error| failed(&error))?;
     let mut contents = Vec::new();
     file.take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut contents)

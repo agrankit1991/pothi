@@ -2,7 +2,8 @@
 
 //! The layout of a plain vault: a folder of notes any program can read.
 
-use super::{Layout, Listed, rename_without_replacing};
+use super::{Layout, Listed};
+use crate::operating_system::rename_without_replacing;
 use pothi_encryption::{EncryptionError, VaultKey};
 use std::borrow::Cow;
 use std::fs;

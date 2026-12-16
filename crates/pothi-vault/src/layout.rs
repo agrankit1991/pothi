@@ -10,8 +10,6 @@
 //! own bytes, and [`Sealed`], an encrypted vault's layout, keeps both sealed.
 
 use pothi_encryption::{EncryptionError, VaultKey};
-use rustix::fs::{CWD, RenameFlags};
-use rustix::io::Errno;
 use std::borrow::Cow;
 use std::fmt;
 use std::fs;
@@ -103,31 +101,3 @@ pub(crate) trait Layout: fmt::Debug + Send + Sync {
     /// When it holds entries or can't be removed.
     fn remove_empty_folder(&self, folder: &Path) -> io::Result<()>;
 }
-
-/// Renames `source` to `target` unless something is at `target`, which
-/// fails with [`io::ErrorKind::AlreadyExists`]. The kernel checks and
-/// renames in one step; a file system that can't (`renameat2` refuses the
-/// flag with `EINVAL`) gets [`rename_after_checking`].
-pub(crate) fn rename_without_replacing(source: &Path, target: &Path) -> io::Result<()> {
-    match rustix::fs::renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(errno) if errno == Errno::INVAL || errno == Errno::NOSYS => {
-            rename_after_checking(source, target)
-        }
-        Err(errno) => Err(errno.into()),
-    }
-}
-
-/// An ordinary rename after checking that nothing is at `target`, for file
-/// systems that can't refuse to replace. Only a file another program
-/// creates at `target` between the check and the rename gets replaced.
-fn rename_after_checking(source: &Path, target: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(target) {
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(source, target),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(test)]
-mod tests;

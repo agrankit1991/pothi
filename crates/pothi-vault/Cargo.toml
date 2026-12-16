@@ -23,12 +23,11 @@ thiserror = "2"
 # Records versions that could not be kept or moved (D53), which never stop
 # a save or a rename. Already in the build through the app.
 tracing = "0.1"
-# A rename that refuses to replace an existing file (`renameat2` with
-# `RENAME_NOREPLACE`), so renaming or moving a note never overwrites
-# another. Already in the build through tempfile and libcosmic.
-# Its `rand` feature reads the operating system's random numbers, for the
-# random names of an encrypted vault's entries (D62); it adds no crate.
-rustix = { version = "1.1", default-features = false, features = ["fs", "rand", "std"] }
+# The operating system's random numbers on every system Pothi is built for
+# (D109), for the random names of an encrypted vault's entries (D62). By
+# the Rust project's rand authors, MIT OR Apache-2.0; already in the build
+# through age, whose keys come from the same source, so it adds no crate.
+getrandom = { version = "0.2", features = ["std"] }
 # The desktop's trash (the freedesktop.org Trash specification), so a note
 # deleted in Pothi can still be restored. MIT; adds only itself and
 # `urlencoding` to the build, and its Linux code was read before use
@@ -50,6 +49,14 @@ trash = { version = "5.4", default-features = false, features = [
 # links is turned off in `Vault::watch`. Default features only add macOS
 # backends.
 notify = { version = "8.2", default-features = false }
+
+# A rename that refuses to replace an existing file (`renameat2` with
+# `RENAME_NOREPLACE` on Linux, `renamex_np` on macOS), so renaming or
+# moving a note never overwrites another, and an open that never follows a
+# link. Unix only: Windows has its own module (`operating_system/`, D109).
+# Already in the build through tempfile and libcosmic.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
 tempfile = "3.27"

@@ -14,16 +14,15 @@
 //! memory once told, and told again only for entries that changed on disk.
 //! Nothing of it is written anywhere.
 
-use super::{Layout, Listed, rename_without_replacing};
+use super::{Layout, Listed};
+use crate::operating_system::{file_number, random_bytes, rename_without_replacing};
 use crate::vault::MAX_STORED_BYTES;
 use pothi_encryption::{EncryptionError, VaultKey};
 use pothi_parallel_map::mapped;
-use rustix::rand::{GetRandomFlags, getrandom};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
@@ -146,20 +145,21 @@ impl Found {
 }
 
 /// What tells a file on disk from a later one at the same path: a save or
-/// a rename puts a new file there, with another inode.
+/// a rename puts a new file there, with another number where the file
+/// system gives files one, and another time of change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
-    inode: u64,
+    number: u64,
     length: u64,
-    modified: (i64, i64),
+    modified: Option<SystemTime>,
 }
 
 impl Stamp {
     fn of(metadata: &fs::Metadata) -> Self {
         Self {
-            inode: metadata.ino(),
-            length: metadata.size(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            number: file_number(metadata),
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
         }
     }
 }
@@ -480,10 +480,7 @@ fn is_random_name(name: &str) -> bool {
 /// numbers.
 fn random_name() -> io::Result<String> {
     let mut random = [0_u8; NAME_LENGTH];
-    let mut filled = 0;
-    while filled < random.len() {
-        filled += getrandom(&mut random[filled..], GetRandomFlags::empty())?;
-    }
+    random_bytes(&mut random)?;
     Ok(random
         .iter()
         .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))

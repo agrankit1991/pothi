@@ -30,6 +30,7 @@ mod error;
 mod export;
 mod import;
 mod layout;
+mod operating_system;
 mod tree;
 mod vault;
 mod vault_path;

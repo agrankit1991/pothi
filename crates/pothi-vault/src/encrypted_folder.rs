@@ -14,11 +14,11 @@
 //! into place, never through a link.
 
 use crate::VaultError;
+use crate::operating_system::private_folders;
 use crate::vault::sync_folder;
 use pothi_encryption::{EncryptionError, Password, RecoveryKey, Stretching, VaultKey};
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -97,7 +97,7 @@ pub(crate) fn create(
     stretching: Stretching,
 ) -> Result<(Unlocked, RecoveryKey), VaultError> {
     let shown = folder.display().to_string();
-    match DirBuilder::new().mode(0o700).create(folder) {
+    match private_folders().create(folder) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
             return Err(VaultError::io(&shown, error));
         }
@@ -114,8 +114,7 @@ pub(crate) fn create(
         .locked(password, stretching)
         .map_err(encryption(KEY_FILE))?;
     let files = root.join(FILES_FOLDER);
-    DirBuilder::new()
-        .mode(0o700)
+    private_folders()
         .create(&files)
         .map_err(io_at(FILES_FOLDER))?;
     written(&root, &for_recovery, RECOVERY_FILE)?
