@@ -51,7 +51,7 @@ Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: 
 
 ### Not built yet
 
-Sync, a mobile app, a graph view, math, and translations other than English.
+Builds for macOS and Windows (wanted, and planned; today Pothi runs on Linux only), sync, a mobile app, a graph view, math, and translations other than English.
 
 ## Screenshots
 
