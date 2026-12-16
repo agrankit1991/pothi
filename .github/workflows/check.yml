@@ -82,8 +82,9 @@ jobs:
           fi
 
   # Builds and tests on the systems the development machine can't compile
-  # for (D109). Allowed to fail while the port is under way: a red run here
-  # marks work left, and never hides a failure of the gates above. The
+  # for (D109, D112); this job is their only compiler. Windows must pass.
+  # macOS may fail without failing the run: GitHub twice gave its job no
+  # runner at all (2026-12-16), and a run should not go red for that. The
   # gates themselves (lints, coverage, supply chain) run once, on Linux.
   other-systems:
     if: github.event_name != 'schedule'
@@ -92,7 +93,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: true
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +105,7 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Past a crate that fails, so one run shows every error of the port.
+      # Past a crate that fails, so one run shows every error there is.
       - name: Build, as far as it goes
         run: cargo build --workspace --locked --all-targets --keep-going
       - name: Test

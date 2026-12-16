@@ -6,7 +6,7 @@ Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: 
 
 *Pothi on a made-up vault: the file tree, tabs, a note drawn as it is written, and the Context panel with the note's outline and backlinks. More pictures are [further down](#screenshots).*
 
-**Status: early, and not released.** There are no packages; Pothi is built from source. It is developed and tried on Arch Linux under Wayland, and other systems are untried. Many features are covered by automated tests but have not yet been used day to day by anyone, and the encryption has had no independent audit. Keep a backup of notes you care about.
+**Status: early, and not released.** There are no packages; Pothi is built from source. It is developed and tried on Arch Linux under Wayland. On Windows and macOS it builds and its tests pass, checked on every push, but nobody has yet run it in a window on either, so expect rough edges there. Many features are covered by automated tests but have not yet been used day to day by anyone, and the encryption has had no independent audit. Keep a backup of notes you care about.
 
 ## What it does
 
@@ -51,7 +51,7 @@ Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: 
 
 ### Not built yet
 
-Builds for macOS and Windows (wanted, and planned; today Pothi runs on Linux only), sync, a mobile app, a graph view, math, and translations other than English.
+Installers and app bundles for any system, shortcuts with Cmd on macOS (every shortcut uses Ctrl today), sync, a mobile app, a graph view, math, and translations other than English.
 
 ## Screenshots
 
@@ -96,6 +96,15 @@ just prefix="$HOME/.local" install
 `sudo just uninstall` (or `just prefix="$HOME/.local" uninstall`) removes exactly what `install` put in place. Packagers can stage the files with `just rootdir=<folder> install`.
 
 Without `just`, `cargo build --release --locked` builds `target/release/pothi`, and the `install` recipe in the `justfile` lists the four files to copy.
+
+### Windows and macOS
+
+Pothi builds on both with `cargo build --release --locked`, which gives `target/release/pothi` (`pothi.exe` on Windows), and its tests pass there. It has not been run in a window on either system by anyone yet, and there is no installer or app bundle. What differs from Linux:
+
+- Settings, the state file, the log and plugins live where each system keeps such files: under `%APPDATA%\pothi` and `%LOCALAPPDATA%\pothi` on Windows, under `~/Library/Application Support/pothi` on macOS.
+- Links, "Open containing folder" and the file dialogs use the system's own, not the desktop portal.
+- Closing Pothi's memory to other programs while an encrypted vault is open works on Linux only.
+- On Windows, files and folders Pothi makes are as private as the folder they are made in (Windows has no file modes), and a rename checks that the new name is free and then renames, which leaves a moment in which another program could take the name.
 
 ### Run it
 
