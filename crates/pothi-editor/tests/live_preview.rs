@@ -92,7 +92,8 @@ fn headless_renderer() -> cosmic::Renderer {
     block_on(<cosmic::Renderer as Headless>::new(
         cosmic::iced::Font::with_name("Fira Sans"),
         settings.default_text_size,
-        None,
+        // Named, or the renderer starts a GPU device first (D89).
+        Some("tiny-skia"),
     ))
     .expect("a headless renderer")
 }

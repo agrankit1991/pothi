@@ -4621,7 +4621,8 @@ fn headless_renderer() -> cosmic::Renderer {
     executor::block_on(<cosmic::Renderer as Headless>::new(
         cosmic::font::default(),
         cosmic::iced::Pixels(14.0),
-        None,
+        // Named, or the renderer starts a GPU device first (D89).
+        Some("tiny-skia"),
     ))
     .expect("a headless renderer")
 }

@@ -111,7 +111,8 @@ fn accessibility_and_drop_targets_are_the_contents() {
     let renderer = block_on(<Renderer as Headless>::new(
         cosmic::iced::Font::with_name("Fira Sans"),
         cosmic::iced::Settings::default().default_text_size,
-        None,
+        // Named, or the renderer starts a GPU device first (D89).
+        Some("tiny-skia"),
     ))
     .expect("a headless renderer");
     let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 300.0));
