@@ -42,7 +42,7 @@ New crates go under `crates/`, one responsibility each, named by the noun they o
 
 | Purpose | Command |
 |---|---|
-| **Every gate** (the definition of done) | `just check` = `fmt-check`, `lint`, `doc`, `deny`, `coverage` |
+| **Every gate** (the definition of done) | `just check` = `fmt-check`, `lint`, `doc`, `deny`, `unused-dependencies` (cargo-machete, D108), `coverage` |
 | Format | `just fmt` (check only: `just fmt-check`) |
 | Static analysis | `just lint` (clippy at the D11 bar, warnings as errors) |
 | API docs | `just doc` (rustdoc, warnings as errors, so broken doc links fail) |

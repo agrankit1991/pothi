@@ -45,8 +45,8 @@ allow_attributes_without_reason = "warn"
 # Cargo's own lints; `-D warnings` reaches only rustc and clippy, so the level
 # is set here. An unused dependency is attack surface and build time for
 # nothing. Checked 2026-12-13: this catches one in pothi-vault and xtask, but
-# not in pothi-editor or the app (cause not found), so those manifests are
-# checked by review (D22).
+# not in pothi-editor or the app (cause not found), so `just
+# unused-dependencies` checks every manifest with cargo-machete (D108).
 [workspace.lints.cargo]
 unused_dependencies = "deny"
 

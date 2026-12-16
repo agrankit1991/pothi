@@ -150,7 +150,7 @@ A plugin you allow to change notes can change them. Turn on only plugins you tru
 | `just install-hooks` | Makes git run `just check` before each push, and check each commit message |
 | `just` | Lists every recipe |
 
-`just check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov). Rebuilding the plugins (`just bundled-plugins`, `just plugin-fixtures`) needs Rust's `wasm32-unknown-unknown` target and [wasm-tools](https://github.com/bytecodealliance/wasm-tools); building Pothi itself does not, because the built plugins are committed.
+`just check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), [cargo-machete](https://github.com/bnjbvr/cargo-machete) and [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov). Rebuilding the plugins (`just bundled-plugins`, `just plugin-fixtures`) needs Rust's `wasm32-unknown-unknown` target and [wasm-tools](https://github.com/bytecodealliance/wasm-tools); building Pothi itself does not, because the built plugins are committed.
 
 Where to read more:
 

@@ -33,7 +33,7 @@ default:
     @just --list
 
 # Runs every quality gate, fastest first. A change is done when this passes.
-check: fmt-check lint doc deny coverage
+check: fmt-check lint doc deny unused-dependencies coverage
 
 # Formats all code in place.
 fmt:
@@ -54,6 +54,12 @@ doc:
 # Supply-chain policy (deny.toml, D12): advisories, licenses, bans, sources.
 deny:
     cargo deny check
+
+# Fails on a dependency a manifest declares and its crate never uses (D108).
+# cargo-machete reads source text; `--with-metadata` has it ask Cargo for each
+# dependency's library name, so libcosmic (library `cosmic`) is not reported.
+unused-dependencies:
+    cargo machete --with-metadata
 
 # Runs the tests.
 test:
