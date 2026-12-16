@@ -11,10 +11,9 @@ use std::ops::Range;
 /// Styles the `[^label]` at `mark`: a reference, or what opens a
 /// definition.
 pub(super) fn mark(mark: &Range<usize>, styles: &mut [TextStyle]) {
-    for style in &mut styles[mark.clone()] {
+    for (offset, style) in styles[mark.clone()].iter_mut().enumerate() {
         style.link = true;
-    }
-    if let Some(caret_sign) = styles.get_mut(mark.start + 1) {
-        caret_sign.markup = true;
+        // The `^` comes second, after the `[`.
+        style.markup |= offset == 1;
     }
 }
