@@ -2,7 +2,10 @@
 
 //! Unit tests for `private_memory.rs`. The switch is the whole test
 //! process's, and other tests close the memory too (none opens it), so
-//! the assertions hold whichever test runs first.
+//! the assertions hold whichever test runs first. The switch they read
+//! exists on Linux alone.
+
+#![cfg(target_os = "linux")]
 
 use super::*;
 use rustix::process::{DumpableBehavior, dumpable_behavior};

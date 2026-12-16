@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::{Password, Stretching};
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
 
@@ -73,10 +74,12 @@ fn under(folder: &Path) -> Vec<String> {
     found
 }
 
+#[cfg(unix)]
 fn mode(place: &Path) -> u32 {
     fs::metadata(place).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 #[test]
 fn a_whole_vault_is_written_as_plain_private_files_in_one_new_folder() {
     let (_home, vault, outside) = vault_and_outside();
@@ -120,6 +123,7 @@ fn a_whole_vault_is_written_as_plain_private_files_in_one_new_folder() {
     assert_eq!(vault.scan().unwrap().entries().len(), 5);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_or_a_file_is_written_under_its_own_name_numbered_when_taken() {
     let (_home, vault, outside) = vault_and_outside();

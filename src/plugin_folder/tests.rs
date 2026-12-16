@@ -3,6 +3,7 @@
 //! Unit tests for `plugin_folder.rs`, on temporary folders.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn name(name: &str) -> PluginName {
@@ -24,6 +25,7 @@ fn a_plugins_file_is_read_by_its_name() {
     assert_eq!(read(&nowhere, &name("tasks")), Err(Unread::Missing));
 }
 
+#[cfg(unix)]
 #[test]
 fn only_a_plain_file_is_read() {
     let folder = tempfile::tempdir().unwrap();
@@ -50,6 +52,7 @@ fn a_file_too_large_is_not_read() {
     assert!(read(folder.path(), &name("huge")).is_ok_and(|bytes| bytes.len() as u64 == MAX_BYTES));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_read_says_why() {
     let folder = tempfile::tempdir().unwrap();
@@ -62,6 +65,7 @@ fn a_file_that_cannot_be_read_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_folders_plugins_are_its_plain_wasm_files_with_a_plugins_name() {
     let folder = tempfile::tempdir().unwrap();

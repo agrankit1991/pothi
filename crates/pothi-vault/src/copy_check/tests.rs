@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::{Import, Password, Stretching};
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
 
@@ -49,6 +50,7 @@ fn checked(vault: &Vault, folder: &Path) -> CopyCheckReport {
     check.into_report()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_brought_in_whole_passes_and_what_an_import_leaves_out_is_passed_over() {
     let (home, vault, folder) = vault_and_folder();
@@ -106,6 +108,7 @@ fn a_file_missing_from_the_vault_or_different_there_fails_the_check() {
     assert_eq!(report.checked_folder(), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn what_cannot_be_read_counts_as_differing() {
     let (_home, vault, folder) = vault_and_folder();
@@ -146,6 +149,7 @@ fn a_report_lists_a_bounded_number_of_differing_files_and_counts_them_all() {
     assert_eq!(report.differing_count, LISTED_DIFFERING + 5);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_checked_folder_that_is_gone_or_replaced_fails_before_the_trash() {
     let (home, vault, folder) = vault_and_folder();

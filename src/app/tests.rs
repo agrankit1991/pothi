@@ -370,6 +370,7 @@ fn closing_saves_unsaved_changes_first() {
 
 /// Makes `plan.md` in `folder` read-only, or writable again, so saving it
 /// fails or works.
+#[cfg(unix)]
 fn lock_plan(folder: &TempDir, is_locked: bool) {
     use std::os::unix::fs::PermissionsExt as _;
     let mode = if is_locked { 0o444 } else { 0o644 };
@@ -380,6 +381,7 @@ fn lock_plan(folder: &TempDir, is_locked: bool) {
     .unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn closing_when_the_save_fails_asks_and_names_the_reason() {
     let folder = notes();
@@ -501,6 +503,7 @@ fn answer_by_clicking(pothi: &Pothi, label: &str) -> Vec<Message> {
     ui.into_messages().collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn each_prompt_offers_its_answers() {
     let folder = notes();
@@ -799,6 +802,7 @@ fn trashing_asks_first_and_reports_a_failure() {
     assert_eq!(listed(&pothi), [("projects".into(), 0)]);
 }
 
+#[cfg(unix)]
 #[test]
 fn escape_cancels_a_question_before_a_file_dialog() {
     let folder = notes();
@@ -5132,6 +5136,7 @@ fn a_folder_is_encrypted_into_a_new_vault_beside_it_checked_and_offered_the_tras
     assert_eq!(fs::read_to_string(aside.join("plan.md")).unwrap(), "plan");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_copy_that_is_not_the_same_keeps_the_old_folder_from_the_trash() {
     use std::os::unix::fs::PermissionsExt;

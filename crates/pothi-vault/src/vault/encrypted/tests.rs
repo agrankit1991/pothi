@@ -8,6 +8,7 @@ use super::*;
 use crate::{EntryKind, VaultPath};
 use pothi_encryption::EncryptionError;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -106,6 +107,7 @@ fn a_new_encrypted_vault_is_told_apart_from_a_plain_one() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn notes_and_folders_work_as_in_any_vault_and_nothing_readable_is_on_disk() {
     let (_home, vault, _) = encrypted();

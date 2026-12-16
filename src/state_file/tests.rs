@@ -4,6 +4,7 @@
 //! private items.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use tempfile::TempDir;
 
@@ -43,6 +44,7 @@ fn a_saved_place_reads_back() {
     assert_eq!(entries(&root.path().join("pothi")), ["state.toml"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_folder_and_file_are_the_users_alone() {
     let root = TempDir::new().unwrap();
@@ -126,6 +128,7 @@ fn a_save_that_fails_leaves_no_temporary_file() {
     assert!(save(Path::new(""), &place(None)).is_err());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_vault_path_toml_cannot_hold_is_refused() {
     use std::os::unix::ffi::OsStrExt as _;

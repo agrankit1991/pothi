@@ -4,6 +4,7 @@
 //! module they reach its private items.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
@@ -133,6 +134,7 @@ fn a_folder_is_listed_by_the_name_sealed_inside_it() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn only_entries_this_vault_sealed_are_listed() {
     let (folder, layout) = layout();
@@ -210,6 +212,7 @@ fn an_entry_another_program_brought_is_found_by_its_name() {
     assert_eq!(layout.place(root, "Ideas.md").unwrap(), brought);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_new_name_is_looked_for_among_what_came_since_and_told_names_stay() {
     let (folder, layout) = layout();
@@ -243,6 +246,7 @@ fn a_new_name_is_looked_for_among_what_came_since_and_told_names_stay() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn renaming_a_file_keeps_its_place_contents_and_mode() {
     let (folder, layout) = layout();
@@ -314,6 +318,7 @@ fn moving_an_entry_keeps_its_random_name() {
     assert!(other.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn renaming_what_is_no_entry_fails() {
     let (folder, layout) = layout();
@@ -367,6 +372,7 @@ fn a_folder_is_removed_only_when_it_holds_no_entry() {
     assert!(!bare.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_removed_keeps_its_name() {
     let (folder, layout) = layout();

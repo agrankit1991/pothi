@@ -6,6 +6,7 @@
 use super::super::tests::{Fault, faulty};
 use super::*;
 use crate::version_name::file_name;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::time::UNIX_EPOCH;
 use tempfile::TempDir;
@@ -243,6 +244,7 @@ fn a_deleted_note_keeps_its_versions() {
     assert_eq!(texts(&vault, "n.md"), ["text"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_on_the_way_to_the_versions_is_refused_and_the_save_still_happens() {
     let (_folder, vault) = vault();
@@ -277,6 +279,7 @@ fn a_file_in_the_way_of_the_versions_is_refused() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn versions_are_readable_by_their_owner_only() {
     let (_folder, vault) = vault();
@@ -303,6 +306,7 @@ fn versions_are_readable_by_their_owner_only() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn only_version_files_are_listed_and_read() {
     let (_folder, vault) = vault();
@@ -373,6 +377,7 @@ fn the_tree_leaves_the_versions_out() {
 }
 
 /// Sets `relative`'s mode bits, for tests of folders that refuse access.
+#[cfg(unix)]
 fn chmod(vault: &Vault, relative: &str, mode: u32) {
     fs::set_permissions(
         vault.root().join(relative),
@@ -381,6 +386,7 @@ fn chmod(vault: &Vault, relative: &str, mode: u32) {
     .unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_vault_folder_replaced_by_a_link_keeps_no_versions() {
     let parent = TempDir::new().unwrap();
@@ -399,6 +405,7 @@ fn a_vault_folder_replaced_by_a_link_keeps_no_versions() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn folders_that_refuse_access_fail_without_harm() {
     let (_folder, vault) = vault();
@@ -415,6 +422,7 @@ fn folders_that_refuse_access_fail_without_harm() {
     assert!(matches!(unlisted, Err(VaultError::Io { .. })));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn names_that_arent_text_are_left_out_of_the_list() {
     use std::ffi::OsStr;
@@ -440,6 +448,7 @@ fn a_moment_with_every_nearby_name_taken_keeps_nothing() {
     assert_eq!(vault.versions(&path("n.md")).unwrap().len(), 100);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_history_that_cant_join_stays_under_the_old_path() {
     let (_folder, vault) = vault();

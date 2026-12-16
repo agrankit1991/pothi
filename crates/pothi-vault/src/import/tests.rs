@@ -6,8 +6,11 @@
 
 use super::*;
 use crate::{Password, Stretching};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use tempfile::TempDir;
 
@@ -144,6 +147,7 @@ fn a_folder_comes_in_under_its_name_with_its_structure_and_the_originals_stay() 
     assert_eq!(files_under(&outside), before);
 }
 
+#[cfg(unix)]
 #[test]
 fn chosen_files_go_into_the_folder_named_and_are_private_to_their_owner() {
     let (_home, vault, outside) = plain();
@@ -322,6 +326,7 @@ fn a_kept_file_is_left_out_when_every_numbered_name_is_taken() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn what_a_vault_does_not_list_is_left_out_with_its_reason() {
     let (home, vault, outside) = plain();
@@ -385,6 +390,7 @@ fn what_a_vault_does_not_list_is_left_out_with_its_reason() {
     assert_eq!(report.left_out_count, 10);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_its_user_chose_is_followed_and_comes_in_under_the_links_name() {
     let (_home, vault, outside) = plain();
@@ -433,6 +439,7 @@ fn a_vault_is_never_copied_into_itself() {
     assert_eq!(listed(&vault), ["notes", "notes/Plan.md"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_source_with_no_usable_name_is_left_out_before_any_step() {
     let (_home, vault, outside) = plain();
@@ -466,6 +473,7 @@ fn a_source_with_no_usable_name_is_left_out_before_any_step() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_made_or_read_is_reported_and_the_rest_goes_on() {
     let (_home, vault, outside) = plain();
@@ -503,6 +511,7 @@ fn a_folder_that_cannot_be_made_or_read_is_reported_and_the_rest_goes_on() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_opened_is_reported() {
     let (_home, vault, outside) = plain();

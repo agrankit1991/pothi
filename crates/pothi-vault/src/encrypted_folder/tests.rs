@@ -4,6 +4,7 @@
 //! module they reach its private items.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
 
@@ -24,6 +25,7 @@ fn vault() -> (TempDir, Unlocked, RecoveryKey) {
     (home, unlocked, recovery)
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -36,6 +38,7 @@ fn reason<T: std::fmt::Debug>(result: Result<T, VaultError>) -> EncryptionError 
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_new_vault_is_a_private_folder_of_locked_keys_and_no_entries() {
     let (home, unlocked, _) = vault();
@@ -91,6 +94,7 @@ fn a_vault_is_made_only_in_an_empty_or_new_folder() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_is_checked_for_a_new_vault_without_being_touched() {
     let home = TempDir::new().unwrap();
@@ -140,6 +144,7 @@ fn the_password_unlocks_the_vault_and_a_wrong_one_is_told_apart() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_recovery_key_unlocks_the_vault_and_gives_it_a_new_password() {
     let (home, made, recovery) = vault();
@@ -174,6 +179,7 @@ fn the_recovery_key_unlocks_the_vault_and_gives_it_a_new_password() {
     recover(&root, &typed).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_password_is_set_only_where_the_vault_was_opened() {
     let (home, made, _) = vault();
@@ -197,6 +203,7 @@ fn a_password_is_set_only_where_the_vault_was_opened() {
     assert_eq!(fs::read(elsewhere.join("vault-key.age")).unwrap(), key_file);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_key_file_that_is_no_key_file_is_refused() {
     let (home, _, recovery) = vault();
@@ -222,6 +229,7 @@ fn a_key_file_that_is_no_key_file_is_refused() {
     assert!(recover(&root, &recovery).unwrap_err().is_not_found());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_files_folder_that_is_no_folder_is_refused() {
     let (home, _, _) = vault();
@@ -238,6 +246,7 @@ fn a_files_folder_that_is_no_folder_is_refused() {
     assert!(matches!(unlock(), Err(VaultError::Symlink(_))));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_the_system_refuses_is_reported_by_name() {
     let home = TempDir::new().unwrap();

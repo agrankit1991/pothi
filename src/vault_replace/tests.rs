@@ -7,6 +7,7 @@ use super::*;
 use crate::text_query::{MatchSwitch, Matching};
 use crate::vault_search::{NameFilter, TagFilter};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use tempfile::TempDir;
 
@@ -171,6 +172,7 @@ fn the_open_note_is_left_alone_on_disk_and_its_text_from_before_is_kept() {
     assert_eq!(versions_of(&vault, "d.md").len(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_note_that_cannot_be_written_or_read_is_counted_and_stays() {
     let (folder, vault, tree) = vault_of(&NOTES);

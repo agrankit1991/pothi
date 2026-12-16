@@ -6,6 +6,7 @@
 use super::*;
 use notify::event::{AccessKind, CreateKind, DataChange, MetadataKind, RenameMode};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -129,6 +130,7 @@ fn watch_signals(vault: &Vault) -> (VaultWatch, Receiver<()>) {
     (watch, signals)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_real_watch_sees_new_notes_but_not_hidden_files_reads_or_link_targets() {
     let folder = TempDir::new().unwrap();

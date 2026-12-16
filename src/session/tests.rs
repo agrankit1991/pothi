@@ -265,6 +265,7 @@ fn leaving_an_edited_note_saves_it_first_then_goes_ahead() {
 }
 
 /// `edited`, with `plan.md` made read-only so saving it fails.
+#[cfg(unix)]
 fn locked(vault: &Vault) -> Session {
     use std::os::unix::fs::PermissionsExt as _;
     let session = edited(vault);
@@ -273,12 +274,14 @@ fn locked(vault: &Vault) -> Session {
     session
 }
 
+#[cfg(unix)]
 fn unlock(vault: &Vault) {
     use std::os::unix::fs::PermissionsExt as _;
     let file = vault.root().join("plan.md");
     fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_save_asks_before_leaving_and_trying_again_saves() {
     let (_folder, vault) = vault();
@@ -298,6 +301,7 @@ fn a_failed_save_asks_before_leaving_and_trying_again_saves() {
     assert_eq!(session.note(), Some(&path("other.md")));
 }
 
+#[cfg(unix)]
 #[test]
 fn letting_go_after_a_failed_save_goes_ahead_unsaved() {
     let (_folder, vault) = vault();
@@ -308,6 +312,7 @@ fn letting_go_after_a_failed_save_goes_ahead_unsaved() {
     assert_eq!(on_disk(&vault, "plan.md"), "plan");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_save_with_nothing_waiting_only_reports() {
     let (_folder, vault) = vault();
@@ -355,6 +360,7 @@ fn exiting_saves_edits_made_while_a_save_runs() {
     assert_eq!(on_disk(&vault, "plan.md"), "plan!x");
 }
 
+#[cfg(unix)]
 #[test]
 fn cancelling_keeps_editing_and_forgets_the_request() {
     let (_folder, vault) = vault();
@@ -1476,6 +1482,7 @@ fn autosave_saves_once_the_text_stood_still_for_a_tick() {
     assert!(!session.is_dirty());
 }
 
+#[cfg(unix)]
 #[test]
 fn autosave_tries_each_text_once() {
     let (_folder, vault) = vault();
@@ -1508,6 +1515,7 @@ fn autosave_starts_over_with_each_note() {
     assert!(session.autosave().is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn autosave_waits_while_a_question_shows() {
     let (_folder, vault) = vault();
@@ -1825,6 +1833,7 @@ fn a_tab_takes_in_what_another_program_changed_while_it_was_away() {
     assert_eq!(on_disk(&vault, "plan.md"), "plan, changed elsewhere!");
 }
 
+#[cfg(unix)]
 #[test]
 fn text_the_user_let_go_is_not_kept_for_its_tab() {
     let (_folder, vault) = vault();
@@ -1880,6 +1889,7 @@ fn the_tab_showing_gives_way_to_the_one_beside_it() {
     assert!(!session.is_dirty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_tab_whose_save_fails_stays_until_the_user_answers() {
     let (_folder, vault) = vault();

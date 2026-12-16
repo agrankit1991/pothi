@@ -41,6 +41,7 @@ fn the_vault_goes_beside_the_folder_under_the_first_free_name() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_to_a_folder_is_encrypted_as_the_folder_it_names() {
     let (home, notes) = notes();

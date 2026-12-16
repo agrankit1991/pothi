@@ -4,6 +4,7 @@
 //! private items.
 
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
 
@@ -241,6 +242,7 @@ fn a_vault_opens_on_a_folder_only() {
     assert!(matches!(file, VaultError::NotAFolder(_)), "{file}");
 }
 
+#[cfg(unix)]
 #[test]
 fn scanning_lists_folders_and_notes_and_leaves_out_the_rest() {
     let (outside, other) = vault();
@@ -306,6 +308,7 @@ fn images_are_listed_with_notes_and_other_files_are_left_out() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_image_is_read_whole_inside_the_vault_and_within_its_size() {
     let (outside, other) = vault();
@@ -351,6 +354,7 @@ fn an_image_is_read_whole_inside_the_vault_and_within_its_size() {
     assert!(matches!(too_large, VaultError::TooLarge(_)), "{too_large}");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unreadable_subfolder_is_left_out_with_its_contents() {
     let (_folder, vault) = vault();
@@ -376,6 +380,7 @@ fn a_vault_that_vanished_fails_to_scan() {
     assert!(matches!(vault.scan(), Err(VaultError::Io { .. })));
 }
 
+#[cfg(unix)]
 #[test]
 fn reading_returns_the_text_and_refuses_what_is_not_a_note_inside() {
     let (outside, other) = vault();
@@ -406,6 +411,7 @@ fn reading_returns_the_text_and_refuses_what_is_not_a_note_inside() {
     assert_eq!(escape.to_string(), "escape.md leads outside the vault");
 }
 
+#[cfg(unix)]
 #[test]
 fn writing_replaces_the_note_and_keeps_its_permissions() {
     let (_folder, vault) = vault();
@@ -434,6 +440,7 @@ fn writing_replaces_the_note_and_keeps_its_permissions() {
     assert_eq!(on_disk(&vault, "plan.md"), "newer");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_note_changed_or_deleted_on_disk_is_not_overwritten_unasked() {
     let (_folder, vault) = vault();
@@ -465,6 +472,7 @@ fn a_note_changed_or_deleted_on_disk_is_not_overwritten_unasked() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn writing_never_goes_through_a_link_or_out_of_the_vault() {
     let (outside, other) = vault();
@@ -503,6 +511,7 @@ fn writing_into_a_missing_folder_or_over_a_folder_fails() {
     assert_eq!(leftovers(&vault), Vec::<String>::new());
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unreadable_note_fails_the_change_check() {
     let (_folder, vault) = vault();
@@ -521,6 +530,7 @@ fn an_unreadable_note_fails_the_change_check() {
     assert_eq!(leftovers(&vault), Vec::<String>::new());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_note_in_a_folder_that_cannot_be_searched_reports_an_io_error() {
     let (_folder, vault) = vault();
@@ -538,6 +548,7 @@ fn a_note_in_a_folder_that_cannot_be_searched_reports_an_io_error() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_read_only_note_is_left_alone() {
     let (_folder, vault) = vault();
@@ -583,6 +594,7 @@ fn a_pipe_named_like_a_note_is_refused_rather_than_read_forever() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_vault_folder_replaced_by_a_link_is_not_written_through() {
     let (outside, _other) = vault();
@@ -635,6 +647,7 @@ fn locating_turns_a_file_inside_the_vault_into_its_vault_path() {
     assert_eq!(vault.locate(vault.root()), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_created_note_is_empty_private_and_never_replaces_anything() {
     let (outside, _other) = vault();
@@ -757,6 +770,7 @@ fn renaming_moves_a_note_or_folder_and_never_replaces_anything() {
     assert!(!vault.root().join("projects").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn renaming_refuses_a_folder_into_itself_a_missing_entry_and_the_outside() {
     let (outside, _other) = vault();
@@ -788,6 +802,7 @@ fn renaming_refuses_a_folder_into_itself_a_missing_entry_and_the_outside() {
     assert!(!outside.path().join("old.md").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn trashing_a_missing_entry_or_through_a_link_fails_before_the_trash() {
     let (outside, other) = vault();
@@ -881,6 +896,7 @@ fn trashing_moves_notes_and_folders_into_the_desktop_trash() {
     assert!(info.contains("plan.md\nDeletionDate="), "{info}");
 }
 
+#[cfg(unix)]
 #[test]
 fn creating_or_renaming_into_a_read_only_folder_reports_an_io_error() {
     let (_folder, vault) = vault();
@@ -904,6 +920,7 @@ fn creating_or_renaming_into_a_read_only_folder_reports_an_io_error() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_listed_still_takes_a_new_note() {
     let (_folder, vault) = vault();

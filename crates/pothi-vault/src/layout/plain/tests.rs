@@ -5,10 +5,13 @@
 
 use super::*;
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use tempfile::TempDir;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn entries_are_listed_under_their_own_names_with_what_they_are() {
     let folder = TempDir::new().unwrap();

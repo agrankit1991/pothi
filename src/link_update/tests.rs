@@ -5,6 +5,7 @@
 
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
@@ -92,6 +93,7 @@ fn linking_notes_are_rewritten_and_keep_their_old_text_as_a_version() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn notes_that_cant_be_fixed_or_written_are_missed() {
     let (folder, vault) = vault(&[
