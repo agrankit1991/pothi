@@ -34,7 +34,14 @@ rustix = { version = "1.1", default-features = false, features = ["fs", "rand", 
 # `urlencoding` to the build, and its Linux code was read before use
 # (2026-12-13: it moves the entry itself, never a link's target, and never
 # replaces anything in the trash).
-trash = { version = "5.4", default-features = false, features = ["freedesktop", "jiff"] }
+# On Windows the crate must be told how it starts COM on the thread that
+# calls it, or it refuses to build; `coinit_apartmentthreaded` is its own
+# default and names no crate. Not tried on a Windows machine (D109).
+trash = { version = "5.4", default-features = false, features = [
+    "freedesktop",
+    "jiff",
+    "coinit_apartmentthreaded",
+] }
 # Change notifications from the operating system (inotify on Linux), so the
 # tree and an open note follow edits made by other programs. CC0-1.0, from
 # the notify-rs organisation; already in the build through libcosmic's
