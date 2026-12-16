@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// The contract between Pothi and a plugin (D99). A plugin is a component
+/// of the world `plugin`: it reaches Pothi through the interfaces it
+/// imports, each of which stands for a permission the user grants, and
+/// Pothi reaches it through the functions it exports.
+package pothi:plugin@0.1.0;
+
+/// What a plugin reads of the vault. Importing it asks for the permission
+/// "reads your notes".
+interface notes {
+    /// A task that is not yet done.
+    record task {
+        /// The note it is in, as a path inside the vault (`work/plan.md`).
+        note: string,
+        /// Its line in the note, counted from 0.
+        line: u32,
+        /// What its line holds after the checkbox.
+        text: string,
+    }
+
+    /// Every task of the vault that is not yet done.
+    open-tasks: func() -> list<task>;
+
+    /// The text of one note. The error is a message for the plugin's
+    /// author, not for the user.
+    note-text: func(note: string) -> result<string, string>;
+}
+
+/// The one change a plugin makes to notes. Importing it asks for the
+/// permission "changes your notes".
+interface note-edits {
+    /// Asks Pothi to put `replacement` where `expected` stands on line
+    /// `line` (counted from 0) of `note`. Pothi takes the request only when
+    /// that line holds `expected` exactly once; neither text may hold a
+    /// line break, and `expected` may not be empty. Pothi makes the change
+    /// as it makes its own: in the editor when the note is open, and
+    /// otherwise on disk once the note's text is kept as a version. The
+    /// error is a message for the plugin's author.
+    replace-on-line: func(note: string, line: u32, expected: string,
+                          replacement: string) -> result<_, string>;
+}
+
+/// The data a plugin and Pothi hand each other.
+interface types {
+    /// A command the plugin offers; Pothi lists it in the command palette.
+    record command {
+        /// What `run` is called with. Never shown.
+        id: string,
+        /// The name the user reads.
+        name: string,
+    }
+
+    /// A line of a note Pothi can go to.
+    record place {
+        /// The note, as a path inside the vault.
+        note: string,
+        /// The line, counted from 0.
+        line: u32,
+    }
+
+    /// One row of the plugin's panel.
+    record row {
+        /// What `pressed` and `toggled` are called with. Never shown.
+        id: string,
+        /// The row's text.
+        text: string,
+        /// A smaller line under the text.
+        caption: option<string>,
+        /// A checkbox before the text, ticked or not; none without it.
+        checked: option<bool>,
+    }
+
+    /// What the plugin's section of the Context panel shows.
+    record panel {
+        /// The section's title.
+        title: string,
+        /// Its rows, top to bottom.
+        rows: list<row>,
+    }
+}
+
+/// A plugin. It imports only the interfaces it uses; Pothi shows the user
+/// what those stand for before the plugin first runs.
+world plugin {
+    import notes;
+    import note-edits;
+    use types.{command, panel, place};
+
+    /// The commands the plugin offers.
+    export commands: func() -> list<command>;
+
+    /// Runs the command with this id. The place answered, if any, is where
+    /// Pothi goes afterwards.
+    export run: func(command: string) -> option<place>;
+
+    /// What the plugin's panel shows; none when it has no panel.
+    export panel: func() -> option<panel>;
+
+    /// The row with this id was pressed. The place answered, if any, is
+    /// where Pothi goes.
+    export pressed: func(row: string) -> option<place>;
+
+    /// The checkbox of the row with this id was pressed.
+    export toggled: func(row: string);
+}

@@ -17,6 +17,12 @@ desktop-dst := base-dir / 'share' / 'applications' / (appid + '.desktop')
 metainfo-dst := base-dir / 'share' / 'metainfo' / (appid + '.metainfo.xml')
 icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / (appid + '.svg')
 
+# The plugin the plugin host's tests load: where it is built and where its
+# built files are kept.
+fixture-built := target-dir / 'plugin-fixtures'
+fixture-build := '--manifest-path crates/pothi-plugins/fixture-plugin/Cargo.toml --release --locked --target-dir ' + fixture-built
+fixtures := 'crates/pothi-plugins/tests/fixtures'
+
 # Lists the recipes.
 default:
     @just --list
@@ -53,6 +59,18 @@ test:
 # floors are written to Cargo.toml; commit them with the change.
 coverage:
     cargo run --package xtask --locked --quiet -- coverage
+
+# Rebuilds the plugins the plugin host's tests load, from
+# crates/pothi-plugins/fixture-plugin into crates/pothi-plugins/tests/fixtures.
+# Run it after changing that crate or wit/plugin.wit, and commit what it
+# writes. Needs Rust's wasm32 targets and wasm-tools.
+plugin-fixtures:
+    cargo build {{ fixture-build }} --target wasm32-unknown-unknown --features edits
+    wasm-tools component new {{ fixture-built / 'wasm32-unknown-unknown/release/fixture_plugin.wasm' }} -o {{ fixtures / 'changes-notes.wasm' }}
+    cargo build {{ fixture-build }} --target wasm32-unknown-unknown
+    wasm-tools component new {{ fixture-built / 'wasm32-unknown-unknown/release/fixture_plugin.wasm' }} -o {{ fixtures / 'reads-notes.wasm' }}
+    cargo build {{ fixture-build }} --target wasm32-wasip2
+    cp {{ fixture-built / 'wasm32-wasip2/release/fixture_plugin.wasm' }} {{ fixtures / 'built-for-wasi.wasm' }}
 
 # Turns on the pre-push hook that runs `just check` (D15), once per clone.
 install-hooks:

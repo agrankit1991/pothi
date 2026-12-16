@@ -1,0 +1,27 @@
+[package]
+name = "pothi-plugins"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pothi's plugins: WebAssembly components run in a sandbox that gives them only what the user granted"
+repository = "https://github.com/agrankit1991/pothi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# A note a plugin names is a `VaultPath`, checked as every path is.
+pothi-vault = { workspace = true }
+# Runs plugins (D92, D99): the WebAssembly runtime of the Bytecode
+# Alliance, with the component model, so one WIT file (`wit/plugin.wit`) is
+# the contract. Apache-2.0 WITH LLVM-exception. Default features are off:
+# no WASI, no async, no cache on disk, no text format; `cranelift` compiles
+# a plugin when it is loaded. Checked 2026-12-16 against deny.toml: 54
+# crates new to Pothi, every license already allowed, no advisory.
+wasmtime = { version = "51.0.1", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "component-model",
+    "std",
+] }

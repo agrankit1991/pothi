@@ -1,0 +1,30 @@
+[package]
+name = "fixture-plugin"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The plugin Pothi's plugin host is tested with: it lists tasks, ticks them, and misbehaves on request"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Ticking tasks, which imports the contract's `note-edits` interface. Off,
+# the built plugin asks only to read notes.
+edits = []
+
+[dependencies]
+# The plugin's side of `../wit/plugin.wit`. Built into the test fixtures
+# only, never into Pothi.
+wit-bindgen = "=0.64.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+
+# A workspace of its own: it is built for WebAssembly by `just
+# plugin-fixtures`, not with Pothi.
+[workspace]
