@@ -30,6 +30,27 @@ fn paths_that_could_leave_the_vault_are_refused() {
 }
 
 #[test]
+fn a_relative_disk_path_names_a_vault_path_part_by_part() {
+    let on_disk = Path::new("projects").join("pothi").join("plan.md");
+    assert_eq!(
+        VaultPath::from_disk(&on_disk),
+        Some(path("projects/pothi/plan.md"))
+    );
+    assert_eq!(
+        VaultPath::from_disk(&path("a/b.md").under(Path::new(""))),
+        Some(path("a/b.md"))
+    );
+    assert_eq!(
+        VaultPath::from_disk(Path::new("plan.md")),
+        Some(path("plan.md"))
+    );
+    // Nothing that could leave the vault, and nothing empty.
+    assert_eq!(VaultPath::from_disk(&Path::new("..").join("plan.md")), None);
+    assert_eq!(VaultPath::from_disk(Path::new("/plan.md")), None);
+    assert_eq!(VaultPath::from_disk(Path::new("")), None);
+}
+
+#[test]
 fn a_path_is_placed_under_a_folder_part_by_part() {
     let folder = Path::new("notes");
     assert_eq!(

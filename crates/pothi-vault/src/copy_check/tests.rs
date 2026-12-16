@@ -128,6 +128,8 @@ fn what_cannot_be_read_counts_as_differing() {
     assert_eq!(report.checked_folder(), None);
 }
 
+// Windows reads the `\\` in the name as a separator.
+#[cfg(unix)]
 #[test]
 fn a_name_no_vault_path_holds_is_passed_over() {
     let (_home, vault, folder) = vault_and_folder();
@@ -182,6 +184,9 @@ const TRASH_CHILD_FAILS: &str = "POTHI_TEST_TRASH_CHECKED_FAILS";
 /// The real trash, kept off the user's own: the test runs itself again as
 /// a child process whose `XDG_DATA_HOME` (where the trash crate puts the
 /// home trash) is a temporary folder on the same file system.
+// Only the freedesktop.org trash can be pointed at a temporary folder; on
+// other systems this would reach the real one.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_checked_folder_moves_to_the_desktop_trash_with_all_it_holds() {
     if let Some(folder) = std::env::var_os(TRASH_CHILD_FOLDER) {

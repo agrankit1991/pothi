@@ -68,7 +68,8 @@ fn other_keys_and_shortcuts_are_the_editors() {
     assert_eq!(
         state.press(
             &keyboard::Key::Named(Named::Enter),
-            keyboard::Modifiers::CTRL,
+            // Ctrl, or Cmd on macOS.
+            keyboard::Modifiers::COMMAND,
             3
         ),
         Reaction::Ignored

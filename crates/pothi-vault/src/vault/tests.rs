@@ -567,6 +567,7 @@ fn a_read_only_note_is_left_alone() {
     assert_eq!(leftovers(&vault), Vec::<String>::new());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_pipe_named_like_a_note_is_refused_rather_than_read_forever() {
     let (_folder, vault) = vault();
@@ -828,6 +829,9 @@ const TRASH_CHILD_FAILS: &str = "POTHI_TEST_TRASH_FAILS";
 /// The real trash, kept off the user's own: the test runs itself again as a
 /// child process whose `XDG_DATA_HOME` (where the trash crate puts the
 /// home trash) is a temporary folder on the same file system as the vault.
+// Only the freedesktop.org trash can be pointed at a temporary folder; on
+// other systems this would reach the real one.
+#[cfg(target_os = "linux")]
 #[test]
 fn trashing_moves_notes_and_folders_into_the_desktop_trash() {
     if let Some(folder) = std::env::var_os(TRASH_CHILD_VAULT) {

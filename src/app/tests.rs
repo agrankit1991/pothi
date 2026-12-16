@@ -288,7 +288,7 @@ fn a_note_that_is_missing_or_a_folder_that_will_not_open_is_reported() {
     // A pipe would block a load forever, so it is refused up front.
     let pipe = folder.path().join("pipe.md");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-    if made.is_ok_and(|status| status.success()) {
+    if cfg!(unix) && made.is_ok_and(|status| status.success()) {
         let pothi = start(Some(pipe));
         assert!(
             pothi
@@ -3688,7 +3688,7 @@ fn locking_saves_the_note_forgets_the_vault_and_asks_for_the_password_again() {
         .as_ref()
         .expect("the password is asked for");
     assert_eq!(form.purpose(), password_form::Purpose::Unlock);
-    assert_eq!(form.folder(), folder);
+    assert_eq!(form.folder(), fs::canonicalize(&folder).unwrap());
 
     // The edit was saved before the vault locked.
     let password = pothi_vault::Password::new("correct horse".to_owned());

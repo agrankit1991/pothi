@@ -5,7 +5,7 @@
 
 use crate::PathError;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The file extensions of the images Pothi lists and shows (D55), compared
 /// ignoring letter case: the formats its image decoder reads.
@@ -47,10 +47,26 @@ impl VaultPath {
         &self.0
     }
 
+    /// The vault path a relative path on disk names, read part by part, so
+    /// it is the same path whichever separator the system writes between
+    /// the parts; for a file found while walking a folder outside the
+    /// vault. `None` when a part is no plain name in UTF-8 (`..`, a drive,
+    /// bytes that are no text) or the whole is no vault path.
+    #[must_use]
+    pub fn from_disk(relative: &Path) -> Option<Self> {
+        let parts: Option<Vec<&str>> = relative
+            .components()
+            .map(|part| match part {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect();
+        Self::new(&parts?.join("/")).ok()
+    }
+
     /// Where a plain folder tree under `folder` holds this path, joined
-    /// part by part: a folder named the long way on Windows (`\\?\C:\...`)
-    /// takes no `/` for a separator. Nothing is resolved or checked on
-    /// disk.
+    /// part by part, so the place does not depend on how the system reads
+    /// a `/`. Nothing is resolved or checked on disk.
     #[must_use]
     pub fn under(&self, folder: &Path) -> PathBuf {
         self.0

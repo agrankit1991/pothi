@@ -1061,7 +1061,8 @@ fn on_the_carets_line_a_click_edits_and_a_ctrl_click_follows() {
         [Published::Edit(Action::MoveTo { .. })]
     ));
     assert_eq!(
-        click_with(&document, Point::new(20.0, row(0)), Modifiers::CTRL),
+        // Ctrl, or Cmd on macOS.
+        click_with(&document, Point::new(20.0, row(0)), Modifiers::COMMAND),
         [Published::Follow(Position::new(0, 0))]
     );
 }
@@ -1321,7 +1322,7 @@ fn the_pointer_is_a_hand_exactly_where_a_click_follows_a_link() {
         mouse::Interaction::Text
     );
     assert_eq!(
-        pointer_over(&document, on_carets_link, Modifiers::CTRL),
+        pointer_over(&document, on_carets_link, Modifiers::COMMAND),
         mouse::Interaction::Pointer
     );
     assert_eq!(

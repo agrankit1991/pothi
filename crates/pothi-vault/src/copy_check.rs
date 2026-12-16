@@ -138,11 +138,7 @@ impl CopyCheck {
             return false;
         };
         // A path the vault can't hold names nothing an import brought in.
-        let Some(path) = next
-            .from_folder
-            .to_str()
-            .and_then(|text| VaultPath::new(text).ok())
-        else {
+        let Some(path) = VaultPath::from_disk(&next.from_folder) else {
             return true;
         };
         if import::is_hidden(&path) {
