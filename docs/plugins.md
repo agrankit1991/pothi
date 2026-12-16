@@ -1,11 +1,11 @@
 # Pothi plugins: the host, proposed
 
 > **Context**
-> - **What this is:** a proposal for Pothi's plugin host: what a plugin is given, how it is kept in its box, the order to build it in, and the questions only the user can answer. Nothing of the host is built.
-> - **Why it exists:** the user asked on 2026-12-16 to "also work on plugins", starting with a todo list. The decisions already made are in `docs/decisions.md` (D7: plugins are WebAssembly and contribute UI as data; D92: they are called plugins, they run on wasmtime with the component model, and the todo list is the first plugin-style feature; D97: the todo list, built into Pothi from the four things a plugin will be given). What is left is design that grants code access to notes, which is not Claude's to settle alone.
+> - **What this is:** the design of Pothi's plugin host: what a plugin is given, how it is kept in its box, the order to build it in, and the five questions only the user could answer, with the answers. Nothing of the host is built.
+> - **Why it exists:** the user asked on 2026-12-16 to "also work on plugins", starting with a todo list. The decisions already made are in `docs/decisions.md` (D7: plugins are WebAssembly and contribute UI as data; D92: they are called plugins, they run on wasmtime with the component model, and the todo list is the first plugin-style feature; D97: the todo list, built into Pothi from the four things a plugin will be given). What was left was design that grants code access to notes, which was not Claude's to settle alone; the user settled it on 2026-12-16 (D99).
 > - **Environment** (checked 2026-12-16): Arch Linux, Rust 1.100.1 from Arch's `rust` package, no rustup. Installed Rust targets: `x86_64-unknown-linux-gnu` only. Arch offers `rust-wasm` 1:1.100.1-1 ("WebAssembly targets for Rust"), not installed. No `wasm-tools`, `cargo-component` or `wasmtime` command is installed.
 > - **How we got here:** Claude checked the runtime before adding it, as promised when the user chose it. The check was made in a scratch project outside the repository (`wasmtime = "=51.0.1"`, default features off, features `runtime`, `cranelift`, `component-model`, `std`), resolved with `cargo generate-lockfile` and run through Pothi's own `deny.toml`.
-> - **Status:** proposal. No dependency was added, no crate created, no interface file written into the tree. The interface sketch below was never compiled.
+> - **Status:** the design is settled by the user's answers of 2026-12-16 (D99, at the end of this file); the rest is Claude's proposal within them. No dependency was added, no crate created, no interface file written into the tree. The interface sketch below was never compiled. `rust-wasm` and `wasm-tools` were not installed when this was written.
 > - **Working notes:** to repeat the check, make an empty cargo project with the dependency line above, copy `deny.toml` into it and run `cargo deny check`. Building a plugin needs a WebAssembly target first (question 3).
 > - **Last updated:** 2026-12-16.
 
@@ -26,7 +26,8 @@
 - **Weight, with the minimal features above:** 117 packages, 54 of them new to Pothi (665 today). The new ones are wasmtime's own crates, the Cranelift compiler, and the WebAssembly and WIT readers (`wasmparser`, `wit-parser`, `wit-component` and the like).
 - **Pothi's policy passes unchanged:** `cargo deny check` in the scratch project reported `advisories ok, bans ok, licenses ok, sources ok`. Its licenses: MIT or Apache-2.0 for most, `Apache-2.0 WITH LLVM-exception` for 29, and one each of Zlib, BSD-3-Clause and Unicode-3.0 terms, all on the allowed list.
 - **Not measured:** how much longer a build takes and how much larger the binary gets. Cranelift is a compiler, so both will grow noticeably. To be measured when it is added.
-- **Not checked:** whether Arch's `rust-wasm` package holds the `wasm32-wasip2` target, which builds a component directly. Its file list was not read.
+- **Arch's `rust-wasm` holds the `wasm32-wasip2` target** (checked 2026-12-16 in the package's file list on archlinux.org), beside `wasm32-unknown-unknown`, `wasm32-wasip1`, `wasm32-wasip1-threads` and `wasm32v1-none`. It depends on `wasm-component-ld`, the linker that target uses. 94 MiB to download, 553 MiB installed.
+- **Not checked:** what a plugin built for `wasm32-wasip2` with Rust's standard library imports. If it imports WASI interfaces the host does not link, the plugin is built without the standard library for `wasm32-unknown-unknown` and made a component with `wasm-tools` (in Arch's `extra`, Apache-2.0). To be tried once a target is installed.
 
 ## What a plugin is given
 
@@ -83,21 +84,19 @@ world plugin {
 3. The todo list rebuilt as a component against that interface, with the built-in one removed once the two behave the same.
 4. A settings page that lists plugins, shows what each asks for, and turns each on or off.
 
-## Questions for the user
+## The questions, as the user answered them (2026-12-16, D99)
 
-These need answers before step 1, the first three most of all.
+1. **Where do plugins live?** Answered by the user on 2026-12-16: per user, outside any vault.
+   - **Per user, outside any vault (chosen):** `~/.local/share/pothi/plugins/`. A vault that comes from someone else can then never bring code with it. Trade-off: a vault synced to another machine does not bring its plugins along.
+   - Not taken: inside the vault, as Obsidian does (`.obsidian/plugins`): plugins travel with the vault. Trade-off: opening a downloaded vault would offer to run its code, which needs a strong "do you trust this vault" step, and an encrypted vault would hold plugin code beside its notes.
 
-1. **Where do plugins live?**
-   - **Per user, outside any vault (recommended):** `~/.local/share/pothi/plugins/`. A vault that comes from someone else can then never bring code with it. Trade-off: a vault synced to another machine does not bring its plugins along.
-   - Inside the vault, as Obsidian does (`.obsidian/plugins`): plugins travel with the vault. Trade-off: opening a downloaded vault would offer to run its code, which needs a strong "do you trust this vault" step, and an encrypted vault would hold plugin code beside its notes.
+2. **How does a plugin get its permissions?** Answered by the user on 2026-12-16: listed, and granted once.
+   - **Each plugin lists what it uses, and the user turns it on once after seeing the list (chosen):** "reads your notes", "changes your notes". Off by default. Trade-off: one more step before a plugin works.
+   - Not taken: ask again at every change to a note: safest and tiresome.
+   - Not taken: no permissions in the first version, since the box already keeps a plugin to notes: simplest, and a plugin that changes notes would then need no consent at all.
 
-2. **How does a plugin get its permissions?**
-   - **Each plugin lists what it uses, and the user turns it on once after seeing the list (recommended):** "reads your notes", "changes your notes". Off by default. Trade-off: one more step before a plugin works.
-   - Ask again at every change to a note: safest and tiresome.
-   - No permissions in the first version, since the box already keeps a plugin to notes: simplest, and a plugin that changes notes would then need no consent at all.
+3. **May I ask you to install the WebAssembly targets?** Answered by the user on 2026-12-16: yes, `rust-wasm` and `wasm-tools` both, with `sudo pacman -S rust-wasm wasm-tools` (Claude cannot run `sudo`). Without a target no plugin can be compiled on this machine, and step 3 cannot be done. Not taken: `rust-wasm` alone (a second request would follow if the direct build imports what the host does not link), and nothing for now (the host proven only against components written by hand).
 
-3. **May I ask you to install the WebAssembly targets?** `rust-wasm` from Arch's repository, with `sudo pacman -S rust-wasm` (Claude cannot run `sudo`). Without it no plugin can be compiled on this machine, and step 3 cannot be done. Whether it holds the `wasm32-wasip2` target is not checked; if it does not, a small tool (`wasm-tools`, MIT or Apache-2.0) is needed as well.
+4. **May a plugin change notes in the first version?** Answered by the user on 2026-12-16: yes, through the one checked call above and only with the permission of question 2, so the todo plugin can tick tasks. Not taken: a read-only first version, with ticking left to the built-in list.
 
-4. **May a plugin change notes in the first version?** The todo list ticks tasks, so the recommendation is yes, through the one checked call above and only with the permission of question 2. The other choice is a read-only first version, with ticking left to the built-in list.
-
-5. **Is "rows as data" enough for a plugin's panel in the first version?** Recommended: yes. Text, a caption, a checkbox and a press cover a todo list and a calendar's list of days; a month grid would need a second kind of panel later.
+5. **Is "rows as data" enough for a plugin's panel in the first version?** Answered by the user on 2026-12-16: yes, rows only. Text, a caption, a checkbox and a press cover a todo list and a calendar's list of days. Not taken: a grid of cells as a second kind of panel from the start (a month view; its shape would be a guess before any plugin exists to prove it). A month grid waits for that second kind.
