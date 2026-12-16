@@ -78,3 +78,14 @@ fn a_plugin_that_cannot_be_used_says_why() {
     let unread = Unusable::Unread(Unread::TooLarge).reason(&name("huge"));
     assert_eq!(unread, "its file could not be read.");
 }
+
+#[test]
+fn every_plugin_is_named_once_with_those_inside_pothi_first() {
+    let (_folder, installed) = folder();
+    let named = installed.names();
+    let named: Vec<&str> = named.iter().map(PluginName::as_str).collect();
+    assert_eq!(named, ["todo", "tasks", "text", "wasi"]);
+    assert_eq!(InstalledPlugins::new(None).names(), [name("todo")]);
+    assert_eq!(InstalledPlugins::new(None).folder(), None);
+    assert!(installed.folder().is_some());
+}

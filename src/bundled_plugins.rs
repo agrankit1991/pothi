@@ -22,5 +22,11 @@ pub(crate) fn component(name: &PluginName) -> Option<&'static [u8]> {
     found.map(|(_, component)| *component)
 }
 
+/// The names of the plugins that ship inside Pothi.
+pub(crate) fn names() -> Vec<PluginName> {
+    let names = BUNDLED.iter().filter_map(|(name, _)| PluginName::new(name));
+    names.collect()
+}
+
 #[cfg(test)]
 mod tests;

@@ -61,3 +61,30 @@ fn a_file_that_cannot_be_read_says_why() {
         Err(Unread::Failed(io::ErrorKind::PermissionDenied))
     );
 }
+
+#[test]
+fn the_folders_plugins_are_its_plain_wasm_files_with_a_plugins_name() {
+    let folder = tempfile::tempdir().unwrap();
+    for file in ["tasks.wasm", "clock.wasm", "Loud.wasm", "notes.txt", "wasm"] {
+        fs::write(folder.path().join(file), b"bytes").unwrap();
+    }
+    fs::create_dir(folder.path().join("folder.wasm")).unwrap();
+    std::os::unix::fs::symlink(
+        folder.path().join("tasks.wasm"),
+        folder.path().join("linked.wasm"),
+    )
+    .unwrap();
+    assert_eq!(names(folder.path()), [name("clock"), name("tasks")]);
+    assert_eq!(names(&folder.path().join("no such folder")), []);
+}
+
+#[test]
+fn a_folder_full_of_plugins_is_listed_up_to_a_bound() {
+    let folder = tempfile::tempdir().unwrap();
+    for number in 0..MAX_LISTED + 5 {
+        fs::write(folder.path().join(format!("p{number:03}.wasm")), b"").unwrap();
+    }
+    let listed = names(folder.path());
+    assert_eq!(listed.len(), MAX_LISTED);
+    assert_eq!(listed[0], name("p000"));
+}

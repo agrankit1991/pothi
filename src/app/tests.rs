@@ -7280,6 +7280,12 @@ fn tasks_plugin() -> PluginName {
 /// The vault of `with_tasks`, opened by a Pothi whose config file holds
 /// `config` and whose plugins folder holds the fixture as `tasks.wasm`.
 fn start_with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
+    start_with_plugins_at(config, None)
+}
+
+/// `start_with_plugins`, with `config_file` the file Pothi saves its
+/// settings into.
+fn start_with_plugins_at(config: &str, config_file: Option<&Path>) -> (TempDir, TempDir, Pothi) {
     let folder = notes();
     fs::write(
         folder.path().join("plan.md"),
@@ -7299,7 +7305,7 @@ fn start_with_plugins(config: &str) -> (TempDir, TempDir, Pothi) {
         config_problem: None,
         last_place: None,
         state_file: None,
-        config_file: None,
+        config_file: config_file.map(Path::to_path_buf),
         plugin_folder: Some(plugins.path().to_path_buf()),
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
@@ -7572,4 +7578,90 @@ fn the_todo_list_that_ships_inside_pothi_runs_once_turned_on() {
         fs::read_to_string(folder.path().join("projects/old.md")).unwrap(),
         "old\n\n- [x] tidy up\n"
     );
+}
+
+/// Presses `wanted` in the settings screen and sends what the press
+/// asks for; says whether it asked for anything.
+fn press_setting(pothi: &mut Pothi, wanted: &str) -> bool {
+    let mut ui = Simulator::with_size(
+        cosmic::iced::Settings::default(),
+        Size::new(600.0, 8000.0),
+        pothi.settings_view(),
+    );
+    let place = text_at(&mut ui, wanted).unwrap_or_else(|| panic!("{wanted} is shown"));
+    press_at(&mut ui, place.center());
+    let messages: Vec<Message> = ui.into_messages().collect();
+    let asked = !messages.is_empty();
+    for message in messages {
+        send(pothi, message);
+    }
+    asked
+}
+
+#[test]
+fn the_settings_screen_lists_plugins_and_turns_them_on_and_off() {
+    let home = TempDir::new().unwrap();
+    let file = home.path().join("config.toml");
+    let (_folder, plugins, mut pothi) = start_with_plugins_at("", Some(&file));
+    fs::write(plugins.path().join("text.wasm"), b"# A note").unwrap();
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    for shown in [
+        "Plugins",
+        "todo",
+        "Comes with Pothi. Reads your notes. Changes your notes.",
+        "tasks",
+        "From your plugins folder. Reads your notes. Changes your notes.",
+        "text",
+    ] {
+        assert!(settings_show(&pothi, shown), "{shown} is shown");
+    }
+    assert_eq!(pothi.plugins.names(), []);
+
+    // Turned on, a plugin is allowed what its row says and runs at once.
+    assert!(press_setting(&mut pothi, "todo"));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "[plugins.todo]\nallow = [\"read-notes\", \"change-notes\"]\n"
+    );
+    let todo = PluginName::new("todo").unwrap();
+    assert_eq!(pothi.plugins.names(), std::slice::from_ref(&todo));
+    assert!(press_setting(&mut pothi, "tasks"));
+    assert_eq!(pothi.plugins.names(), [tasks_plugin(), todo]);
+
+    // Turned off, it stops at once and its section leaves the file.
+    assert!(press_setting(&mut pothi, "todo"));
+    assert_eq!(pothi.plugins.names(), [tasks_plugin()]);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "\n[plugins.tasks]\nallow = [\"read-notes\", \"change-notes\"]\n"
+    );
+    // A file that is no plugin has no switch to press.
+    assert!(!press_setting(&mut pothi, "text"));
+    assert_eq!(pothi.session.error(), None);
+
+    // The list is read anew whenever the screen opens.
+    send(
+        &mut pothi,
+        Message::Window(WindowEvent::ShowSettings(false)),
+    );
+    assert_eq!(pothi.plugin_list, PluginList::default());
+    pothi.settings = Some(SettingsScreen::default());
+    assert!(settings_show(&pothi, "Reading the plugins..."));
+}
+
+#[test]
+fn a_plugin_setting_that_cannot_be_saved_leaves_the_plugins_as_they_run() {
+    // No config file to save into, and no plugins folder.
+    let folder = notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    send(&mut pothi, Message::Window(WindowEvent::ShowSettings(true)));
+    assert!(settings_show(
+        &pothi,
+        "Turning a plugin on allows what it asks for."
+    ));
+    let run = pothi.plugins.run();
+    assert!(press_setting(&mut pothi, "todo"));
+    assert_eq!(pothi.plugins.run(), run);
+    assert_eq!(pothi.plugins.names(), []);
+    assert!(pothi.settings.as_ref().unwrap().notice().is_some());
 }

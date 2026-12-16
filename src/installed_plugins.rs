@@ -9,7 +9,7 @@ use crate::plugin_folder::{self, Unread};
 use crate::plugin_name::PluginName;
 use pothi_plugins::{LoadError, Plugin, Sandbox};
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Why a plugin cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +51,24 @@ impl InstalledPlugins {
     /// The plugins inside Pothi and those of `folder`.
     pub(crate) fn new(folder: Option<PathBuf>) -> Self {
         Self { folder }
+    }
+
+    /// The user's plugins folder, if the platform has one.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// The name of every plugin there is, each once: those inside Pothi,
+    /// then those of the folder.
+    pub(crate) fn names(&self) -> Vec<PluginName> {
+        let mut names = bundled_plugins::names();
+        let in_folder = self.folder().map(plugin_folder::names);
+        for name in in_folder.unwrap_or_default() {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
     }
 
     /// The component of the plugin `name`. A plugin that ships inside

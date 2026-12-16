@@ -53,6 +53,7 @@ mod note_tabs;
 mod note_template;
 mod password_form;
 mod plugin_folder;
+mod plugin_list;
 mod plugin_name;
 mod plugin_notes;
 mod plugin_settings;

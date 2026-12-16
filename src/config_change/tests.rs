@@ -152,22 +152,89 @@ fn a_file_that_is_not_toml_is_left_to_the_user() {
 fn a_section_that_is_not_a_table_is_left_to_the_user() {
     assert_eq!(
         changed("editor = 3\n", &ConfigChange::TextSize(18)),
-        Err(ConfigChangeError::NotATable("editor"))
+        Err(ConfigChangeError::NotATable("editor".to_owned()))
     );
     assert_eq!(
         changed("keymap = \"x\"\n", &shortcuts("note.save", &["Ctrl+S"])),
-        Err(ConfigChangeError::NotATable("keymap"))
+        Err(ConfigChangeError::NotATable("keymap".to_owned()))
     );
     assert_eq!(
         changed("[keymap]\ncommands = 1\n", &shortcuts("note.save", &[])),
-        Err(ConfigChangeError::NotATable("commands"))
+        Err(ConfigChangeError::NotATable("commands".to_owned()))
     );
     assert_eq!(
         changed("[keymap]\ncommands = 1\n", &preset("note.save")),
-        Err(ConfigChangeError::NotATable("commands"))
+        Err(ConfigChangeError::NotATable("commands".to_owned()))
     );
     assert_eq!(
-        ConfigChangeError::NotATable("editor").to_string(),
+        ConfigChangeError::NotATable("editor".to_owned()).to_string(),
         "`editor` is not a table"
+    );
+}
+
+fn plugin_on(plugin: &str, allow: &[&str]) -> ConfigChange {
+    ConfigChange::PluginOn {
+        plugin: plugin.to_owned(),
+        allow: allow.iter().map(|&word| word.to_owned()).collect(),
+    }
+}
+
+fn plugin_off(plugin: &str) -> ConfigChange {
+    ConfigChange::PluginOff {
+        plugin: plugin.to_owned(),
+    }
+}
+
+#[test]
+fn a_plugin_turned_on_gets_its_section_with_what_it_may_do() {
+    let everything = ["read-notes", "change-notes"];
+    assert_eq!(
+        changed("", &plugin_on("todo", &everything)).unwrap(),
+        "[plugins.todo]\nallow = [\"read-notes\", \"change-notes\"]\n"
+    );
+    assert_eq!(
+        changed("", &plugin_on("clock", &[])).unwrap(),
+        "[plugins.clock]\nallow = []\n"
+    );
+    // A section that is there keeps its place and its comments.
+    let by_hand =
+        "# Mine\n[plugins.tasks]\nallow = [\"read-notes\"] # for now\n\n[editor]\ntext_size = 18\n";
+    assert_eq!(
+        changed(by_hand, &plugin_on("tasks", &everything)).unwrap(),
+        "# Mine\n[plugins.tasks]\nallow = [\"read-notes\", \"change-notes\"] # for now\n\n[editor]\ntext_size = 18\n"
+    );
+    let settings = read(&changed(by_hand, &plugin_on("todo", &["read-notes"])).unwrap());
+    let (granted, problems) = settings.plugins.granted();
+    assert_eq!(granted.len(), 2);
+    assert_eq!(problems, Vec::<String>::new());
+}
+
+#[test]
+fn a_plugin_turned_off_loses_its_section_and_nothing_else() {
+    let two = "[plugins.todo]\nallow = [\"read-notes\"]\n\n[plugins.tasks]\nallow = []\n";
+    assert_eq!(
+        changed(two, &plugin_off("todo")).unwrap(),
+        "\n[plugins.tasks]\nallow = []\n"
+    );
+    // A plugin that has no section is off already.
+    let other = "[editor]\ntext_size = 18\n";
+    assert_eq!(changed(other, &plugin_off("todo")).unwrap(), other);
+    assert_eq!(changed(two, &plugin_off("clock")).unwrap(), two);
+}
+
+#[test]
+fn plugin_settings_that_are_not_tables_are_left_to_the_user() {
+    let not_a_table = |name: &str| Err(ConfigChangeError::NotATable(name.to_owned()));
+    assert_eq!(
+        changed("plugins = 3\n", &plugin_on("todo", &[])),
+        not_a_table("plugins")
+    );
+    assert_eq!(
+        changed("plugins = 3\n", &plugin_off("todo")),
+        not_a_table("plugins")
+    );
+    assert_eq!(
+        changed("[plugins]\ntodo = 3\n", &plugin_on("todo", &[])),
+        not_a_table("todo")
     );
 }

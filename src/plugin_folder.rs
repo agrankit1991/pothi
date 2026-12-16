@@ -20,6 +20,29 @@ pub(crate) fn path() -> Option<PathBuf> {
     dirs::data_dir().map(|folder| folder.join("pothi").join("plugins"))
 }
 
+/// The most plugins listed from the folder. Each is compiled to learn
+/// what it asks for, so the bound keeps a folder full of files from
+/// holding the list up.
+pub(crate) const MAX_LISTED: usize = 64;
+
+/// The names of the plugins in `folder`, in order: its plain files named
+/// `<name>.wasm` where `<name>` is a plugin's name, at most
+/// [`MAX_LISTED`] of them. A link is not followed, and a folder that is
+/// missing or cannot be read holds none.
+pub(crate) fn names(folder: &Path) -> Vec<PluginName> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<PluginName> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| PluginName::new(entry.file_name().to_str()?.strip_suffix(".wasm")?))
+        .collect();
+    names.sort();
+    names.truncate(MAX_LISTED);
+    names
+}
+
 /// Why a plugin's file was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unread {

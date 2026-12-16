@@ -44,6 +44,7 @@ use crate::note_spot::{AwaitedSpot, NoteSpot, SpotInNote, Wait};
 use crate::note_status::NoteStatus;
 use crate::note_template::TemplateValues;
 use crate::password_form::{self, Field, PasswordForm, Submission};
+use crate::plugin_list::{self, ListedPlugin, PluginList};
 use crate::plugin_name::PluginName;
 use crate::plugin_notes::VaultView;
 use crate::press_sensor::press_sensor;
@@ -89,7 +90,7 @@ use pothi_editor::{
 use pothi_index::Index;
 use pothi_keymap::{Chord, Keymap};
 use pothi_markdown::WebAddress;
-use pothi_plugins::{LineEdit, Panel, Row as PanelRow};
+use pothi_plugins::{LineEdit, Panel, Row as PanelRow, Sandbox};
 use pothi_vault::{
     Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Export, ExportReport, Import,
     ImportReport, LeftOutReason, Stretching, Tree, Vault, VaultError, VaultPath,
@@ -367,6 +368,8 @@ pub(crate) struct Pothi {
     /// The plugins there are to turn on: those inside Pothi (D103) and
     /// those of the user's plugins folder (D99).
     installed: InstalledPlugins,
+    /// Those plugins as the settings screen lists them (D104).
+    plugin_list: PluginList,
     /// The plugins running for the open vault, with what each shows
     /// (D101).
     plugins: RunningPlugins,
@@ -618,6 +621,12 @@ pub(crate) enum PluginEvent {
     /// Fold a plugin's section of the Context panel away, or open it
     /// again.
     ToggleSection(PluginName),
+    /// The plugins there are to turn on were read for the settings
+    /// screen (D104).
+    Listed(Vec<ListedPlugin>),
+    /// Turn a plugin on, allowing what the settings screen shows it asks
+    /// for, or off.
+    Turn(PluginName, bool),
 }
 
 /// What the user did with the tabs over the note (D91). A press on a tab
@@ -928,6 +937,7 @@ impl cosmic::Application for Pothi {
             tags: TagList::default(),
             split: SplitView::default(),
             installed: InstalledPlugins::new(flags.plugin_folder),
+            plugin_list: PluginList::default(),
             plugins: RunningPlugins::default(),
             reveal: None,
             time_zone: TimeZone::system(),
@@ -2537,8 +2547,9 @@ impl Pothi {
     }
 
     /// The settings screen (D73): the note's text size, when an encrypted
-    /// vault left alone locks, and every command with its shortcuts. Each
-    /// change is saved into the config file as it is made.
+    /// vault left alone locks, the plugins (D104), and every command with
+    /// its shortcuts. Each change is saved into the config file as it is
+    /// made.
     fn settings_view(&self) -> Element<'_, Message> {
         let recording = self.settings.as_ref().and_then(SettingsScreen::recording);
         let size = self.config.editor.text_size().0;
@@ -2571,6 +2582,7 @@ impl Pothi {
                 .add(widget::settings::item(fl!("settings-lock-after"), lock))
                 .into(),
         ];
+        sections.push(self.plugin_settings());
         for group in shortcut_groups(&self.keymap, &self.config) {
             let section = group.rows.into_iter().fold(
                 widget::settings::section().title(group.title),
@@ -2850,7 +2862,7 @@ impl Pothi {
         )
     }
 
-    /// Follows what happened with the plugins (D101). A plugin that was
+    /// Follows what happened with the plugins (D101, D104). A plugin that was
     /// not started or that stopped is told to the user and logged by its
     /// name; a plugin's answer is followed to the place it names, and the
     /// edits it asked for are made. After a command that leads nowhere
@@ -2869,6 +2881,19 @@ impl Pothi {
             PluginEvent::ToggleSection(name) => {
                 self.plugins.toggle_section(name);
                 Task::none()
+            }
+            PluginEvent::Listed(listed) => {
+                self.plugin_list.read(listed);
+                Task::none()
+            }
+            PluginEvent::Turn(name, on) => {
+                let change = self.plugin_list.turned(&name, on);
+                if !change.is_some_and(|change| self.change_config(&change)) {
+                    return Task::none();
+                }
+                // The plugins run as the settings now say, at once.
+                self.plugins.forget();
+                Task::batch([self.start_plugins(), self.finish(None)])
             }
             PluginEvent::Answered(answer) => {
                 let name = answer.plugin.clone();
@@ -3189,6 +3214,10 @@ impl Pothi {
             WindowEvent::ShowSettings(shows) => {
                 self.settings = shows.then(SettingsScreen::default);
                 self.core.set_show_context(shows);
+                self.plugin_list = PluginList::default();
+                if shows {
+                    return self.list_plugins();
+                }
             }
         }
         Task::none()
@@ -3373,16 +3402,65 @@ impl Pothi {
     /// Makes `change` in the config file and takes the settings the file
     /// then holds into use (D73), telling the settings screen how it went.
     /// The file is a few lines and is written here, so two changes made
-    /// one after the other reach it in that order.
-    fn change_config(&mut self, change: &ConfigChange) {
+    /// one after the other reach it in that order. Says whether the
+    /// change was made.
+    fn change_config(&mut self, change: &ConfigChange) -> bool {
         let outcome = match &self.config_file {
             None => Err(SettingsNotice::NoFile),
             Some(file) => config_file::change(file, change).map_err(SettingsNotice::NotSaved),
         };
         let outcome = outcome.map(|config| self.apply_config(config));
+        let is_made = outcome.is_ok();
         if let Some(settings) = &mut self.settings {
             settings.changed(outcome);
         }
+        is_made
+    }
+
+    /// Reads the plugins there are to turn on for the settings screen
+    /// (D104), off the UI thread: each is compiled to learn what it asks
+    /// for. They arrive as [`PluginEvent::Listed`].
+    fn list_plugins(&mut self) -> Task<Message> {
+        let installed = self.installed.clone();
+        let turned_on = self.config.plugins.granted().0;
+        in_background(move || {
+            let sandbox = Sandbox::new(pothi_plugins::Limits::default());
+            let listed =
+                sandbox.map(|sandbox| plugin_list::listed(&sandbox, &installed, &turned_on));
+            Message::Plugin(PluginEvent::Listed(listed.unwrap_or_default()))
+        })
+    }
+
+    /// The settings screen's plugins (D104): each plugin there is to turn
+    /// on with where it comes from and what it asks for, and a switch
+    /// that turns it on, allowing just that, or off.
+    fn plugin_settings(&self) -> Element<'_, Message> {
+        let mut section = widget::settings::section().title(fl!("settings-plugins"));
+        let granted = self.config.plugins.granted().0;
+        match self.plugin_list.rows(&granted) {
+            None => section = section.add(text::body(fl!("settings-plugins-reading"))),
+            Some(rows) => {
+                for row in rows {
+                    let name = row.name.clone();
+                    let turn = move |on| Message::Plugin(PluginEvent::Turn(name.clone(), on));
+                    section = section.add(
+                        widget::settings::item::builder(row.name.to_string())
+                            .description(row.description)
+                            .toggler_maybe(row.is_on, row.can_turn.then_some(turn)),
+                    );
+                }
+            }
+        }
+        let trust = match self.installed.folder() {
+            Some(folder) => {
+                fl!(
+                    "settings-plugins-folder",
+                    folder = folder.display().to_string()
+                )
+            }
+            None => fl!("settings-plugins-no-folder"),
+        };
+        section.add(text::caption(trust)).into()
     }
 
     /// Takes in something done in the settings screen, and makes the
@@ -3395,7 +3473,7 @@ impl Pothi {
             .as_mut()
             .and_then(|settings| settings.follow(event, minutes));
         if let Some(change) = change {
-            self.change_config(&change);
+            let _ = self.change_config(&change);
         }
         self.finish(None)
     }

@@ -28,6 +28,20 @@ pub(crate) enum ConfigChange {
         /// The command's id.
         command: String,
     },
+    /// The plugin's section, `[plugins.<plugin>]`, with `allow` holding
+    /// these permissions: the plugin is turned on and may do what they
+    /// name (D104).
+    PluginOn {
+        /// The plugin's name.
+        plugin: String,
+        /// The permissions, as the config file spells them.
+        allow: Vec<String>,
+    },
+    /// The plugin's section removed: the plugin is turned off.
+    PluginOff {
+        /// The plugin's name.
+        plugin: String,
+    },
 }
 
 /// Why a change could not be made in the config file's text.
@@ -37,7 +51,7 @@ pub(crate) enum ConfigChangeError {
     Syntax(String),
     /// A section the change lives in holds something other than a table,
     /// such as `keymap = 3`.
-    NotATable(&'static str),
+    NotATable(String),
 }
 
 impl std::fmt::Display for ConfigChangeError {
@@ -88,6 +102,16 @@ pub(crate) fn changed(text: &str, change: &ConfigChange) -> Result<String, Confi
                 commands.remove(command);
             }
         }
+        ConfigChange::PluginOn { plugin, allow } => {
+            let allow: Array = allow.iter().map(String::as_str).collect();
+            let plugins = section(root, "plugins")?;
+            set(section(plugins, plugin)?, "allow", allow.into());
+        }
+        ConfigChange::PluginOff { plugin } => {
+            if let Some(plugins) = existing(root, "plugins")? {
+                plugins.remove(plugin);
+            }
+        }
     }
     Ok(document.to_string())
 }
@@ -113,27 +137,27 @@ fn set(table: &mut dyn TableLike, key: &str, mut new: Value) {
 /// `[keymap.commands]` comes without an empty `[keymap]` above it.
 fn section<'a>(
     parent: &'a mut dyn TableLike,
-    name: &'static str,
+    name: &str,
 ) -> Result<&'a mut dyn TableLike, ConfigChangeError> {
     if !parent.contains_key(name) {
         let mut table = Table::new();
         table.set_implicit(true);
         parent.insert(name, Item::Table(table));
     }
-    existing(parent, name)?.ok_or(ConfigChangeError::NotATable(name))
+    existing(parent, name)?.ok_or_else(|| ConfigChangeError::NotATable(name.to_owned()))
 }
 
 /// The table `name` in `parent`, if `parent` has that key.
 fn existing<'a>(
     parent: &'a mut dyn TableLike,
-    name: &'static str,
+    name: &str,
 ) -> Result<Option<&'a mut dyn TableLike>, ConfigChangeError> {
     match parent.get_mut(name) {
         None => Ok(None),
         Some(item) => item
             .as_table_like_mut()
             .map(Some)
-            .ok_or(ConfigChangeError::NotATable(name)),
+            .ok_or_else(|| ConfigChangeError::NotATable(name.to_owned())),
     }
 }
 

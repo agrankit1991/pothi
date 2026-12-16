@@ -1,7 +1,7 @@
 # Pothi plugins: the host, proposed
 
 > **Context**
-> - **What this is:** the design of Pothi's plugin host: what a plugin is given, how it is kept in its box, the order to build it in, and the five questions only the user could answer, with the answers. Two of its four steps are built: the crate `pothi-plugins` (D100) and the app running plugins the user turned on (D101). The third is under way: the todo list as a plugin inside Pothi (D103).
+> - **What this is:** the design of Pothi's plugin host: what a plugin is given, how it is kept in its box, the order to build it in, and the five questions only the user could answer, with the answers. Two of its four steps are built: the crate `pothi-plugins` (D100) and the app running plugins the user turned on (D101). The third is under way: the todo list as a plugin inside Pothi (D103), with the built-in list still to be removed. The fourth is built: the settings screen lists plugins and turns them on and off (D104).
 > - **Why it exists:** the user asked on 2026-12-16 to "also work on plugins", starting with a todo list. The decisions already made are in `docs/decisions.md` (D7: plugins are WebAssembly and contribute UI as data; D92: they are called plugins, they run on wasmtime with the component model, and the todo list is the first plugin-style feature; D97: the todo list, built into Pothi from the four things a plugin will be given). What was left was design that grants code access to notes, which was not Claude's to settle alone; the user settled it on 2026-12-16 (D99).
 > - **Environment** (checked 2026-12-16): Arch Linux, Rust 1.100.1 from Arch's `rust` package, no rustup. The user installed Arch's `rust-wasm` 1:1.100.1-1 (the `wasm32-*` targets, `wasm32-unknown-unknown` and `wasm32-wasip2` among them) and `wasm-tools` 1.263.0 that day. No `cargo-component` or `wasmtime` command is installed, and none is needed.
 > - **How we got here:** Claude checked the runtime before adding it, as promised when the user chose it. The check was made in a scratch project outside the repository (`wasmtime = "=51.0.1"`, default features off, features `runtime`, `cranelift`, `component-model`, `std`), resolved with `cargo generate-lockfile` and run through Pothi's own `deny.toml`. Once the user had answered the five questions and installed the targets, a probe plugin was built two ways to learn what a plugin imports (below): the plain `wasm32-wasip2` build was the first idea and failed the purpose, since it imports 14 WASI interfaces the host does not offer.
@@ -71,20 +71,22 @@ Three things differ from the first sketch, each for a reason found while buildin
 1. **Built 2026-12-16 (D100).** A crate `pothi-plugins` with the interface file, the host that loads one component and links what was granted, and the limits. Tests load components kept in the repository as built files (`crates/pothi-plugins/tests/fixtures/`, built from `fixture-plugin` beside them).
 2. **Built 2026-12-16 (D101).** Plugin commands in the palette and a plugin's section in the Context panel, drawn from its rows; a plugin is turned on by a section of the config file until step 4.
 3. **Under way 2026-12-16 (D103).** The todo list rebuilt as a component against that interface (`plugins/todo`, shipped inside Pothi and off until turned on, the user's answer of that day), with the built-in one removed once the two behave the same. Built: the plugin, bundled. Not yet: the built-in one's removal.
-4. A settings page that lists plugins, shows what each asks for, and turns each on or off.
+4. **Built 2026-12-16 (D104).** A settings page that lists plugins, shows what each asks for, and turns each on or off.
 
-## Turning a plugin on (until the settings page exists)
+## Turning a plugin on
+
+The todo list ships inside Pothi: open the settings screen (`Ctrl+,`), find it under Plugins and press its switch. A plugin of your own takes these steps:
 
 1. Build the plugin for `wasm32-unknown-unknown` and make it a component: `wasm-tools component new plugin.wasm -o tasks.wasm`.
 2. Put the file in `~/.local/share/pothi/plugins/` under a name of lowercase letters, digits and hyphens: `tasks.wasm`.
-3. Name it in `~/.config/pothi/config.toml` with what it may do:
+3. Open the settings screen and press the plugin's switch, having read what its row says it asks for. The switch writes the plugin's section into `~/.config/pothi/config.toml`, which can also be written by hand:
 
    ```toml
    [plugins.tasks]
    allow = ["read-notes", "change-notes"]
    ```
 
-4. Open a vault. A plugin that asks for more than `allow` grants is not started, and Pothi says which permission is missing.
+4. The plugin runs for the open vault at once when switched on in the settings screen; a section written by hand takes effect at the next vault opened. A plugin that asks for more than `allow` grants is not started, and Pothi says which permission is missing.
 
 The test plugin of the host's tests can be tried this way: `crates/pothi-plugins/tests/fixtures/changes-notes.wasm` lists the vault's open tasks and ticks them (its panel's title is a counter in brackets, since it is a test plugin).
 

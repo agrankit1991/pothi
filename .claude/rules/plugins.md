@@ -10,7 +10,7 @@ paths:
 > - **What this is:** the rules for `crates/pothi-plugins`, which runs code from others as WebAssembly components and keeps each one to what the user granted it. Loads when a file in that crate is read or edited.
 > - **Why:** a plugin is untrusted code beside the user's notes. The user settled where plugins live, how they are permitted and what the first contract holds (D99); this crate is where those answers are enforced (D100), so its invariants are security rules.
 > - **Environment:** wasmtime 51.0.1, default features off (`runtime`, `cranelift`, `component-model`, `std`). Plugins and the test fixtures need Rust's `wasm32-unknown-unknown` target and `wasm-tools` to build (Arch: `rust-wasm`, `wasm-tools`); building and testing Pothi needs neither.
-> - **Status:** the crate is built and tested (D100), and the app runs plugins through it (D101: `src/running_plugins.rs`, `src/plugin_notes.rs`). The todo list is a plugin inside Pothi (D103: `plugins/todo`, `src/bundled_plugins.rs`). Not built: the settings page, and the built-in todo list's removal (`docs/plugins.md`, steps 3 and 4).
+> - **Status:** the crate is built and tested (D100), and the app runs plugins through it (D101: `src/running_plugins.rs`, `src/plugin_notes.rs`). The todo list is a plugin inside Pothi (D103: `plugins/todo`, `src/bundled_plugins.rs`). The settings screen lists plugins and turns them on and off (D104: `src/plugin_list.rs`). Not built: the built-in todo list's removal (`docs/plugins.md`, step 3).
 > - **Last updated:** 2026-12-16.
 
 ## The contract
