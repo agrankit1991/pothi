@@ -5,7 +5,7 @@
 
 use crate::PathError;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The file extensions of the images Pothi lists and shows (D55), compared
 /// ignoring letter case: the formats its image decoder reads.
@@ -45,6 +45,17 @@ impl VaultPath {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Where a plain folder tree under `folder` holds this path, joined
+    /// part by part: a folder named the long way on Windows (`\\?\C:\...`)
+    /// takes no `/` for a separator. Nothing is resolved or checked on
+    /// disk.
+    #[must_use]
+    pub fn under(&self, folder: &Path) -> PathBuf {
+        self.0
+            .split('/')
+            .fold(folder.to_path_buf(), |place, part| place.join(part))
     }
 
     /// The last component: the file or folder name.

@@ -108,7 +108,7 @@ jobs:
       - name: Build, as far as it goes
         run: cargo build --workspace --locked --all-targets --keep-going
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   advisories:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

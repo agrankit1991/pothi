@@ -1,0 +1,4 @@
+# Every text file is checked out with LF line ends on every system: the
+# welcome note and the test fixtures are built into Pothi as they are on
+# disk, and a checkout with CRLF on Windows would change them.
+* text=auto eol=lf

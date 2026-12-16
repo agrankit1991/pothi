@@ -1714,7 +1714,7 @@ impl Pothi {
         }
         let note = place
             .note
-            .map(|note| place.vault.join(note.as_str()))
+            .map(|note| note.under(&place.vault))
             .filter(|path| path.is_file());
         self.tabs_to_restore = Some((place.vault.clone(), place.tabs));
         self.open_vault_at(place.vault, note)

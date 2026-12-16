@@ -462,10 +462,7 @@ fn the_editor_and_a_failure_show_in_the_window() {
     let missing = folder.path().join("missing.md");
     let pothi = start(Some(missing.clone()));
     let mut ui = simulator(pothi.view());
-    let shown = format!(
-        "{}: No such file or directory (os error 2)",
-        missing.display()
-    );
+    let shown = format!("{}: {}", missing.display(), no_such_file());
     assert!(ui.find(shown.as_str()).is_ok());
     ui.click(Point::new(400.0, 300.0)).ok();
     ui.typewrite("a");
@@ -2590,9 +2587,22 @@ fn every_press_and_touch_is_reported_and_nothing_else() {
 }
 
 /// The place of `note` (if any) in the vault in `folder`.
+/// How this system words a file that is not there.
+fn no_such_file() -> String {
+    std::io::Error::from_raw_os_error(2).to_string()
+}
+
+/// A path outside any vault as this system shows it, from one written with
+/// `/` between its parts.
+fn shown_path(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 fn place_in(folder: &Path, note: Option<&str>) -> LastPlace {
     LastPlace {
-        vault: folder.to_path_buf(),
+        // As the state file holds it: with links resolved, which is also
+        // the long name of a folder Windows or macOS names in two ways.
+        vault: fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()),
         note: note.map(|note| VaultPath::new(note).unwrap()),
         tabs: Vec::new(),
     }
@@ -2647,8 +2657,9 @@ fn a_gone_note_leaves_the_vault_open_without_a_word() {
 #[test]
 fn a_gone_vault_is_reported_and_the_welcome_note_stays() {
     let folder = notes();
+    let gone = no_such_file();
     for (vault, reason) in [
-        (folder.path().join("unplugged"), "No such file or directory"),
+        (folder.path().join("unplugged"), gone.as_str()),
         (folder.path().join("plan.md"), "is not a folder"),
     ] {
         let place = place_in(&vault, None);
@@ -4020,7 +4031,7 @@ fn an_import_brings_files_and_a_folder_in_and_reports_what_it_did() {
         &pothi,
         &fl!(
             "import-left-out-line",
-            name = "album/paper.pdf",
+            name = shown_path("album/paper.pdf"),
             reason = fl!("import-reason-unsupported")
         )
     ));
@@ -4090,7 +4101,7 @@ fn files_whose_names_are_taken_are_asked_about_at_the_end_and_kept_beside_or_lef
         &pothi,
         &fl!(
             "import-left-out-line",
-            name = "projects/old.md",
+            name = shown_path("projects/old.md"),
             reason = fl!("import-reason-clash")
         )
     ));
@@ -4347,7 +4358,7 @@ fn a_report_names_some_of_what_was_left_out_and_counts_the_rest() {
         &pothi,
         &fl!(
             "import-left-out-line",
-            name = "album/0.pdf",
+            name = shown_path("album/0.pdf"),
             reason = unsupported
         )
     ));

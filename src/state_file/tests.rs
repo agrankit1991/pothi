@@ -161,7 +161,11 @@ fn an_encrypted_vaults_notes_are_never_remembered() {
     let password = Password::new("correct horse".to_owned());
     let (sealed, _) = Vault::create_encrypted(&folder, &password, Stretching::Minimal).unwrap();
     let kept = LastPlace::of(&sealed, Some(&note), &tabs);
-    assert_eq!(kept.vault, folder, "the folder the user opened");
+    assert_eq!(
+        kept.vault,
+        std::fs::canonicalize(&folder).unwrap(),
+        "the folder the user opened"
+    );
     assert_eq!(kept.note, None);
     assert_eq!(kept.tabs.len(), 0);
 }

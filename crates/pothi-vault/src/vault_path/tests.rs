@@ -30,6 +30,16 @@ fn paths_that_could_leave_the_vault_are_refused() {
 }
 
 #[test]
+fn a_path_is_placed_under_a_folder_part_by_part() {
+    let folder = Path::new("notes");
+    assert_eq!(
+        path("projects/pothi/plan.md").under(folder),
+        folder.join("projects").join("pothi").join("plan.md")
+    );
+    assert_eq!(path("plan.md").under(folder), folder.join("plan.md"));
+}
+
+#[test]
 fn a_path_knows_its_name_parent_depth_and_kind() {
     let note = path("projects/2026/Plan.MD");
     assert_eq!(note.as_str(), "projects/2026/Plan.MD");
