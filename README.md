@@ -2,9 +2,9 @@
 
 Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: it keeps notes as plain markdown files and shows them as you write. Formatting appears in place, and the markup comes back only on the line you are editing. It is written in Rust on [libcosmic](https://github.com/pop-os/libcosmic).
 
-![A note in Pothi's editor: a heading, links, a task list, a table, a callout and a code block, drawn in place](docs/images/live-preview.png)
+![Pothi's window: the file tree, four notes in tabs, a note with a heading, links, a task list and a table drawn in place, and the Context panel with the note's outline and backlinks](docs/images/overview.png)
 
-*The editor, drawn by the test suite. The caret is on the first line, so that line shows its `#`.*
+*Pothi on a made-up vault: the file tree, tabs, a note drawn as it is written, and the Context panel with the note's outline and backlinks. More pictures are [further down](#screenshots).*
 
 **Status: early, and not released.** There are no packages; Pothi is built from source. It is developed and tried on Arch Linux under Wayland, and other systems are untried. Many features are covered by automated tests but have not yet been used day to day by anyone, and the encryption has had no independent audit. Keep a backup of notes you care about.
 
@@ -52,6 +52,20 @@ Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: 
 ### Not built yet
 
 Sync, a mobile app, a graph view, math, and translations other than English.
+
+## Screenshots
+
+Every picture shows a made-up vault.
+
+| | |
+|---|---|
+| ![The quick switcher listing the notes that match two typed letters](docs/images/quick-switcher.png)<br>**Find a note** by a few letters of its name (`Ctrl+O`). | ![The command palette listing the commands that match a typed word](docs/images/command-palette.png)<br>**The command palette** finds every command by its name (`Ctrl+Shift+P`). |
+| ![The vault search: matching lines from five notes, a preview of the chosen one, and fields that narrow the search by note name and tag](docs/images/vault-search.png)<br>**Find in vault**, with a preview of the match, filters by note name and tag, and regular expressions (`Ctrl+Shift+F`). | ![Two notes side by side](docs/images/split-view.png)<br>**Split view**: a second note beside the open one (`Ctrl+Alt+B`). |
+| ![The View menu with its group of four orders for the file tree](docs/images/sort-menu.png)<br>**Sort files** by name or by when they last changed. | ![The Context panel showing the vault's tags and the open tasks of three notes](docs/images/tasks-plugin.png)<br>**Tags and the Tasks plugin** in the Context panel: the vault's open tasks, ticked from the list. |
+
+![A note in Pothi's editor: a heading, links, a task list, a table, a callout and a code block, drawn in place](docs/images/live-preview.png)
+
+*The editor, drawn by the test suite. The caret is on the first line, so that line shows its `#`.*
 
 ## Install
 
