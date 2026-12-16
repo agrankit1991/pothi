@@ -15,6 +15,7 @@ use crate::config_change::ConfigChange;
 use crate::config_file::{self, Config};
 use crate::context_sections::{ContextSection, ContextSections};
 use crate::copied_secret::{self, CopiedSecret};
+use crate::desktop;
 use crate::destination::{Destination, destination, heading_spot, without_md};
 use crate::drag_label::drag_label;
 use crate::editor_menu;
@@ -65,7 +66,6 @@ use crate::vault_replace::{ReplaceStage, Replaced, VaultReplace};
 use crate::vault_search::{self, FoundLine, VaultSearch, VaultTally};
 use crate::version_history::{HistoryOutcome, HistoryWork, OpenedVersion, Reading, VersionHistory};
 use crate::version_time::{VersionDay, VersionTime};
-use ashpd::desktop::open_uri::{OpenDirectoryRequest, OpenFileRequest};
 use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_theme::palette::WithAlpha;
@@ -4637,8 +4637,8 @@ impl Pothi {
     }
 }
 
-/// Asks the desktop portal for a folder, in a chooser titled `title`; the
-/// answer arrives as the message `chosen` makes of it, `None` when the user
+/// Asks the desktop's chooser for a folder, titled `title`; the answer
+/// arrives as the message `chosen` makes of it, `None` when the user
 /// cancelled. Pothi's memory is open to the portal for as long as the
 /// chooser shows (`private_memory`).
 fn choose_folder(title: String, chosen: fn(Option<PathBuf>) -> Message) -> Task<Message> {
@@ -4656,10 +4656,11 @@ enum Wanted {
     Files,
 }
 
-/// Asks the desktop's chooser, titled `title`, for what is `wanted`;
-/// `chosen` makes the message from the paths picked, none when the user
-/// chose nothing. Pothi's memory is open to the portal for as long as the
-/// chooser shows (`private_memory`).
+/// Asks the desktop's chooser, titled `title`, for what is `wanted`: the
+/// desktop portal's on Linux, the system's own dialog on Windows and macOS
+/// (D109). `chosen` makes the message from the paths picked, none when the
+/// user chose nothing. Pothi's memory is open to the portal for as long as
+/// the chooser shows (`private_memory`).
 fn choose(
     title: String,
     wanted: Wanted,
@@ -4770,24 +4771,14 @@ fn log_place_not_kept(error: &str) {
 }
 
 /// Asks the desktop to open `address`, a web page or a mail address a
-/// note links to, in the program it has for it (the `OpenURI` portal);
-/// the answer arrives as [`Message::DesktopAnswered`]. Nothing leaves the
-/// computer by Pothi's own doing: the browser or the mail program does
-/// the rest. The address goes into no log record, being a note's text.
+/// note links to, in the program it has for it (`desktop`); the answer
+/// arrives as [`Message::DesktopAnswered`]. Nothing leaves the computer by
+/// Pothi's own doing: the browser or the mail program does the rest. The
+/// address goes into no log record, being a note's text.
 fn open_address(address: &WebAddress) -> Task<Message> {
-    let uri = ashpd::Uri::parse(address.as_str());
+    let address = address.clone();
     cosmic::task::future(async move {
-        let opened = match uri {
-            Ok(uri) => {
-                let _portal = private_memory::open_for_portal();
-                OpenFileRequest::default()
-                    .send_uri(&uri)
-                    .await
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            }
-            Err(error) => Err(error.to_string()),
-        };
+        let opened = desktop::open_address(&address).await;
         Message::DesktopAnswered(
             opened.map_err(|reason| fl!("open-address-failed", reason = reason)),
         )
@@ -4795,25 +4786,14 @@ fn open_address(address: &WebAddress) -> Task<Message> {
 }
 
 /// Asks the desktop to show `path` selected in its folder, in the file
-/// manager (the `OpenURI` portal's `OpenDirectory`, which reveals and never
-/// runs it); the answer arrives as [`Message::DesktopAnswered`]. Only a
-/// plain note or folder is handed over, opened read-only for the handle
-/// the portal takes: a link could lead out of the vault, and opening a pipe
+/// manager, which reveals and never runs it (`desktop`); the answer
+/// arrives as [`Message::DesktopAnswered`]. Only a plain note or folder is
+/// handed over: a link could lead out of the vault, and opening a pipe
 /// would wait for a writer.
 fn show_in_folder(path: PathBuf) -> Task<Message> {
     cosmic::task::future(async move {
         let shown = match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() || meta.is_dir() => match std::fs::File::open(&path) {
-                Ok(file) => {
-                    let _portal = private_memory::open_for_portal();
-                    OpenDirectoryRequest::default()
-                        .send(&file)
-                        .await
-                        .map(drop)
-                        .map_err(|error| error.to_string())
-                }
-                Err(error) => Err(error.to_string()),
-            },
+            Ok(meta) if meta.is_file() || meta.is_dir() => desktop::show_in_folder(&path).await,
             Ok(_) => Err(fl!("not-a-note-or-folder")),
             Err(error) => Err(error.to_string()),
         };

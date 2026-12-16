@@ -17,6 +17,7 @@ mod config_change;
 mod config_file;
 mod context_sections;
 mod copied_secret;
+mod desktop;
 mod destination;
 mod diagnostic_log;
 mod drag_label;

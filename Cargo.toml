@@ -96,10 +96,6 @@ i18n-embed = { version = "0.16", features = [
 ] }
 i18n-embed-fl = "0.10"
 rust-embed = "8.8.0"
-# Shows a note or folder selected in the file manager through the desktop
-# portal (OpenURI's OpenDirectory). Already in the tree through libcosmic's
-# xdg-portal feature; this adds only its open_uri portal.
-ashpd = { version = "0.14", default-features = false, features = ["open_uri"] }
 # The diagnostic log (D41): records from Pothi and, bridged from the log
 # crate, from libcosmic, filtered by POTHI_LOG, to the terminal and a file.
 dirs = "7"
@@ -125,10 +121,14 @@ regex = "1.13"
 # Names when each version of a note was kept (D53) in the computer's time
 # zone. Already in the tree, with the system time zone, through libcosmic
 # and the trash crate.
+# `tzdb-bundle-platform` carries the time zones inside Pothi on Windows
+# alone, which has no zone files to read (D109); it adds jiff's own
+# jiff-tzdb crates there and nothing elsewhere.
 jiff = { version = "1.1", default-features = false, features = [
     "std",
     "tz-system",
     "tzdb-zoneinfo",
+    "tzdb-bundle-platform",
 ] }
 # Pothi's keymap (D43) and its config file (D44): which shortcut runs
 # which command, read from ~/.config/pothi/config.toml; and its state
@@ -154,10 +154,6 @@ tracing = "0.1"
 # into the diagnostic log (D41). Already in the tree through
 # tracing-subscriber.
 tracing-log = "0.2"
-# Closes Pothi's memory to other programs while it holds an encrypted
-# vault's secrets (D56): `prctl(PR_SET_DUMPABLE)`. Already in the build
-# through pothi-vault; the feature adds no crate.
-rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
 # Wipes a typed password and a shown recovery key from memory (D56).
 # Already in the tree through pothi-encryption.
 zeroize = "1.9"
@@ -181,9 +177,37 @@ workspace = true
 features = [
     # GPU rendering.
     "wgpu",
-    # Desktop portal dialogs, such as the folder picker.
-    "xdg-portal",
 ]
+
+# What each system has for Pothi's calls on the desktop (D109,
+# `src/desktop.rs`). Linux and the other free Unix systems have the
+# desktop portal.
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+# Desktop portal dialogs, such as the folder picker.
+libcosmic = { workspace = true, features = ["xdg-portal"] }
+# Opens a link, and shows a note or folder selected in the file manager,
+# through the desktop portal (OpenURI). Already in the tree through
+# libcosmic's xdg-portal feature; this adds only its open_uri portal.
+ashpd = { version = "0.14", default-features = false, features = ["open_uri"] }
+
+# Windows and macOS have their own file dialogs and their own way to open
+# a link or show a file. Not tried on either system.
+[target.'cfg(any(windows, target_vendor = "apple"))'.dependencies]
+# The system's own file dialogs, through the rfd crate libcosmic offers
+# for systems without the portal.
+libcosmic = { workspace = true, features = ["rfd"] }
+# Opens a link in the program the system has for it (`ShellExecuteW` on
+# Windows, `open` on macOS) and shows a file selected in Explorer or the
+# Finder, with no shell in between. MIT OR Apache-2.0; its Windows and
+# macOS code was read before use (2026-12-16). It brings normpath on
+# Windows and nothing on macOS.
+opener = { version = "0.9", default-features = false, features = ["reveal"] }
+
+# Closes Pothi's memory to other programs while it holds an encrypted
+# vault's secrets (D56): `prctl(PR_SET_DUMPABLE)`, which Linux alone has.
+# Already in the build through pothi-vault; the feature adds no crate.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
 
 # Stretching a vault's password (D56) is heavy on purpose: scrypt at 2^20.
 # Unoptimised that takes over half a minute per unlock (9 s at 2^18,

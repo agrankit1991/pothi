@@ -46,9 +46,10 @@ trash = { version = "5.4", default-features = false, features = [
 # the notify-rs organisation; already in the build through libcosmic's
 # cosmic-config, so it adds no crate. Its inotify loop was read before use
 # (2026-12-13): dropping the watcher shuts the loop down, and following
-# links is turned off in `Vault::watch`. Default features only add macOS
-# backends.
-notify = { version = "8.2", default-features = false }
+# links is turned off in `Vault::watch`. Its one default feature is
+# macOS's own file events, which it needs there to build a watcher at all
+# (D109); on Linux and Windows the feature adds nothing.
+notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 
 # A rename that refuses to replace an existing file (`renameat2` with
 # `RENAME_NOREPLACE` on Linux, `renamex_np` on macOS), so renaming or

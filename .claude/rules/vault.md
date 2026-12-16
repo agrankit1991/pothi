@@ -42,7 +42,7 @@ paths:
 
 ## Creating, renaming and trashing
 
-- **Never replace.** A file is created whole (`create_file`, which `create_note` uses): a synced temporary file takes the name through `persist_noclobber`, which refuses a taken name, so not even a dangling link is written through and a crash leaves the whole file or none. A folder is created with `create_dir`. `rename` uses `renameat2` with `RENAME_NOREPLACE`; a file system that refuses the flag (`EINVAL`) gets a check of the target just before an ordinary rename. Something already at the target is `Exists`.
+- **Never replace.** A file is created whole (`create_file`, which `create_note` uses): a synced temporary file takes the name through `persist_noclobber`, which refuses a taken name, so not even a dangling link is written through and a crash leaves the whole file or none. A folder is created with `create_dir`. `rename` uses `renameat2` with `RENAME_NOREPLACE`; a file system that refuses the flag (`EINVAL`) gets a check of the target just before an ordinary rename, and so does Windows, which has no such rename without `unsafe` (D112). Calls only one system has (that rename, modes, an open that follows no link, a file's inode) live in `operating_system.rs` and its file per system, nowhere else in the crate. Something already at the target is `Exists`.
 - **A folder never moves into itself** (`IntoItself`); the check compares resolved paths.
 - **Deleting is moving to the desktop's trash** (the `trash` crate, freedesktop.org Trash specification), so it can be undone. A trash failure is `Trash`; nothing ever falls back to deleting for good.
 - The entry itself is renamed or trashed, never what a link points to, and every folder involved is resolved and checked when used, as for writes.
