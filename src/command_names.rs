@@ -9,6 +9,7 @@ use crate::fl;
 use pothi_editor::{
     CellAlignment, ColumnChange, EditorCommand, Formatting, Markup, RowChange, TableChange,
 };
+use pothi_vault::TreeOrder;
 
 /// Every command with its name, the app's first: what the command
 /// palette lists and looks through (D93).
@@ -64,6 +65,10 @@ fn app(command: AppCommand) -> String {
         AppCommand::InsertTemplate => fl!("insert-template"),
         AppCommand::ToggleSplit => fl!("toggle-split"),
         AppCommand::FocusOtherPane => fl!("focus-other-pane"),
+        AppCommand::SortFileTree(TreeOrder::AToZ) => fl!("sort-files-a-to-z"),
+        AppCommand::SortFileTree(TreeOrder::ZToA) => fl!("sort-files-z-to-a"),
+        AppCommand::SortFileTree(TreeOrder::NewestFirst) => fl!("sort-files-newest-first"),
+        AppCommand::SortFileTree(TreeOrder::OldestFirst) => fl!("sort-files-oldest-first"),
     }
 }
 

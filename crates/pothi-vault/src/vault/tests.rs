@@ -61,6 +61,7 @@ impl Layout for Faulty {
                 name: "odd/name.md".to_owned(),
                 path: folder.join("odd"),
                 kind: fs::metadata(folder)?.file_type(),
+                modified: None,
             });
         }
         Ok(entries)
@@ -926,4 +927,48 @@ fn a_missing_note_is_told_apart_from_other_failures() {
     assert!(missing.is_err_and(|error| error.is_not_found()));
     let binary = vault.read(&VaultPath::new("plan.md").unwrap());
     assert!(binary.is_err_and(|error| !error.is_not_found()));
+}
+
+/// Sets when the file at `relative` in `vault` last changed, to `seconds`
+/// after the epoch.
+fn set_changed(vault: &Vault, relative: &str, seconds: u64) -> std::time::SystemTime {
+    let moment = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    fs::File::options()
+        .write(true)
+        .open(vault.root().join(relative))
+        .unwrap()
+        .set_modified(moment)
+        .unwrap();
+    moment
+}
+
+#[test]
+fn a_listing_tells_when_each_file_last_changed_and_no_folders_time() {
+    let (_folder, vault) = vault();
+    put(&vault, "plan.md", "");
+    put(&vault, "projects/chart.png", "");
+    let plan = set_changed(&vault, "plan.md", 1_000_000);
+    let chart = set_changed(&vault, "projects/chart.png", 2_000_000);
+    let tree = vault.scan().unwrap();
+    let modified: Vec<(&str, Option<std::time::SystemTime>)> = tree
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.modified))
+        .collect();
+    assert_eq!(
+        modified,
+        [
+            ("projects", None),
+            ("projects/chart.png", Some(chart)),
+            ("plan.md", Some(plan)),
+        ]
+    );
+    // The latest first puts the image's folder first all the same.
+    let newest = tree.in_order(crate::TreeOrder::NewestFirst);
+    let newest: Vec<&str> = newest
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(newest, ["projects", "projects/chart.png", "plan.md"]);
 }

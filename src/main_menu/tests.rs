@@ -19,6 +19,7 @@ const BARE: MenuState = MenuState {
     shows_context_panel: false,
     open_tabs: 0,
     is_split: false,
+    tree_order: TreeOrder::AToZ,
 };
 
 /// The app with an encrypted vault open and everything on offer.
@@ -34,6 +35,7 @@ const FULL: MenuState = MenuState {
     shows_context_panel: true,
     open_tabs: 2,
     is_split: true,
+    tree_order: TreeOrder::NewestFirst,
 };
 
 /// Every command an entry of `entries` runs, with the entry's state,
@@ -208,5 +210,35 @@ fn every_menu_keeps_its_shape_whatever_the_app_and_the_note_hold() {
     for document in [in_a_cell, edited] {
         assert_eq!(shapes(BARE, &document), bare);
         assert_eq!(shapes(FULL, &document), bare);
+    }
+}
+
+#[test]
+fn the_view_menu_offers_every_order_of_the_file_tree_and_ticks_the_one_in_force() {
+    let document = Document::new("");
+    for (state, in_force) in [(BARE, TreeOrder::AToZ), (FULL, TreeOrder::NewestFirst)] {
+        let menus = menus(state, &document);
+        let view = &menus[2];
+        let orders = view
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Group { label, entries } if *label == fl!("sort-files-by") => {
+                    Some(entries)
+                }
+                _ => None,
+            })
+            .expect("the View menu sorts the file tree");
+        let offered: Vec<(Command, EntryState)> = commands(orders);
+        let expected: Vec<(Command, EntryState)> = TreeOrder::ALL
+            .into_iter()
+            .map(|order| {
+                (
+                    Command::App(AppCommand::SortFileTree(order)),
+                    EntryState::Ticked(order == in_force),
+                )
+            })
+            .collect();
+        assert_eq!(offered, expected);
     }
 }

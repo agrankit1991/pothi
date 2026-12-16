@@ -6,7 +6,7 @@
 
 use crate::file_change::FileChange;
 use crate::single_flight::{FlightTicket, SingleFlight};
-use pothi_vault::{Entry, EntryKind, Tree, VaultPath};
+use pothi_vault::{Entry, EntryKind, Tree, TreeOrder, VaultPath};
 use std::collections::BTreeSet;
 use std::mem;
 
@@ -59,6 +59,10 @@ impl RowMark {
 #[derive(Debug, Default)]
 pub(crate) struct Explorer {
     tree: Tree,
+    /// The order the tree shows a folder's files in (D107).
+    order: TreeOrder,
+    /// The listing in that order, kept when it is not the listing's own.
+    ordered: Option<Tree>,
     expanded: BTreeSet<VaultPath>,
     selection: Option<FolderSelection>,
     /// The scan under way, one at a time however often the vault changes.
@@ -71,9 +75,34 @@ pub(crate) struct Explorer {
 }
 
 impl Explorer {
-    /// Every folder and note of the vault, as last listed.
+    /// Every folder and note of the vault, as last listed, in the
+    /// listing's own order, which finding a note by name relies on.
     pub(crate) fn tree(&self) -> &Tree {
         &self.tree
+    }
+
+    /// The listing in the order the tree shows it.
+    fn shown(&self) -> &Tree {
+        self.ordered.as_ref().unwrap_or(&self.tree)
+    }
+
+    /// The order the tree shows a folder's files in.
+    pub(crate) fn order(&self) -> TreeOrder {
+        self.order
+    }
+
+    /// Shows the tree in `order` (D107), with the same folders open and
+    /// the same filter typed.
+    pub(crate) fn set_order(&mut self, order: TreeOrder) {
+        self.order = order;
+        self.reorder();
+    }
+
+    /// Puts the listing as it is in the tree's order, and works out anew
+    /// which of its entries the filter shows.
+    fn reorder(&mut self) {
+        self.ordered = (self.order != TreeOrder::AToZ).then(|| self.tree.in_order(self.order));
+        self.refilter();
     }
 
     /// The entries the tree shows: those whose folders are all open, or,
@@ -81,8 +110,8 @@ impl Explorer {
     /// them, whichever folders are open.
     pub(crate) fn visible(&self) -> Box<dyn Iterator<Item = &Entry> + '_> {
         match &self.filtered {
-            Some(shown) => Box::new(shown.iter().map(|&place| &self.tree.entries()[place])),
-            None => Box::new(self.tree.visible(&self.expanded)),
+            Some(found) => Box::new(found.iter().map(|&place| &self.shown().entries()[place])),
+            None => Box::new(self.shown().visible(&self.expanded)),
         }
     }
 
@@ -108,7 +137,7 @@ impl Explorer {
             self.filtered = None;
             return;
         }
-        let entries = self.tree.entries();
+        let entries = self.shown().entries();
         let found: Vec<bool> = entries
             .iter()
             .map(|entry| {
@@ -125,11 +154,10 @@ impl Explorer {
             .filter(|(_, found)| **found)
             .flat_map(|(entry, _)| std::iter::successors(entry.path.parent(), VaultPath::parent))
             .collect();
-        self.filtered = Some(
-            (0..entries.len())
-                .filter(|&place| found[place] || above.contains(&entries[place].path))
-                .collect(),
-        );
+        let filtered = (0..entries.len())
+            .filter(|&place| found[place] || above.contains(&entries[place].path))
+            .collect();
+        self.filtered = Some(filtered);
     }
 
     /// The shown entry whose row lies `offset` below the top of the first
@@ -284,7 +312,7 @@ impl Explorer {
         } else {
             listing.map(|tree| {
                 self.tree = tree;
-                self.refilter();
+                self.reorder();
                 // A folder deleted outside Pothi can no longer take new
                 // entries.
                 self.selection
@@ -307,7 +335,7 @@ impl Explorer {
         self.scans.abandon();
         // What was typed was about the vault before.
         self.filter.clear();
-        self.filtered = None;
+        self.reorder();
     }
 }
 

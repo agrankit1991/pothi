@@ -1650,6 +1650,7 @@ fn without_a_vault_the_menu_copies_and_shows_nothing() {
     pothi.menu_entry = Some(Entry {
         path: VaultPath::new("plan.md").unwrap(),
         kind: EntryKind::Note,
+        modified: None,
     });
     for action in [EntryAction::CopyFullPath, EntryAction::ShowInFolder] {
         let task = pothi.update(Message::Entry(action));
@@ -1822,6 +1823,10 @@ fn every_app_command_has_its_message() {
             "Template(Choose)",
             "Tab(ToggleSplit)",
             "Tab(FocusOther)",
+            "Window(SortFileTree(AToZ))",
+            "Window(SortFileTree(ZToA))",
+            "Window(SortFileTree(NewestFirst))",
+            "Window(SortFileTree(OldestFirst))",
         ]
     );
 }
@@ -4300,6 +4305,7 @@ fn asking_what_to_import_changes_nothing_until_something_is_chosen() {
     pothi.menu_entry = Some(Entry {
         path: VaultPath::new("projects").unwrap(),
         kind: EntryKind::Folder,
+        modified: None,
     });
     drop(pothi.update(Message::Entry(EntryAction::ImportFiles)));
     drop(pothi.update(Message::Entry(EntryAction::ImportFolder)));
@@ -7580,4 +7586,118 @@ fn a_press_on_a_footnote_goes_to_its_other_end() {
     send(&mut pothi, Message::Follow(Position::new(4, 1)));
     assert_eq!(pothi.session.document().head(), Position::new(0, 0));
     assert_eq!(pothi.session.error(), None);
+}
+
+/// A vault of three notes that last changed in the order `b`, `c`, `a`,
+/// `a` the latest, and a folder.
+fn dated_notes() -> TempDir {
+    let folder = TempDir::new().unwrap();
+    fs::create_dir(folder.path().join("work")).unwrap();
+    for (name, seconds) in [
+        ("a.md", 3_000_000),
+        ("b.md", 1_000_000),
+        ("c.md", 2_000_000),
+    ] {
+        let file = folder.path().join(name);
+        fs::write(&file, name).unwrap();
+        let moment = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(moment)
+            .unwrap();
+    }
+    folder
+}
+
+/// The names the file tree lists, top to bottom.
+fn listed_names(pothi: &Pothi) -> Vec<String> {
+    listed(pothi).into_iter().map(|(name, _)| name).collect()
+}
+
+/// Runs the command that shows the file tree in `order`, as a menu's
+/// entry or the command palette does.
+fn sort_tree(pothi: &mut Pothi, order: TreeOrder) {
+    let command = Command::App(AppCommand::SortFileTree(order));
+    send(pothi, Message::Window(WindowEvent::Run(command)));
+}
+
+#[test]
+fn the_file_tree_is_sorted_as_asked_and_the_order_is_saved() {
+    let folder = dated_notes();
+    let home = TempDir::new().unwrap();
+    let file = home.path().join("config.toml");
+    fs::write(&file, "# Mine.\n[editor]\ntext_size = 18\n").unwrap();
+    let flags = Flags {
+        path: Some(folder.path().to_path_buf()),
+        config: Config::default(),
+        config_problem: None,
+        last_place: None,
+        state_file: None,
+        config_file: Some(file.clone()),
+        plugin_folder: None,
+    };
+    let (mut pothi, task) = Pothi::init(Core::default(), flags);
+    drive(&mut pothi, task);
+    assert_eq!(listed_names(&pothi), ["work", "a", "b", "c"]);
+    assert_eq!(pothi.menu_state().tree_order, TreeOrder::AToZ);
+
+    sort_tree(&mut pothi, TreeOrder::NewestFirst);
+    assert_eq!(listed_names(&pothi), ["work", "a", "c", "b"]);
+    assert_eq!(pothi.menu_state().tree_order, TreeOrder::NewestFirst);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "# Mine.\n[editor]\ntext_size = 18\n\n[file_tree]\norder = \"newest-first\"\n"
+    );
+    assert_eq!(pothi.session.error(), None);
+
+    sort_tree(&mut pothi, TreeOrder::OldestFirst);
+    assert_eq!(listed_names(&pothi), ["work", "b", "c", "a"]);
+    sort_tree(&mut pothi, TreeOrder::ZToA);
+    assert_eq!(listed_names(&pothi), ["work", "c", "b", "a"]);
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .ends_with("order = \"z-to-a\"\n")
+    );
+    // Finding a note by its name goes by the listing, whatever the tree
+    // shows.
+    let first = &pothi.explorer.tree().entries()[1];
+    assert_eq!(first.path.as_str(), "a.md");
+}
+
+#[test]
+fn an_order_that_cant_be_saved_holds_until_pothi_closes_and_says_so() {
+    let folder = dated_notes();
+    let mut pothi = start(Some(folder.path().to_path_buf()));
+    sort_tree(&mut pothi, TreeOrder::NewestFirst);
+    assert_eq!(listed_names(&pothi), ["work", "a", "c", "b"]);
+    assert_eq!(
+        pothi.session.error(),
+        Some(fl!("file-tree-order-not-saved").as_str())
+    );
+}
+
+#[test]
+fn the_file_tree_starts_in_the_order_the_config_file_names() {
+    let folder = dated_notes();
+    let config: Config = toml::from_str("[file_tree]\norder = \"oldest-first\"").unwrap();
+    let pothi = start_with(Some(folder.path().to_path_buf()), config, None);
+    assert_eq!(listed_names(&pothi), ["work", "b", "c", "a"]);
+
+    // An order the file misspells leaves the tree going from A to Z, and
+    // is told at the start.
+    let config: Config = toml::from_str("[file_tree]\norder = \"by-size\"").unwrap();
+    let pothi = start_with(Some(folder.path().to_path_buf()), config.clone(), None);
+    assert_eq!(listed_names(&pothi), ["work", "a", "b", "c"]);
+    let pothi = start_with(None, config, None);
+    assert!(
+        pothi
+            .session
+            .error()
+            .is_some_and(|told| told.contains("file_tree.order")),
+        "{:?}",
+        pothi.session.error()
+    );
 }

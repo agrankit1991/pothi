@@ -4,6 +4,8 @@
 //! hand keeps its comments, its order and every key the change does not
 //! name.
 
+use crate::file_tree_settings::spelled;
+use pothi_vault::TreeOrder;
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
 /// A change to one setting of the config file.
@@ -42,6 +44,8 @@ pub(crate) enum ConfigChange {
         /// The plugin's name.
         plugin: String,
     },
+    /// `file_tree.order`: the order the file tree shows files in (D107).
+    FileTreeOrder(TreeOrder),
 }
 
 /// Why a change could not be made in the config file's text.
@@ -111,6 +115,9 @@ pub(crate) fn changed(text: &str, change: &ConfigChange) -> Result<String, Confi
             if let Some(plugins) = existing(root, "plugins")? {
                 plugins.remove(plugin);
             }
+        }
+        ConfigChange::FileTreeOrder(order) => {
+            set(section(root, "file_tree")?, "order", spelled(*order).into());
         }
     }
     Ok(document.to_string())

@@ -10,6 +10,7 @@ use crate::editor_menu;
 use crate::fl;
 use crate::menu_entry::MenuEntry;
 use pothi_editor::{Document, EditorCommand};
+use pothi_vault::TreeOrder;
 
 /// One menu of the menu bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub(crate) struct MenuState {
     pub(crate) shows_file_tree: bool,
     /// The Context panel shows.
     pub(crate) shows_context_panel: bool,
+    /// The order the file tree shows files in (D107).
+    pub(crate) tree_order: TreeOrder,
 }
 
 /// The menu bar's menus for the app in `state` with `document` in the
@@ -87,6 +90,24 @@ fn app(label: String, command: AppCommand, applies: bool) -> MenuEntry<Command> 
 /// An entry that runs an editor command when `applies`.
 fn editor(label: String, command: EditorCommand, applies: bool) -> MenuEntry<Command> {
     MenuEntry::command(label, Command::Editor(command), applies)
+}
+
+/// The orders the file tree can show files in (D107), the one `in_force`
+/// ticked.
+fn tree_orders(in_force: TreeOrder) -> Vec<MenuEntry<Command>> {
+    TreeOrder::ALL
+        .into_iter()
+        .map(|order| {
+            let label = match order {
+                TreeOrder::AToZ => fl!("tree-order-a-to-z"),
+                TreeOrder::ZToA => fl!("tree-order-z-to-a"),
+                TreeOrder::NewestFirst => fl!("tree-order-newest-first"),
+                TreeOrder::OldestFirst => fl!("tree-order-oldest-first"),
+            };
+            let command = Command::App(AppCommand::SortFileTree(order));
+            MenuEntry::setting(label, command, order == in_force)
+        })
+        .collect()
 }
 
 /// The File menu: notes and folders made, a folder opened as the vault,
@@ -171,6 +192,7 @@ fn view(state: MenuState) -> Vec<MenuEntry<Command>> {
             Command::App(AppCommand::ToggleContextPanel),
             state.shows_context_panel,
         ),
+        MenuEntry::group(fl!("sort-files-by"), tree_orders(state.tree_order)),
         MenuEntry::Divider,
         app(fl!("go-back"), AppCommand::GoBack, state.can_go_back),
         app(

@@ -15,15 +15,19 @@ pub(crate) struct Plain;
 
 impl Layout for Plain {
     /// Entries whose names are not UTF-8, or that can't be looked at, are
-    /// left out.
+    /// left out. Only a file is asked for its time, which costs one more
+    /// look at it.
     fn entries(&self, folder: &Path) -> io::Result<Vec<Listed>> {
         Ok(fs::read_dir(folder)?
             .flatten()
             .filter_map(|item| {
+                let kind = item.file_type().ok()?;
+                let metadata = kind.is_file().then(|| item.metadata().ok()).flatten();
                 Some(Listed {
                     name: item.file_name().to_str()?.to_owned(),
                     path: item.path(),
-                    kind: item.file_type().ok()?,
+                    kind,
+                    modified: metadata.and_then(|metadata| metadata.modified().ok()),
                 })
             })
             .collect())

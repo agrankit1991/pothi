@@ -27,6 +27,7 @@ mod export_flow;
 mod file_change;
 mod file_drag;
 mod file_form;
+mod file_tree_settings;
 mod folder_encryption;
 mod fuzzy_match;
 mod i18n;

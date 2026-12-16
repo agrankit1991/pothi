@@ -26,6 +26,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 /// The file inside a folder that holds the folder's sealed name. Its form
 /// can never be an entry's random name.
@@ -104,6 +105,8 @@ struct Found {
     named_in: PathBuf,
     /// What that file looks like now.
     stamp: Stamp,
+    /// When a file's contents last changed; a folder has none.
+    modified: Option<SystemTime>,
     /// Its name, when it was told before and the file is unchanged.
     name: Option<String>,
 }
@@ -124,6 +127,7 @@ impl Found {
         };
         let metadata = fs::symlink_metadata(&named_in).ok()?;
         let stamp = metadata.is_file().then(|| Stamp::of(&metadata))?;
+        let modified = kind.is_file().then(|| metadata.modified().ok()).flatten();
         let name = before
             .told
             .get(&disk)
@@ -135,6 +139,7 @@ impl Found {
             path,
             named_in,
             stamp,
+            modified,
             name,
         })
     }
@@ -330,6 +335,7 @@ impl Layout for Sealed {
                     name,
                     path: entry.path.clone(),
                     kind: entry.kind,
+                    modified: entry.modified,
                 });
             }
         }

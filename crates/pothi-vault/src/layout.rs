@@ -17,6 +17,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 mod plain;
 mod sealed;
@@ -33,6 +34,9 @@ pub(crate) struct Listed {
     pub(crate) path: PathBuf,
     /// What it is; a symbolic link is listed as a link, never followed.
     pub(crate) kind: fs::FileType,
+    /// When a file's contents last changed, where that can be told; a
+    /// folder has none.
+    pub(crate) modified: Option<SystemTime>,
 }
 
 /// How entries are named and stored on disk. Every path it takes or gives

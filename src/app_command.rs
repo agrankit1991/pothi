@@ -5,6 +5,7 @@
 //! command of the app's or the editor's.
 
 use pothi_editor::EditorCommand;
+use pothi_vault::TreeOrder;
 
 /// Something the app does for a shortcut or a menu's entry. Keymaps name each command by its
 /// [`id`](Self::id), so ids stay once shipped.
@@ -83,11 +84,13 @@ pub(crate) enum AppCommand {
     ToggleSplit,
     /// Goes to the note shown beside the open one in a split (D96).
     FocusOtherPane,
+    /// Shows the file tree in this order (D107).
+    SortFileTree(TreeOrder),
 }
 
 impl AppCommand {
     /// Every app command.
-    pub(crate) const ALL: [Self; 32] = [
+    pub(crate) const ALL: [Self; 36] = [
         Self::SaveNote,
         Self::NewNote,
         Self::NewFolder,
@@ -120,6 +123,10 @@ impl AppCommand {
         Self::InsertTemplate,
         Self::ToggleSplit,
         Self::FocusOtherPane,
+        Self::SortFileTree(TreeOrder::AToZ),
+        Self::SortFileTree(TreeOrder::ZToA),
+        Self::SortFileTree(TreeOrder::NewestFirst),
+        Self::SortFileTree(TreeOrder::OldestFirst),
     ];
 
     /// The command's id in keymaps, such as `note.save`.
@@ -157,6 +164,10 @@ impl AppCommand {
             Self::InsertTemplate => "template.insert",
             Self::ToggleSplit => "split.toggle",
             Self::FocusOtherPane => "split.focus-other",
+            Self::SortFileTree(TreeOrder::AToZ) => "file-tree.sort-a-to-z",
+            Self::SortFileTree(TreeOrder::ZToA) => "file-tree.sort-z-to-a",
+            Self::SortFileTree(TreeOrder::NewestFirst) => "file-tree.sort-newest-first",
+            Self::SortFileTree(TreeOrder::OldestFirst) => "file-tree.sort-oldest-first",
         }
     }
 

@@ -42,7 +42,7 @@ pub use error::{PathError, VaultError};
 pub use export::{Export, ExportReport, NotWritten};
 pub use import::{Clash, Import, ImportReport, LeftOut, LeftOutReason};
 pub use pothi_encryption::{EncryptionError, Password, RecoveryKey, Stretching};
-pub use tree::{Entry, EntryKind, Tree};
+pub use tree::{Entry, EntryKind, Tree, TreeOrder};
 pub use vault::{Fingerprint, MAX_IMAGE_BYTES, Note, NoteVersion, Vault};
 pub use vault_path::{IMAGE_EXTENSIONS, VaultPath};
 pub use watch::VaultWatch;

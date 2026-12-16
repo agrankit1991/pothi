@@ -151,7 +151,8 @@ impl Vault {
         self.on_disk(path).ok()
     }
 
-    /// Lists the vault's folders and markdown notes.
+    /// Lists the vault's folders, markdown notes and images, each file with
+    /// when it last changed.
     ///
     /// Hidden entries (names starting with `.`, such as `.git` or
     /// `.obsidian`), symbolic links, names that are not UTF-8 and other kinds
@@ -190,23 +191,21 @@ impl Vault {
                 let Some(path) = named else {
                     continue;
                 };
-                if item.kind.is_dir() {
+                let kind = if item.kind.is_dir() {
                     pending.push((item.path, Some(path.clone())));
-                    entries.push(Entry {
-                        path,
-                        kind: EntryKind::Folder,
-                    });
+                    EntryKind::Folder
                 } else if item.kind.is_file() && path.is_note() {
-                    entries.push(Entry {
-                        path,
-                        kind: EntryKind::Note,
-                    });
+                    EntryKind::Note
                 } else if item.kind.is_file() && path.is_image() {
-                    entries.push(Entry {
-                        path,
-                        kind: EntryKind::Image,
-                    });
-                }
+                    EntryKind::Image
+                } else {
+                    continue;
+                };
+                entries.push(Entry {
+                    path,
+                    kind,
+                    modified: item.modified,
+                });
             }
         }
         Ok(Tree::from_entries(entries))

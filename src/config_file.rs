@@ -6,6 +6,7 @@
 
 use crate::config_change::{ConfigChange, changed};
 use crate::editor_settings::EditorSettings;
+use crate::file_tree_settings::FileTreeSettings;
 use crate::idle_lock::EncryptedVaultSettings;
 use crate::plugin_settings::PluginSettings;
 use crate::template_settings::{DailyNoteSettings, TemplateSettings};
@@ -34,6 +35,9 @@ pub(crate) struct Config {
     /// The `[plugins]` section: the plugins turned on and what each may
     /// do (D101).
     pub(crate) plugins: PluginSettings,
+    /// The `[file_tree]` section: the order the file tree shows files in
+    /// (D107).
+    pub(crate) file_tree: FileTreeSettings,
 }
 
 /// The config file's place: `pothi/config.toml` in the user's config folder

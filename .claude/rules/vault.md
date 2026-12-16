@@ -8,7 +8,7 @@ paths:
 > **Context**
 > - **What this is:** the guarantees the vault crate gives about the user's notes on disk. Loads when a file in `crates/pothi-vault/` is read or edited.
 > - **Why:** the vault is the only code that writes notes (non-negotiable 4 in `CLAUDE.md`: notes are sacred). Each rule below is what keeps a note from being lost, half-written, or written outside the vault.
-> - **Last updated:** 2026-12-16 (a rewrite that waits on its version, D86).
+> - **Last updated:** 2026-12-16 (a rewrite that waits on its version, D86; a listing's modified times and orders for showing, D107).
 
 ## Layout (D62)
 
@@ -27,7 +27,8 @@ paths:
 ## Listing
 
 - `scan` never follows symbolic links, and leaves out hidden entries (`.git`, `.obsidian`, Pothi's own temporary files), names that are not UTF-8, and files other than notes (`.md`) and the images Pothi shows (`IMAGE_EXTENSIONS`: png, jpg, jpeg, webp, bmp; D55). A subfolder that can't be read is left out; only the root failing is an error. Folders wait as paths and are read one at a time, never held open together, so a vault with thousands of folders stays under the open-file limit.
-- `Tree` order: each folder followed by its contents; within a folder, folders before files (notes and images), each by name ignoring case.
+- `Tree` order: each folder followed by its contents; within a folder, folders before files (notes and images), each by name ignoring case. **A listing is always in that order** (`Tree::from_entries`): finding a note by name, the index, search and export rely on it. Another order is for showing only (`Tree::in_order` with a `TreeOrder`, D107), and the caller keeps the listing beside it.
+- **A listed file carries when it last changed** (`Entry::modified`, D107): read through the layout (`Listed::modified`), one more look at each file in a plain vault and none extra in an encrypted one; a folder has none. It is for ordering what is shown, never for deciding whether a note changed (the fingerprint does that).
 
 ## Writing
 

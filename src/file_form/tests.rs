@@ -13,6 +13,7 @@ fn entry(text: &str, kind: EntryKind) -> Entry {
     Entry {
         path: path(text),
         kind,
+        modified: None,
     }
 }
 

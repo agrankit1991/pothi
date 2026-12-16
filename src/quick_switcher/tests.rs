@@ -23,11 +23,13 @@ fn tree(notes: &[&str]) -> Tree {
             entries.push(Entry {
                 path,
                 kind: EntryKind::Folder,
+                modified: None,
             });
         }
         entries.push(Entry {
             path: note,
             kind: EntryKind::Note,
+            modified: None,
         });
     }
     entries.sort_by(|one, other| one.path.cmp(&other.path));

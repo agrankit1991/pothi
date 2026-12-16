@@ -18,6 +18,7 @@ fn tree(notes: &[&str]) -> Tree {
         .map(|note| Entry {
             path: path(note),
             kind: EntryKind::Note,
+            modified: None,
         })
         .collect();
     entries.sort_by(|one, other| one.path.cmp(&other.path));

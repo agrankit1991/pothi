@@ -38,6 +38,7 @@ fn two_folders() -> Tree {
             .map(|folder| Entry {
                 path: path(folder),
                 kind: EntryKind::Folder,
+                modified: None,
             })
             .collect(),
     )

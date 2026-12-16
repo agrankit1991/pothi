@@ -92,7 +92,7 @@ use pothi_markdown::WebAddress;
 use pothi_plugins::{LineEdit, Panel, Row as PanelRow, Sandbox};
 use pothi_vault::{
     Clash, CopyCheck, CopyCheckReport, Entry, EntryKind, Export, ExportReport, Import,
-    ImportReport, LeftOutReason, Stretching, Tree, Vault, VaultError, VaultPath,
+    ImportReport, LeftOutReason, Stretching, Tree, TreeOrder, Vault, VaultError, VaultPath,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -472,6 +472,8 @@ pub(crate) enum WindowEvent {
     CollapseFolders,
     /// What is typed in the filter over the file tree changed (D98).
     FilterTree(String),
+    /// Shows the file tree in this order (D107).
+    SortFileTree(TreeOrder),
     /// Shows or closes the dialog that says what Pothi is.
     ShowAbout(bool),
     /// Shows the settings screen in the Context panel's place, or closes
@@ -3106,6 +3108,7 @@ impl Pothi {
             WindowEvent::ToggleFileTree => self.core.nav_bar_toggle(),
             WindowEvent::CollapseFolders => self.explorer.collapse_all(),
             WindowEvent::FilterTree(filter) => self.explorer.set_filter(filter),
+            WindowEvent::SortFileTree(order) => self.sort_file_tree(order),
             WindowEvent::ShowAbout(shows) => self.shows_about = shows,
             WindowEvent::ShowSettings(shows) => {
                 self.settings = shows.then(SettingsScreen::default);
@@ -3284,12 +3287,15 @@ impl Pothi {
             config.templates.folder().1,
         ];
         let plugin_problems = config.plugins.granted().1;
+        let (tree_order, order_problem) = config.file_tree.order();
+        self.explorer.set_order(tree_order);
         self.config = config;
         let problems: Vec<String> = keymap_problems
             .iter()
             .map(ToString::to_string)
             .chain(idle_problem)
             .chain(text_problem)
+            .chain(order_problem)
             .chain(template_problems.into_iter().flatten())
             .chain(plugin_problems)
             .collect();
@@ -3297,6 +3303,16 @@ impl Pothi {
             tracing::warn!(target: "pothi::config", "{problem}");
         }
         problems
+    }
+
+    /// Shows the file tree in `order` (D107) and saves the choice in the
+    /// config file. An order that can't be saved holds all the same,
+    /// until Pothi closes, and the user is told so.
+    fn sort_file_tree(&mut self, order: TreeOrder) {
+        if !self.change_config(&ConfigChange::FileTreeOrder(order)) {
+            self.explorer.set_order(order);
+            self.session.fail(fl!("file-tree-order-not-saved"));
+        }
     }
 
     /// Makes `change` in the config file and takes the settings the file
@@ -3429,6 +3445,7 @@ impl Pothi {
             AppCommand::OpenCommands => Message::Switcher(SwitcherEvent::ShowCommands),
             AppCommand::ToggleSplit => Message::Tab(TabEvent::ToggleSplit),
             AppCommand::FocusOtherPane => Message::Tab(TabEvent::FocusOther),
+            AppCommand::SortFileTree(order) => Message::Window(WindowEvent::SortFileTree(order)),
             AppCommand::OpenDailyNote => Message::Template(TemplateEvent::OpenToday),
             AppCommand::InsertTemplate => Message::Template(TemplateEvent::Choose),
         }
@@ -3496,6 +3513,7 @@ impl Pothi {
             shows_context_panel: self.shows_context_panel(),
             open_tabs: self.session.tabs().len(),
             is_split: self.split.beside().is_some(),
+            tree_order: self.explorer.order(),
         }
     }
 

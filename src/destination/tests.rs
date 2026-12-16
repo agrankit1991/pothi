@@ -17,18 +17,22 @@ fn vault() -> (Index, Tree) {
         Entry {
             path: path("projects"),
             kind: EntryKind::Folder,
+            modified: None,
         },
         Entry {
             path: path("projects/ideas"),
             kind: EntryKind::Folder,
+            modified: None,
         },
         Entry {
             path: path("projects/old.md"),
             kind: EntryKind::Note,
+            modified: None,
         },
         Entry {
             path: path("plan.md"),
             kind: EntryKind::Note,
+            modified: None,
         },
     ]);
     (index, tree)

@@ -393,3 +393,37 @@ fn a_log_record_names_a_plain_vaults_entries_and_no_encrypted_ones() {
     assert_eq!(plain.log_name(&note), "projects/Plan.md");
     assert_eq!(plain.log_text(&failure), failure.to_string());
 }
+
+#[test]
+fn an_encrypted_vaults_listing_tells_when_each_file_last_changed() {
+    let (_home, vault, _recovery) = encrypted();
+    put(&vault, "notes/first.md", "one");
+    put(&vault, "notes/second.md", "two");
+    let moment = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    for (note, seconds) in [
+        ("notes/first.md", 2_000_000),
+        ("notes/second.md", 1_000_000),
+    ] {
+        let sealed = vault.disk_path(&path(note)).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(sealed)
+            .unwrap()
+            .set_modified(moment(seconds))
+            .unwrap();
+    }
+    let tree = vault.scan().unwrap();
+    let modified: Vec<_> = tree
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.modified))
+        .collect();
+    assert_eq!(
+        modified,
+        [
+            ("notes", None),
+            ("notes/first.md", Some(moment(2_000_000))),
+            ("notes/second.md", Some(moment(1_000_000))),
+        ]
+    );
+}

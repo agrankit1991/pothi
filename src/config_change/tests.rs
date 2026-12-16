@@ -238,3 +238,24 @@ fn plugin_settings_that_are_not_tables_are_left_to_the_user() {
         not_a_table("todo")
     );
 }
+
+#[test]
+fn the_file_trees_order_gets_its_section_and_changes_in_place() {
+    let order = |order| ConfigChange::FileTreeOrder(order);
+    let text = changed(WRITTEN_BY_HAND, &order(TreeOrder::NewestFirst)).unwrap();
+    assert_eq!(
+        text,
+        format!("{WRITTEN_BY_HAND}\n[file_tree]\norder = \"newest-first\"\n")
+    );
+    assert_eq!(read(&text).file_tree.order().0, TreeOrder::NewestFirst);
+
+    let by_hand = "[file_tree]\norder = \"newest-first\" # for the journal\n";
+    assert_eq!(
+        changed(by_hand, &order(TreeOrder::AToZ)).unwrap(),
+        "[file_tree]\norder = \"a-to-z\" # for the journal\n"
+    );
+    assert_eq!(
+        changed("file_tree = 3", &order(TreeOrder::ZToA)),
+        Err(ConfigChangeError::NotATable("file_tree".to_owned()))
+    );
+}

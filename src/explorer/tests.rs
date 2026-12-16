@@ -17,6 +17,7 @@ fn tree(paths: &[(&str, EntryKind)]) -> Tree {
             .map(|&(text, kind)| Entry {
                 path: path(text),
                 kind,
+                modified: None,
             })
             .collect(),
     )
@@ -235,6 +236,7 @@ fn folder(text: &str) -> Entry {
     Entry {
         path: path(text),
         kind: EntryKind::Folder,
+        modified: None,
     }
 }
 
@@ -242,6 +244,7 @@ fn note(text: &str) -> Entry {
     Entry {
         path: path(text),
         kind: EntryKind::Note,
+        modified: None,
     }
 }
 
@@ -346,6 +349,7 @@ fn every_folder_closes_at_once_and_the_selected_one_stays_selected() {
     let archive = Entry {
         path: path("projects/archive"),
         kind: EntryKind::Folder,
+        modified: None,
     };
     explorer.select(&archive, None);
     assert!(explorer.has_open_folders());
@@ -383,4 +387,60 @@ fn a_row_is_marked_by_what_its_entry_is() {
         [RowMark::ClosedFolder, RowMark::OpenFolder, RowMark::Image].map(RowMark::icon_name);
     assert!(icons.iter().all(Option::is_some), "{icons:?}");
     assert!(icons[0] != icons[1] && icons[1] != icons[2], "{icons:?}");
+}
+
+/// A note that last changed `seconds` after some moment.
+fn changed(text: &str, seconds: u64) -> Entry {
+    Entry {
+        modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+        ..note(text)
+    }
+}
+
+#[test]
+fn the_tree_shows_the_listing_in_the_order_asked_for() {
+    let listing = Tree::from_entries(vec![
+        folder("work"),
+        changed("work/gamma.md", 20),
+        changed("alpha.md", 10),
+        changed("beta.md", 30),
+    ]);
+    let mut explorer = Explorer::default();
+    explorer.reset(listing.clone());
+    assert_eq!(explorer.order(), TreeOrder::AToZ);
+    assert_eq!(shown(&explorer), ["work", "alpha.md", "beta.md"]);
+
+    explorer.set_order(TreeOrder::NewestFirst);
+    assert_eq!(explorer.order(), TreeOrder::NewestFirst);
+    assert_eq!(shown(&explorer), ["work", "beta.md", "alpha.md"]);
+    // The listing itself stays as it came.
+    assert_eq!(explorer.tree(), &listing);
+    // A row's place follows the order shown.
+    let second = explorer
+        .entry_at(30.0, 20.0)
+        .map(|entry| entry.path.as_str());
+    assert_eq!(second, Some("beta.md"));
+
+    // A filter finds in that order too.
+    explorer.set_filter("a".to_owned());
+    assert_eq!(
+        shown(&explorer),
+        ["work", "work/gamma.md", "beta.md", "alpha.md"]
+    );
+    explorer.set_filter(String::new());
+
+    // A new listing and another vault are shown in the order chosen.
+    let scan = explorer.request_scan().expect("a scan to start");
+    let fresh = Tree::from_entries(vec![changed("alpha.md", 40), changed("beta.md", 30)]);
+    assert_eq!(explorer.scanned(scan, Ok(fresh)).outcome, Ok(true));
+    assert_eq!(shown(&explorer), ["alpha.md", "beta.md"]);
+    explorer.reset(listing);
+    assert_eq!(shown(&explorer), ["work", "beta.md", "alpha.md"]);
+
+    explorer.set_order(TreeOrder::ZToA);
+    assert_eq!(shown(&explorer), ["work", "beta.md", "alpha.md"]);
+    explorer.set_order(TreeOrder::OldestFirst);
+    assert_eq!(shown(&explorer), ["work", "alpha.md", "beta.md"]);
+    explorer.set_order(TreeOrder::AToZ);
+    assert_eq!(shown(&explorer), ["work", "alpha.md", "beta.md"]);
 }
