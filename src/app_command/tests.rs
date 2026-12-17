@@ -28,6 +28,9 @@ fn every_command_reads_back_from_its_id_and_no_id_is_shared() {
 fn the_default_preset_names_every_command_and_only_known_ones() {
     let (keymap, problems) = pothi_keymap::keymap(&KeymapSettings::default(), is_known);
     assert_eq!(problems, []);
+    let mut macos = KeymapSettings::default();
+    macos.start_from(pothi_keymap::MACOS_PRESET);
+    assert_eq!(pothi_keymap::keymap(&macos, is_known).1, []);
     assert!(is_known("editor.undo"));
     assert!(!is_known("no.such"));
     for command in [

@@ -114,6 +114,7 @@ fn main() -> cosmic::iced::Result {
         state_file,
         config_file,
         plugin_folder: plugin_folder::path(),
+        keymap_preset: pothi_keymap::SYSTEM_PRESET,
     };
     cosmic::app::run::<app::Pothi>(settings, flags)
 }

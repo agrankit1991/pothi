@@ -2,7 +2,8 @@
 # ~/.config/pothi/config.toml names another (D44). Each command id lists
 # the chords that run it; an empty list means no shortcut, so the command
 # is there to bind. Chords are written Ctrl+Alt+Shift+Super+Key; a
-# shortcut holds Ctrl, Alt or Super, or is a function key or Tab.
+# shortcut holds Ctrl, Alt or Super, or is a function key or Tab. On macOS
+# a keymap starts from macos.toml (D113).
 
 [commands]
 # Notes, folders and the vault.
@@ -70,6 +71,11 @@
 "editor.word-right" = ["Ctrl+Right"]
 "editor.select-word-left" = ["Ctrl+Shift+Left"]
 "editor.select-word-right" = ["Ctrl+Shift+Right"]
+# Home and End do these, with Shift to select, and stay fixed.
+"editor.line-start" = []
+"editor.line-end" = []
+"editor.select-to-line-start" = []
+"editor.select-to-line-end" = []
 "editor.document-start" = ["Ctrl+Home"]
 "editor.document-end" = ["Ctrl+End"]
 "editor.select-to-document-start" = ["Ctrl+Shift+Home"]

@@ -38,7 +38,7 @@ fn the_keymap_section_reads_and_unknown_sections_are_passed_over() {
     .unwrap();
     let (config, problem) = load(Some(&file));
     assert_eq!(problem, None);
-    assert_eq!(config.keymap.preset, pothi_keymap::DEFAULT_PRESET);
+    assert_eq!(config.keymap.preset, None);
     assert_eq!(config.keymap.commands["note.save"], ["Ctrl+Shift+S"]);
     assert_eq!(config.encrypted_vaults.lock_after_minutes, None);
 }

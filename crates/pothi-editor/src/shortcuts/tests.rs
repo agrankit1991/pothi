@@ -47,6 +47,10 @@ fn the_default_preset_binds_every_editor_command_but_the_rarer_ones() {
     assert_eq!(
         unbound,
         [
+            "editor.line-start",
+            "editor.line-end",
+            "editor.select-to-line-start",
+            "editor.select-to-line-end",
             "editor.table-insert-column-left",
             "editor.table-insert-column-right",
             "editor.table-delete-column",
@@ -85,6 +89,17 @@ fn a_command_is_carried_out_as_an_action_or_through_the_clipboard() {
             select: true
         })
     );
+    for (command, motion, select) in [
+        (EditorCommand::LineStart, Motion::LineStart, false),
+        (EditorCommand::LineEnd, Motion::LineEnd, false),
+        (EditorCommand::SelectToLineStart, Motion::LineStart, true),
+        (EditorCommand::SelectToLineEnd, Motion::LineEnd, true),
+    ] {
+        assert_eq!(
+            step(command, &document),
+            CommandStep::Perform(Action::Move { motion, select })
+        );
+    }
     assert_eq!(
         step(EditorCommand::DocumentEnd, &document),
         CommandStep::Perform(Action::Move {

@@ -1,0 +1,123 @@
+# The shortcuts a Mac's own programs use (D113): the preset a keymap
+# starts from on macOS unless config.toml names another, and one any
+# system can choose with `preset = "macos"`. It lists the same commands as
+# pothi.toml. Cmd stands where that preset holds Ctrl; Option, written
+# Alt, with an arrow moves by a word, Cmd with an arrow goes to a line's
+# or the note's edge, Cmd+[ and Cmd+] go back and forward, and Cmd+H is
+# left to the system, which hides the window with it.
+
+[commands]
+# Notes, folders and the vault.
+"note.save" = ["Cmd+S"]
+"note.new" = ["Cmd+N"]
+"folder.new" = []
+"vault.open" = []
+"vault.new-encrypted" = []
+"vault.lock" = ["Cmd+Shift+L"]
+"vault.encrypt-folder" = []
+"vault.import-files" = []
+"vault.import-folder" = []
+"vault.export" = []
+"switcher.open" = ["Cmd+O"]
+"context-panel.toggle" = []
+"file-tree.toggle" = []
+"file-tree.sort-a-to-z" = []
+"file-tree.sort-z-to-a" = []
+"file-tree.sort-newest-first" = []
+"file-tree.sort-oldest-first" = []
+"app.about" = []
+"app.quit" = ["Cmd+Q"]
+"settings.open" = ["Cmd+,"]
+
+# Finding and replacing text in the open note (D77).
+"note.find" = ["Cmd+F"]
+"note.replace" = ["Cmd+Alt+F"]
+"note.find-next" = ["Cmd+G", "F3"]
+"note.find-previous" = ["Cmd+Shift+G", "Shift+F3"]
+
+# Finding text in every note of the vault (D79).
+"vault.find" = ["Cmd+Shift+F"]
+
+# Replacing text in every note the vault's search reads (D86).
+"vault.replace" = ["Cmd+Shift+H"]
+
+# The command palette: every command, found by its name (D93).
+"commands.open" = ["Cmd+Shift+P"]
+
+# The split view: a second note beside the open one (D96).
+"split.toggle" = ["Cmd+Alt+B"]
+"split.focus-other" = ["F6"]
+
+# Today's note, and a template put into the open note (D94).
+"daily.open" = ["Cmd+Shift+D"]
+"template.insert" = []
+
+# The tabs over the note (D91).
+"tab.close" = ["Cmd+W"]
+"tab.next" = ["Ctrl+Tab", "Cmd+Shift+]"]
+"tab.previous" = ["Ctrl+Shift+Tab", "Cmd+Shift+["]
+
+# Going back and forward between the notes shown (D42).
+"navigation.back" = ["Cmd+["]
+"navigation.forward" = ["Cmd+]"]
+
+# Editing.
+"editor.undo" = ["Cmd+Z"]
+"editor.redo" = ["Cmd+Shift+Z"]
+"editor.cut" = ["Cmd+X"]
+"editor.copy" = ["Cmd+C"]
+"editor.paste" = ["Cmd+V"]
+"editor.select-all" = ["Cmd+A"]
+"editor.word-left" = ["Alt+Left"]
+"editor.word-right" = ["Alt+Right"]
+"editor.select-word-left" = ["Alt+Shift+Left"]
+"editor.select-word-right" = ["Alt+Shift+Right"]
+# Home and End do these too, on a keyboard that has them.
+"editor.line-start" = ["Cmd+Left"]
+"editor.line-end" = ["Cmd+Right"]
+"editor.select-to-line-start" = ["Cmd+Shift+Left"]
+"editor.select-to-line-end" = ["Cmd+Shift+Right"]
+"editor.document-start" = ["Cmd+Up"]
+"editor.document-end" = ["Cmd+Down"]
+"editor.select-to-document-start" = ["Cmd+Shift+Up"]
+"editor.select-to-document-end" = ["Cmd+Shift+Down"]
+"editor.delete-word-backward" = ["Alt+Backspace"]
+"editor.delete-word-forward" = ["Alt+Delete"]
+
+# Formatting (D78).
+"editor.bold" = ["Cmd+B"]
+"editor.italic" = ["Cmd+I"]
+"editor.strikethrough" = []
+"editor.inline-code" = ["Cmd+E"]
+"editor.link" = ["Cmd+K"]
+"editor.heading-1" = ["Cmd+1"]
+"editor.heading-2" = ["Cmd+2"]
+"editor.heading-3" = ["Cmd+3"]
+"editor.heading-4" = ["Cmd+4"]
+"editor.heading-5" = ["Cmd+5"]
+"editor.heading-6" = ["Cmd+6"]
+
+# Lists (D51).
+"editor.indent" = ["Tab"]
+"editor.outdent" = ["Shift+Tab"]
+"editor.toggle-task" = ["Cmd+Enter"]
+
+# Folding a section under its heading (D58).
+"editor.toggle-fold" = ["Cmd+Alt+["]
+
+# Rows and columns of the table the caret is in (D71).
+"editor.table-insert-row-above" = ["Alt+Shift+Enter"]
+"editor.table-insert-row-below" = ["Alt+Enter"]
+"editor.table-move-row-up" = ["Alt+Up"]
+"editor.table-move-row-down" = ["Alt+Down"]
+"editor.table-delete-row" = ["Alt+Shift+Backspace"]
+"editor.table-insert-column-left" = []
+"editor.table-insert-column-right" = []
+"editor.table-move-column-left" = ["Ctrl+Alt+Left"]
+"editor.table-move-column-right" = ["Ctrl+Alt+Right"]
+"editor.table-delete-column" = []
+"editor.table-align-default" = []
+"editor.table-align-left" = []
+"editor.table-align-center" = []
+"editor.table-align-right" = []
+"editor.table-show-markdown" = []

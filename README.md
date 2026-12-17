@@ -41,7 +41,7 @@ Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: 
 | `Ctrl+F`, `Ctrl+H` | Find and replace in the open note, with regular expressions |
 | `Ctrl+Shift+F`, `Ctrl+Shift+H` | Find and replace across the vault, narrowed by folder, name or tag |
 
-**A place to work.** Tabs, a split view (`Ctrl+Alt+B`), daily notes (`Ctrl+Shift+D`) and templates, a file tree with drag and drop, a name filter and sorting by name or by when files last changed, import and export, a settings screen (`Ctrl+,`), and a keymap in which every shortcut can be changed.
+**A place to work.** Tabs, a split view (`Ctrl+Alt+B`), daily notes (`Ctrl+Shift+D`) and templates, a file tree with drag and drop, a name filter and sorting by name or by when files last changed, import and export, a settings screen (`Ctrl+,`), and a keymap in which every shortcut can be changed, with Cmd in Ctrl's place on macOS.
 
 **Encrypted vaults.** A vault can be encrypted: one encrypted file per note, opened with a password, with a recovery key shown once when the vault is made. See [Encrypted vaults](#encrypted-vaults) for what this does and does not protect.
 
@@ -51,7 +51,7 @@ Pothi (पोथी, a handwritten book) is a notes app for the COSMIC desktop: 
 
 ### Not built yet
 
-Installers and app bundles for any system, shortcuts with Cmd on macOS (every shortcut uses Ctrl today), sync, a mobile app, a graph view, math, and translations other than English.
+Installers and app bundles for any system, sync, a mobile app, a graph view, math, and translations other than English.
 
 ## Screenshots
 
@@ -103,6 +103,7 @@ Pothi builds on both with `cargo build --release --locked`, which gives `target/
 
 - Settings, the state file, the log and plugins live where each system keeps such files: under `%APPDATA%\pothi` and `%LOCALAPPDATA%\pothi` on Windows, under `~/Library/Application Support/pothi` on macOS.
 - Links, "Open containing folder" and the file dialogs use the system's own, not the desktop portal.
+- On macOS the shortcuts are a Mac's: Cmd where this page says Ctrl (`Cmd+S`, `Cmd+O`, `Cmd+Shift+P`), Option with an arrow for a word, Cmd with an arrow for the edge of a line or of the note, `Cmd+[` and `Cmd+]` for back and forward, and `Cmd+Option+F` to replace, since `Cmd+H` hides a window there. They are the keymap preset `macos`, which any system can choose with `preset = "macos"` under `[keymap]` in the config file; `preset = "pothi"` gives a Mac the Ctrl shortcuts. Not tried on a Mac's keyboard yet. The menus there name the key Super, and the welcome note names Ctrl.
 - Closing Pothi's memory to other programs while an encrypted vault is open works on Linux only.
 - On Windows, files and folders Pothi makes are as private as the folder they are made in (Windows has no file modes), and a rename checks that the new name is free and then renames, which leaves a moment in which another program could take the name.
 

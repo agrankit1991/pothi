@@ -145,6 +145,9 @@ pub(crate) struct Flags {
     pub(crate) config_file: Option<PathBuf>,
     /// The folder plugins are read from (D99); `None` runs no plugin.
     pub(crate) plugin_folder: Option<PathBuf>,
+    /// The keymap preset to start from when the config names none: the
+    /// one that fits the system Pothi runs on (D113).
+    pub(crate) keymap_preset: &'static str,
 }
 
 /// A vault opened and listed in the background.
@@ -353,6 +356,9 @@ pub(crate) struct Pothi {
     /// The tabs remembered from the last run with their vault's folder,
     /// until that vault has opened (D91).
     tabs_to_restore: Option<(PathBuf, Vec<VaultPath>)>,
+    /// The keymap preset every config starts from unless it names one
+    /// (D113).
+    keymap_preset: &'static str,
     /// The open note's earlier versions, in the Context panel (D53).
     history: VersionHistory,
     /// The headings of the note in the editor, in the Context panel (D59).
@@ -922,6 +928,7 @@ impl cosmic::Application for Pothi {
             state_file: flags.state_file,
             place_kept: flags.last_place.clone(),
             tabs_to_restore: None,
+            keymap_preset: flags.keymap_preset,
             history: VersionHistory::default(),
             outline: NoteOutline::default(),
             sections: ContextSections::default(),
@@ -3284,7 +3291,8 @@ impl Pothi {
     /// vault left alone locks, the note's text size. What it holds that
     /// can't be used is logged and given back, for the caller to tell the
     /// user.
-    fn apply_config(&mut self, config: Config) -> Vec<String> {
+    fn apply_config(&mut self, mut config: Config) -> Vec<String> {
+        config.keymap.start_from(self.keymap_preset);
         let (keymap, keymap_problems) = pothi_keymap::keymap(&config.keymap, is_known);
         self.shortcuts = Shortcuts::new(&keymap);
         self.key_binds = menu_shortcuts::key_binds(&keymap);

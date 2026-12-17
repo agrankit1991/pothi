@@ -9,6 +9,24 @@ fn chord(text: &str) -> Chord {
     text.parse().unwrap()
 }
 
+/// `written` as this system writes it: a Mac's keyboard calls Super Cmd.
+fn on_this_system(written: &str) -> String {
+    written.replace("Super", Modifiers::SUPER_NAME)
+}
+
+#[test]
+fn a_macs_names_for_the_modifiers_read_on_every_system() {
+    for (macs, ours) in [
+        ("Cmd+S", "Super+S"),
+        ("command+shift+z", "Shift+Super+Z"),
+        ("Option+Left", "Alt+Left"),
+        ("opt+cmd+f", "Alt+Super+F"),
+    ] {
+        assert_eq!(chord(macs), chord(ours), "{macs}");
+    }
+    assert!(["Super+S", "Cmd+S"].contains(&chord("Cmd+S").to_string().as_str()));
+}
+
 #[test]
 fn chords_read_in_any_order_and_case_and_write_one_way() {
     for (text, written) in [
@@ -25,8 +43,9 @@ fn chords_read_in_any_order_and_case_and_write_one_way() {
         ("Ctrl+[", "Ctrl+["),
         ("Ctrl+pagedown", "Ctrl+PageDown"),
     ] {
+        let written = on_this_system(written);
         assert_eq!(chord(text).to_string(), written, "{text}");
-        assert_eq!(chord(written), chord(text), "{written} reads back");
+        assert_eq!(chord(&written), chord(text), "{written} reads back");
     }
 }
 
@@ -45,7 +64,7 @@ fn text_that_is_no_chord_says_why() {
     }
     assert_eq!(
         "Hyper+A".parse::<Chord>().unwrap_err().to_string(),
-        "\"Hyper\" is not a modifier (Ctrl, Alt, Shift or Super)"
+        "\"Hyper\" is not a modifier (Ctrl, Alt, Shift, Super or Cmd)"
     );
     assert_eq!(
         "".parse::<Chord>().unwrap_err().to_string(),
@@ -137,7 +156,7 @@ fn key_presses_read_as_the_chords_config_files_write() {
         ),
     ] {
         let chord = Chord::of_press(&key, physical, held).unwrap();
-        assert_eq!(chord.to_string(), written);
+        assert_eq!(chord.to_string(), on_this_system(written));
     }
     // A key with no Latin letter on a key with none either keeps its own.
     let unknown = key::Physical::Unidentified(key::NativeCode::Unidentified);

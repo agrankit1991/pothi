@@ -7,7 +7,7 @@ use crate::config_file::Config;
 const WRITTEN_BY_HAND: &str = r#"# My Pothi settings.
 
 [keymap]
-preset = "pothi"   # the only one so far
+preset = "pothi"   # or "macos"
 
 [keymap.commands]
 # Save with the left hand.

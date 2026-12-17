@@ -9,15 +9,34 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// The preset a keymap starts from unless the config names another.
+/// Pothi's own preset, with Ctrl in its shortcuts: the one a keymap starts
+/// from when nothing names another.
 pub const DEFAULT_PRESET: &str = "pothi";
 
-/// The presets Pothi ships, by name, as the text of their files.
-const PRESETS: [(&str, &str); 1] = [(DEFAULT_PRESET, include_str!("../presets/pothi.toml"))];
+/// The preset with the shortcuts a Mac's own programs use (D113): Cmd
+/// where [`DEFAULT_PRESET`] holds Ctrl, Option with an arrow for a word,
+/// Cmd with an arrow for a line's or the note's edge.
+pub const MACOS_PRESET: &str = "macos";
 
-/// The `[keymap]` section of `config.toml`: the preset to start from, and
-/// the user's own bindings over it, each command id with the chords that
-/// run it (an empty list takes the command off every chord).
+/// The preset that fits the system Pothi is built for, for whoever starts
+/// Pothi to hand to [`KeymapSettings::start_from`].
+pub const SYSTEM_PRESET: &str = if cfg!(target_os = "macos") {
+    MACOS_PRESET
+} else {
+    DEFAULT_PRESET
+};
+
+/// The presets Pothi ships, by name, as the text of their files; the
+/// first is the default.
+const PRESETS: [(&str, &str); 2] = [
+    (DEFAULT_PRESET, include_str!("../presets/pothi.toml")),
+    (MACOS_PRESET, include_str!("../presets/macos.toml")),
+];
+
+/// The `[keymap]` section of `config.toml`: the preset to start from
+/// (`pothi` or `macos`), and the user's own bindings over it, each command
+/// id with the chords that run it (an empty list takes the command off
+/// every chord).
 ///
 /// ```toml
 /// [keymap]
@@ -27,21 +46,21 @@ const PRESETS: [(&str, &str); 1] = [(DEFAULT_PRESET, include_str!("../presets/po
 /// "note.save" = ["Ctrl+S", "Ctrl+Shift+S"]
 /// "editor.redo" = []
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct KeymapSettings {
-    /// The preset's name.
-    pub preset: String,
+    /// The preset's name; `None` when the config names none.
+    pub preset: Option<String>,
     /// The user's bindings, by command id; chords as text.
     pub commands: BTreeMap<String, Vec<String>>,
 }
 
-impl Default for KeymapSettings {
-    fn default() -> Self {
-        Self {
-            preset: DEFAULT_PRESET.to_owned(),
-            commands: BTreeMap::new(),
-        }
+impl KeymapSettings {
+    /// Names `preset` as the one to start from where the config named
+    /// none, so each system starts from the preset that fits it
+    /// ([`SYSTEM_PRESET`]) and a preset the user chose stays.
+    pub fn start_from(&mut self, preset: &str) {
+        self.preset.get_or_insert_with(|| preset.to_owned());
     }
 }
 
@@ -117,7 +136,7 @@ impl fmt::Display for Problem {
             }
             Self::NotAShortcut { command, chord } => write!(
                 formatter,
-                "{chord} for {command:?} is not a shortcut: hold Ctrl, Alt or Super, or use a function key or Tab"
+                "{chord} for {command:?} is not a shortcut: hold Ctrl, Alt, or Super (Cmd on a Mac), or use a function key or Tab"
             ),
             Self::Conflict(Conflict {
                 chord,
@@ -150,11 +169,12 @@ fn keymap_from(
     is_known: impl Fn(&str) -> bool,
 ) -> (Keymap, Vec<Problem>) {
     let mut problems = Vec::new();
+    let wanted = settings.preset.as_deref().unwrap_or(presets[0].0);
     let preset = presets
         .iter()
-        .find(|(name, _)| *name == settings.preset)
+        .find(|(name, _)| *name == wanted)
         .unwrap_or_else(|| {
-            problems.push(Problem::UnknownPreset(settings.preset.clone()));
+            problems.push(Problem::UnknownPreset(wanted.to_owned()));
             &presets[0]
         });
     let preset_commands = match toml::from_str::<PresetFile>(preset.1) {
@@ -174,8 +194,8 @@ fn keymap_from(
     (keymap, problems)
 }
 
-/// The keymap of the default preset alone, for code that has no config,
-/// such as tests and examples.
+/// The keymap of Pothi's own preset alone, the same on every system, for
+/// code that has no config, such as tests and examples.
 #[must_use]
 pub fn default_keymap() -> Keymap {
     keymap(&KeymapSettings::default(), |_| true).0

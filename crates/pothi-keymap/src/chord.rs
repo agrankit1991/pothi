@@ -15,7 +15,9 @@ use std::str::FromStr;
 /// `Ctrl+z` are the same chord, and Shift is held only when written.
 ///
 /// As text a chord is its modifiers then its key, joined by `+`:
-/// `Ctrl+Alt+Shift+Super+Key`. Modifiers may come in any order and case;
+/// `Ctrl+Alt+Shift+Super+Key`. Modifiers may come in any order and case.
+/// A Mac's names read too, on every system: `Cmd` (or `Command`) is Super
+/// and `Option` (or `Opt`) is Alt, and on macOS Super is written `Cmd`;
 /// keys are a single character, a function key (`F1` to `F24`) or one of
 /// `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`,
 /// `Backspace`, `Delete`, `Insert`, `Enter`, `Tab`, `Escape` (or `Esc`)
@@ -37,12 +39,19 @@ impl Modifiers {
     const SHIFT: Self = Self(4);
     const SUPER: Self = Self(8);
 
+    /// The name of the key between Ctrl and Alt on the system Pothi is
+    /// built for: a Mac's keyboard calls it Cmd.
+    const SUPER_NAME: &'static str = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Super"
+    };
     /// Each modifier in the order chords are written, with its name.
     const NAMED: [(Self, &'static str); 4] = [
         (Self::CTRL, "Ctrl"),
         (Self::ALT, "Alt"),
         (Self::SHIFT, "Shift"),
-        (Self::SUPER, "Super"),
+        (Self::SUPER, Self::SUPER_NAME),
     ];
 
     fn holds(self, modifier: Self) -> bool {
@@ -117,7 +126,7 @@ pub enum ChordError {
     #[error("{0:?} is not a key name")]
     UnknownKey(String),
     /// A part before the key is not a modifier.
-    #[error("{0:?} is not a modifier (Ctrl, Alt, Shift or Super)")]
+    #[error("{0:?} is not a modifier (Ctrl, Alt, Shift, Super or Cmd)")]
     UnknownModifier(String),
 }
 
@@ -220,9 +229,9 @@ impl FromStr for Chord {
             let named = match modifier.to_ascii_lowercase().as_str() {
                 "" if modifiers.is_empty() => continue,
                 "ctrl" | "control" => Modifiers::CTRL,
-                "alt" => Modifiers::ALT,
+                "alt" | "option" | "opt" => Modifiers::ALT,
                 "shift" => Modifiers::SHIFT,
-                "super" => Modifiers::SUPER,
+                "super" | "cmd" | "command" => Modifiers::SUPER,
                 _ => return Err(ChordError::UnknownModifier(modifier.to_owned())),
             };
             held = held.with(named, true);

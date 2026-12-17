@@ -34,6 +34,16 @@ pub enum EditorCommand {
     SelectWordLeft,
     /// Grows the selection to the end of the word after the caret.
     SelectWordRight,
+    /// Moves the caret to the start of its line, as Home does; a command
+    /// so that a keyboard without Home can be given a shortcut for it
+    /// (D113).
+    LineStart,
+    /// Moves the caret to the end of its line, as End does.
+    LineEnd,
+    /// Grows the selection to the start of the caret's line.
+    SelectToLineStart,
+    /// Grows the selection to the end of the caret's line.
+    SelectToLineEnd,
     /// Moves the caret to the start of the note.
     DocumentStart,
     /// Moves the caret to the end of the note.
@@ -69,7 +79,7 @@ pub enum EditorCommand {
 impl EditorCommand {
     /// Every editor command, for listing them in settings and checking
     /// keymaps against them.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 50] = [
         Self::Undo,
         Self::Redo,
         Self::Cut,
@@ -80,6 +90,10 @@ impl EditorCommand {
         Self::WordRight,
         Self::SelectWordLeft,
         Self::SelectWordRight,
+        Self::LineStart,
+        Self::LineEnd,
+        Self::SelectToLineStart,
+        Self::SelectToLineEnd,
         Self::DocumentStart,
         Self::DocumentEnd,
         Self::SelectToDocumentStart,
@@ -140,6 +154,10 @@ impl EditorCommand {
             Self::WordRight => "editor.word-right",
             Self::SelectWordLeft => "editor.select-word-left",
             Self::SelectWordRight => "editor.select-word-right",
+            Self::LineStart => "editor.line-start",
+            Self::LineEnd => "editor.line-end",
+            Self::SelectToLineStart => "editor.select-to-line-start",
+            Self::SelectToLineEnd => "editor.select-to-line-end",
             Self::DocumentStart => "editor.document-start",
             Self::DocumentEnd => "editor.document-end",
             Self::SelectToDocumentStart => "editor.select-to-document-start",
@@ -180,6 +198,10 @@ impl EditorCommand {
             Self::WordRight => moved(Motion::WordRight, false),
             Self::SelectWordLeft => moved(Motion::WordLeft, true),
             Self::SelectWordRight => moved(Motion::WordRight, true),
+            Self::LineStart => moved(Motion::LineStart, false),
+            Self::LineEnd => moved(Motion::LineEnd, false),
+            Self::SelectToLineStart => moved(Motion::LineStart, true),
+            Self::SelectToLineEnd => moved(Motion::LineEnd, true),
             Self::DocumentStart => moved(Motion::DocumentStart, false),
             Self::DocumentEnd => moved(Motion::DocumentEnd, false),
             Self::SelectToDocumentStart => moved(Motion::DocumentStart, true),

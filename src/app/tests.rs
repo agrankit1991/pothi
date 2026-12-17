@@ -70,6 +70,7 @@ fn start_with(path: Option<PathBuf>, config: Config, problem: Option<String>) ->
         state_file: None,
         config_file: None,
         plugin_folder: None,
+        keymap_preset: pothi_keymap::DEFAULT_PRESET,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -91,6 +92,7 @@ fn start_remembering(
         state_file,
         config_file: None,
         plugin_folder: None,
+        keymap_preset: pothi_keymap::DEFAULT_PRESET,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -646,6 +648,51 @@ fn a_new_note_from_the_header_is_created_listed_and_opened() {
         ]
     );
     assert_eq!(highlighted(&pothi), Some("ideas"));
+}
+
+#[test]
+fn the_keymap_starts_from_the_preset_pothi_was_started_with() {
+    let cmd = |letter: &str, code: key::Code| {
+        Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Character(letter.into()),
+            modified_key: Key::Character(letter.into()),
+            physical_key: key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::LOGO,
+            text: None,
+            repeat: false,
+        })
+    };
+    let start_on_a_mac = |config: Config| {
+        let folder = notes();
+        let flags = Flags {
+            path: Some(folder.path().to_path_buf()),
+            config,
+            config_problem: None,
+            last_place: None,
+            state_file: None,
+            config_file: None,
+            plugin_folder: None,
+            keymap_preset: pothi_keymap::MACOS_PRESET,
+        };
+        let (mut pothi, task) = Pothi::init(Core::default(), flags);
+        drive(&mut pothi, task);
+        (folder, pothi)
+    };
+    // Cmd runs the commands, and Ctrl is left alone.
+    let (_folder, mut pothi) = start_on_a_mac(Config::default());
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert!(pothi.form.is_none());
+    send(&mut pothi, cmd("n", key::Code::KeyN));
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
+
+    // A preset the config names stays.
+    let config: Config = toml::from_str("[keymap]\npreset = \"pothi\"").unwrap();
+    let (_folder, mut pothi) = start_on_a_mac(config);
+    send(&mut pothi, cmd("n", key::Code::KeyN));
+    assert!(pothi.form.is_none());
+    send(&mut pothi, ctrl("n", key::Code::KeyN));
+    assert_eq!(form_purpose(&pothi), Some(&Purpose::NewNote));
 }
 
 #[test]
@@ -4727,6 +4774,7 @@ fn start_with_config_file(folder: &TempDir, config_file: &Path) -> Pothi {
         state_file: None,
         config_file: Some(config_file.to_path_buf()),
         plugin_folder: None,
+        keymap_preset: pothi_keymap::DEFAULT_PRESET,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -7224,6 +7272,7 @@ fn start_with_plugins_at(config: &str, config_file: Option<&Path>) -> (TempDir, 
         state_file: None,
         config_file: config_file.map(Path::to_path_buf),
         plugin_folder: Some(plugins.path().to_path_buf()),
+        keymap_preset: pothi_keymap::DEFAULT_PRESET,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -7622,6 +7671,7 @@ fn a_vault_without_open_tasks_says_so_in_the_todo_list() {
         state_file: None,
         config_file: None,
         plugin_folder: None,
+        keymap_preset: pothi_keymap::DEFAULT_PRESET,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
@@ -7698,6 +7748,7 @@ fn the_file_tree_is_sorted_as_asked_and_the_order_is_saved() {
         state_file: None,
         config_file: Some(file.clone()),
         plugin_folder: None,
+        keymap_preset: pothi_keymap::DEFAULT_PRESET,
     };
     let (mut pothi, task) = Pothi::init(Core::default(), flags);
     drive(&mut pothi, task);
